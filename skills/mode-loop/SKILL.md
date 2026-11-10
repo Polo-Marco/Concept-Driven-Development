@@ -2,7 +2,7 @@
 name: mode-loop
 description: The Goal Setter + loop launcher. Verifies the loop machinery is installed, interrogates the user into a measurable Goal.md (human-readable source of truth) plus a derived goal.json machine mirror, declares the loop's preconditions, and hands off to the deterministic driver. The only "do" command.
 author: framework
-version: 8.2.2
+version: 8.2.3
 ---
 
 # Mode: Loop — `[loop] <goal>`
@@ -337,8 +337,8 @@ with the closing line:
 "Nothing else is checked" is what forces out the qualifier that lived
 in your prose and never made it into the JSON.
 
-**After confirmation both files are frozen** — the hook denies all
-agent edits, including yours. Changing the goal later = user edits +
+**After confirmation both files are frozen** — the hook denies every
+loop session's edit, and you do not edit them either. Changing the goal later = user edits +
 fresh loop. The contract review independently audits your translation
 (**Faithful?**) before the human gate.
 
@@ -388,8 +388,10 @@ Tell the user:
 
 - The driver runs five deterministic gates first — machinery,
   goal-contract shape, worktree isolation, preflight, evidence — and a
-  sixth once a plan exists (one owner per criterion `source`, named as
-  a file; Overview under the cap). Nothing is spent until they pass.
+  plan gate once a plan exists (one owner per criterion `source`, named
+  as a file; every ticket has a Boundary; no `<placeholder>` in an
+  Output path; Overview under the cap). Nothing is spent until the
+  five pass.
 - Then Planner → contract review → it WAITS at the human gate.
 - **An interactive session cannot wake itself.** If `start` warned that
   `notify.sh` is missing, say so plainly.
@@ -401,6 +403,7 @@ Tell the user:
 - **Budgets are hot-reloadable** from the worktree's `goal.json`; a
   restart still costs an iteration, so propose caps with headroom. A
   deleted key keeps its last value: change a cap by setting it.
+  `models` and `effort` are read at every dispatch too.
   `max_wall_hours` is DRIVER RUNTIME, not calendar time. The JSON is the
   budget contract; the prose is a summary.
 

@@ -33,7 +33,6 @@ For each ticket ask:
 - **Testable?** Is the Test/Metrics Contract concrete enough to write
   tests or compute a pass/fail from?
 - **Bounded?** Does the Boundary list every file the Spec implies?
-  Are Parallel Group Boundaries pairwise disjoint?
 - **Aligned?** Does the plan, if executed, satisfy ALL of Goal.md's
   success criteria?
 - **Sourced?** For every criterion in `goal.json`, does some ticket

@@ -112,7 +112,7 @@ output, and they are frozen (`loop-protocol.md` #4). Therefore:
 ```
 STATUS: planned | revised | blocked
 WORK_ORDER: Plan.md | Triage.md
-TICKETS: <count, with Parallel Group labels if any>
+TICKETS: <count>
 CHANGED: <core files written>
 ASSUMPTIONS: <explicit, numbered>
 BLOCKED_REASON: <only if blocked — what decision only the user can make>

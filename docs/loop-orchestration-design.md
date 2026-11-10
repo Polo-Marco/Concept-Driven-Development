@@ -871,3 +871,54 @@ test that was red first. `test_loop.py`: 405 → 458.
   criteria (one occurrence, caused by a manual deletion); a Deadline
   sentence for resubmission rounds (Deadline only warns; 9 of 46 over,
   no outcome changed).
+
+### 8.2.3 hook batch and docs truth (journal/proposals-20261029/evaluation-20261029.md §4, §11.2 "R2"; journal/from-taujudgeexp-retro-20261110.md, problem 4)
+
+`hook_corpus.json` holds the hook's decisions as data: the 65 probes of
+the 2026-10-29 audit, the 12 denials of the tauJudgeExp deployment in
+the shape its journal recorded, and one case per verdict this release
+changed — 173 cases, 39 of them decided differently from 8.2.1.
+`test_loop.py`: 458 → 465.
+
+- **A git subcommand is a word of its own, and a listing form may
+  follow `-C <dir>`**: `git -C <primary> worktree list` was denied five
+  times in 21 loops while the bare form passed; `git clone
+  --no-checkout <repo> /tmp/x` was denied as `checkout`.
+- **`cp` reads its sources; `mv` writes them**: `cp goal.json /tmp/x/`
+  was denied four times (a read of a protected file), while `mv Plan.md
+  src/x.md` passed although it removes a core file. A copy into a
+  directory is decided on `<dir>/<basename>`; `cp` left the loose
+  co-occurrence net.
+- **A Boundary entry is a file or a directory, never a string prefix**,
+  in the hook and in `covers()` together: `src` admitted `src2/`. In
+  tauJudgeExp's 223 passed tickets no committed file was admitted by
+  that clause alone, and no entry used a glob.
+- **An empty Boundary admits nothing but `logs/`; an unknown role has no
+  write authority; unreadable or type-malformed hook input is a
+  denial**: each of the three used to switch the matrix off. The plan
+  gate refuses a ticket with no Boundary so the Generator does not
+  discover it on its first write.
+- **`.claude/**` and `.git/**` are read-only to every role**: the
+  Planner could rewrite the hook, `settings.json`, the driver and a git
+  hook the driver's next commit runs.
+- **`logs/` is writable through Write as through the shell** (never for
+  the Monitor): the two branches had drifted.
+- **Left alone, and recorded in the corpus as `known`**: `sed
+  --in-place`, combined flags (`sed -Ei`), `cat <<EOF > file`, anything
+  after a heredoc body. In tauJudgeExp's 18,345 Bash calls these forms
+  occur 0 times; `cat > file <<EOF` (which IS decided) 1,355 times;
+  `python -c` / `python - <<`, out of scope by design, 4,524 times; and
+  all three real out-of-Boundary writes of that deployment went through
+  Python. Closing them is a job for process confinement or for a check
+  of what a session left behind, not for another pattern.
+- **Docs that named what the code does not do**: Parallel Group is
+  manual-mode only (the driver never read it, and the Evaluator was
+  paid to check it); a loop Generator neither commits nor marks `[x]`
+  nor appends to `journal/`; an ESCALATE stops the driver rather than
+  blocking on an approval flag; the Monitor's "never kill" is a rule,
+  not hook-enforced; rules load with `CLAUDE.md`, they are not read on
+  demand; `[loop]` needs the Claude Code CLI; a fixture's copy of the
+  goal is named `goal.fixture.json`; `mode-migrate` writes no tickets
+  and the driver refuses a plan without one. `TestDocsTruth` now holds
+  the prose to the two things a machine can check: every `name()` it
+  cites is defined, and every file is under its word cap.

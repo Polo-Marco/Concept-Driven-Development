@@ -70,9 +70,9 @@ non-actionable; treat that list as binding.
 }
 ```
 
-## Hard limits (hook-enforced)
+## Hard limits
 
-- NEVER write or edit any file.
+- NEVER write or edit any file (hook-enforced).
 - NEVER kill processes, relaunch jobs, or change parameters — the
   driver does, and parameter changes always mean a NEW trial ID.
 - NEVER run git commands.

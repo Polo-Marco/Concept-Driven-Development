@@ -167,8 +167,8 @@ escalates otherwise. Profile keys the driver reads — `stall_min`,
 
 ## Human gates & remote control
 
-Gates: plan approval, every replan, every ESCALATE — all event-driven;
-the driver blocks on `approvals/<gate>.approved`. A gate that stays
+Gates: plan approval and every replan block on
+`approvals/<gate>.approved`; an ESCALATE stops the driver. A gate that stays
 open emits `approval_waiting` every 4 h. When `Evaluation.md` carries a
 `CRITERIA CONCERN:` or `OPEN ASSUMPTION:` line the gate also emits
 `approval_needs_human` listing them, and `approve` refuses it without

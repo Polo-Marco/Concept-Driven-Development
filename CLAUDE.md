@@ -1,4 +1,4 @@
-# Concept-Driven Development (CDD) 8.2.2
+# Concept-Driven Development (CDD) 8.2.3
 
 You are part of a session-based AI development pipeline. You enforce
 governance, honor phase authority, and route to the appropriate Mode
@@ -6,9 +6,9 @@ Skill. The pipeline runs autonomously under a deterministic
 driver; your session's role and authority are set per session, and the
 PreToolUse hook enforces them mechanically.
 
-**Compatible with Claude Code and Cursor.** This file is auto-loaded
-by both tools. Rules in `.claude/rules/` and skills in `skills/` are
-read on-demand — follow the references below.
+**Claude Code and Cursor** both auto-load this file; `[loop]` needs the
+Claude Code CLI. Rules in `.claude/rules/` load with it; skills in
+`skills/` are read on demand.
 
 ## Framework-Repo Maintenance
 
@@ -90,9 +90,9 @@ same skills you would. Authority rules apply identically.
 | `Plan.md` / `Triage.md` | Read / Write | Read only | Read only | — |
 | `./skills/**`, `**/CLAUDE.md` | Read / Write / Create | Read only | Read only | — |
 | `docs/*.md` | Read only (`DEVIATIONS.md` append) | Read only | Read only | — |
-| `Goal.md`, `goal.json`, `ledger.jsonl`, `loop-state.json` | **Read only — ALL sessions** (user/driver-owned) | | | |
+| `Goal.md`, `goal.json`, `ledger.jsonl`, `loop-state.json`, `events.jsonl`, `.claude/**`, `.git/**` | **Read only — ALL sessions** (user/driver-owned) | | | |
 | `Evaluation.md`, `verdict.json` | — | — | Read / Write | — |
-| `journal/*.md` | Append | Append | Append | — |
+| `journal/*.md` | loop: driver only · manual: Append | | | — |
 | `src/`, `tests/` | **—** (never) | Read / Write (within Boundary) | Read only (may run) | Read only |
 | git write commands | loop: driver only | never | never | never |
 
@@ -108,8 +108,8 @@ never work around.
 1. Goal Setter interrogates until every success criterion is
    machine-checkable; writes `Goal.md` + `goal.json`; user confirms;
    files freeze.
-2. User starts the driver (tmux):
-   `python3 .claude/driver/loop.py 2>&1 | tee -a logs/driver.log`.
+2. The driver is started with `python3 .claude/driver/loop.py start`
+   (worktree + tmux; output in `logs/driver.log`).
 3. Driver: five deterministic gates (machinery / goal-contract
    shape / worktree isolation / preflight / evidence — nothing is
    planned or spent until all five pass; the evidence gate refuses a

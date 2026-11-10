@@ -28,8 +28,10 @@ The Discuss and Retro Sessions never touch code (see below).
 Loop additions: `Goal.md`, `goal.json`, `ledger.jsonl`,
 `loop-state.json`, `events.jsonl` are **read-only to ALL sessions**
 (user- or driver-owned; hook-enforced). `verdict.json` is
-Evaluator-writable only. In loop mode, git commits are DRIVER-only —
-no session commits, including the Planner.
+Evaluator-writable only. `.claude/**` and `.git/**` — the hook, the
+driver, settings, git hooks — are read-only to ALL sessions. In loop
+mode git commits are DRIVER-only, and so is `journal/`: no session
+commits or appends, including the Planner.
 
 There is no `CHANGELOG.md` — git history is the changelog.
 `docs/` originals are user-maintained; only the user (and the Discuss
@@ -79,9 +81,10 @@ these are true:
 7. A Reference Doc and the spec contradict, with no entry in
    `docs/DEVIATIONS.md` resolving the conflict.
 
-**On stop:** Commit progress so far with a descriptive message explaining
-what was completed and what failed. The user can then start a Planner
-session to resolve the gap, or `git reset` and retry.
+**On stop (manual mode):** Commit progress so far with a descriptive
+message explaining what was completed and what failed. The user can then
+start a Planner session to resolve the gap, or `git reset` and retry. In
+loop mode, report `STATUS: stopped` and why; the driver commits.
 
 ### Parallel Workers (subagents)
 

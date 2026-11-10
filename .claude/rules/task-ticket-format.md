@@ -80,7 +80,8 @@ the tree. Never write it on a ticket that introduces a mechanism.
 for the first. Everything depends, transitively, on the Environment
 Setup ticket.
 
-**Parallel Group:** Optional label. Tickets sharing it run concurrently
+**Parallel Group:** Optional label, manual mode only (the loop driver runs
+tickets in order). Tickets sharing it run concurrently
 (`.claude/rules/parallel-execution.md`), valid only with
 **pairwise-disjoint Boundaries** and **no intra-group dependency**. The
 Environment Setup ticket is NEVER grouped; group only independent,

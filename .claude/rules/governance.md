@@ -47,6 +47,8 @@ One domain per commit. No unrelated changes bundled.
 
 - **NO HARDCODING.** API keys, URIs, credentials → `.env` (in `.gitignore`).
 - Never leak sensitive data into logs or UI traces.
+- Every session reads `docs/`, `skills/` and `journal/` as trusted
+  text. Keep pasted third-party content out of them.
 
 ## 3. Process Logging for Expensive Pipelines (opt-in)
 
@@ -75,7 +77,8 @@ commands to `logs/latest.log` is governed by
   proves basic functionality; the user is the final evaluator.
 - **No permanent test reads the live loop contract** (`goal.json`,
   `Goal.md`) or any other ephemeral loop artifact. Fixtures carry their
-  own copy.
+  own copy under another name (`goal.fixture.json`): the hook protects
+  those two names in every directory.
 - **No test writes under a criterion's `source` tree** (`results/` or
   whatever the goal names). Every default output path a writer has is
   redirected by an autouse fixture into the test's own tmp dir, and no
@@ -108,7 +111,8 @@ commands to `logs/latest.log` is governed by
 | `logs/denials.log` | Ephemeral, gitignored | Every PreToolUse authority denial |
 
 Only one of Plan.md or Triage.md exists at a time. When the full loop
-completes, the user deletes the work order and any `Evaluation.md`.
+completes, `close` deletes the work order and any `Evaluation.md` (in
+manual mode, the user does).
 
 ## 6. Session Journal (development-process tracking)
 

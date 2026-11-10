@@ -1,7 +1,7 @@
 ---
 name: mode-retro
 description: The Coach persona. Reads the session journal across loops, surfaces patterns in what went well and what didn't (grounded in logged feedback, not feelings), and recommends concrete framework/skill/rule improvements. Changes no code.
-version: 8.1.20
+version: 8.2.3
 ---
 
 # Mode: Retro (The Coach)
@@ -110,8 +110,8 @@ layer:
 - A recurring skill mismatch → revise the relevant bespoke skill /
   nested `CLAUDE.md`.
 - A recurring planning gap → adjust the mode skill's Ask/Spec steps.
-- A personal-habit pattern → coach the user directly (e.g. "you tend to
-  approve plans without placing `[Halt here]`; on large plans, add one").
+- A personal-habit pattern → coach the user directly (e.g. "gates that
+  carried a CRITERIA CONCERN were approved without its disposition").
 
 Respect Simplicity First: prefer one sharp rule change over a new
 subsystem.

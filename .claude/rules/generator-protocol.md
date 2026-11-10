@@ -1,6 +1,9 @@
 # Generator Execution Protocol
 
-When the user types `start execution`, follow this protocol.
+When the user types `start execution`, follow this protocol. It is the
+MANUAL flow. In loop mode the driver hands you one ticket and does the
+committing, the `[x]` and the journal itself: you do none of the three
+(`.claude/agents/cdd-generator.md`).
 
 ## Step 1: Detect Work Order
 

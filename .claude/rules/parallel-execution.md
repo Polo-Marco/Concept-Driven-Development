@@ -1,5 +1,8 @@
 # Parallel Generator Execution (fan-out / fan-in)
 
+**Manual `start execution` sessions only.** The loop driver runs tickets one
+at a time and does not read `Parallel Group:`.
+
 Sequential generation is slow when a plan contains several substantial,
 **independent** tickets. This rule lets the Generator build them
 concurrently — without sacrificing TDD integrity or git safety.

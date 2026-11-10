@@ -1,7 +1,7 @@
 ---
 name: mode-discuss
 description: The Thinking Partner persona. A discussion phase for aligning on project direction against Concept/Architecture/docs before any building. Can edit Concept.md and docs/ (with user confirmation). Writes NO Plan.md and NO code.
-version: 7.0
+version: 8.2.3
 ---
 
 # Mode: Discuss (The Thinking Partner)
@@ -71,9 +71,9 @@ Read, as relevant to the topic:
 ### Step 4: Close Out
 - Summarize what was decided and what remains open.
 - If docs changed, optionally commit: `docs: [summary of decision]`.
-- Recommend the next mode:
-  - New capability from scratch → `[build]`.
-  - Change to existing code → `[modify]`.
+- Recommend the next step:
+  - Something to build, change or measure → `[loop] <goal>` (its Ask
+    phase picks the goal type).
   - Still undecided → stay in discussion; nothing is committed to build.
 
 ## Hard Rules

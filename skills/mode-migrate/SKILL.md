@@ -1,7 +1,7 @@
 ---
 name: mode-migrate
 description: Migration persona for bringing existing codebases under the framework. Planner-only — no Generator session, no Plan.md. Produces Concept.md, layered Architecture.md, README.md, and bespoke skills.
-version: 8.1.8
+version: 8.2.3
 ---
 
 # Mode: Migrate
@@ -13,8 +13,10 @@ metadata layer only:
 Concept.md, a layered Architecture.md, and bespoke skills that match
 existing conventions.
 
-This is a **Planner-only mode.** There is no Generator session and
-no Plan.md. After migration, the user uses `[modify]` for actual
+This is a **Planner-only mode**, run as a manual `[migrate]` session:
+there is no Generator session and no Plan.md. (The loop driver refuses
+a plan with no ticket, so a `[loop]` of type `migrate` must carry the
+migration as tickets.) After migration, the user uses `[modify]` for actual
 changes — features and bug fixes alike (Modify has a bug-investigation
 sub-flow; there is no separate `[debug]` mode).
 

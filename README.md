@@ -1,4 +1,4 @@
-# Concept-Driven Development (CDD) 8.2.2
+# Concept-Driven Development (CDD) 8.2.3
 
 A session-based AI development pipeline that runs itself. You state a
 goal whose success criteria a machine can check, approve one plan, and a
@@ -7,7 +7,7 @@ Monitor sessions until those criteria are met — or it escalates to you.
 Every line of code traces back to a **Concept** and an **Architecture**
 agreed before building. Git is the checkpoint system and the changelog.
 
-**Works with Claude Code and Cursor.**
+**Works with Claude Code and Cursor**; `[loop]` needs the Claude Code CLI.
 
 ## Why
 
@@ -74,7 +74,7 @@ Full protocol: `.claude/rules/loop-protocol.md`. Authority matrix:
 
 **Prerequisites:** Claude Code or Cursor with a Claude account; git
 with `user.name` / `user.email` set; for `[loop]`, Python 3 (standard
-library only), tmux, and git `worktree`.
+library only), tmux, git `worktree`, and the Claude Code CLI on `PATH`.
 
 ```bash
 mkdir my-project && cd my-project && git init
@@ -111,8 +111,8 @@ You:     [fill the ## Feedback block in journal/; read a sample of diffs]
          python3 .claude/driver/loop.py close
 ```
 
-Driver commands: `start`, `status`, `approve`, `replan "<reason>"`,
-`note "<text>"`, `close`. Keep an interactive session in tmux with
+Driver commands: `start`, `status`, `check`, `approve`,
+`replan "<reason>"`, `pause-after "<ticket>"`, `note "<text>"`, `close`. Keep an interactive session in tmux with
 Remote Control on as your control tower and `status` / `approve` from
 your phone. Copy `.claude/driver/notify.sh.example` to `notify.sh` for
 push notifications; a gate that waits re-announces itself every 4 h.
@@ -143,7 +143,7 @@ The framework repo is itself a CDD project: retros and feedback from
 real projects go into `journal/`, `[retro] all` surfaces patterns, and a
 Maintainer session applies accepted recommendations, bumps the version
 and tags a release. Deployed projects upgrade by diffing tags
-(`git diff v8.2.1..v8.2.2 -- CLAUDE.md .claude/ skills/`) and
+(`git diff v8.2.2..v8.2.3 -- CLAUDE.md .claude/ skills/`) and
 re-copying — never by patching template files in place. Git history is
 the changelog. Playbook: [`MAINTENANCE.md`](MAINTENANCE.md).
 

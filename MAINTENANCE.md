@@ -79,11 +79,13 @@ direct framework edit), the agent acts as the **Framework Maintainer**:
   about it, and at most a pointer. No version tags, no dates, no
   incident narrative, no journal citation in template text — those go
   to `docs/loop-orchestration-design.md` §17 (one entry per rule) and
-  to the commit message. The always-loaded set (`CLAUDE.md` + every
+  to the commit message. Code is the exception: a comment in
+  `loop.py` or the hook keeps the incident beside the line it explains. The always-loaded set (`CLAUDE.md` + every
   `.claude/rules/*.md`) is read by EVERY session including each Monitor
   poll; in one deployment it was ~15,000 words × 660 sessions.
 - **Word caps, checked before a release** (8.1.21):
-  `wc -w CLAUDE.md .claude/rules/*.md .claude/agents/*.md`. Each rule
+  `wc -w CLAUDE.md .claude/rules/*.md .claude/agents/*.md
+  skills/*/SKILL.md` (`test_loop.py` checks them: `TestDocsTruth`). Each rule
   file ≤ 1,200 words, except `loop-protocol.md` ≤ 2,000 and
   `task-ticket-format.md` ≤ 1,550 (raised from 1,500 in 8.2.1 for the
   one-Trial-per-decision rule); `CLAUDE.md` ≤ 1,200; each agent file
