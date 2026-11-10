@@ -299,7 +299,11 @@ the pipeline cannot fail on someone else's packaging.
 
 ## Success criteria
 - `final_loss <= 0.25` in `results/metrics.json`
+  probe: `python3 -c "import sys; sys.path.insert(0,'bench'); import train; print(train.loss_at(0.05, train.STEPS), train.loss_at(0.5, train.STEPS))"` → `0.1618 1.0618`
+  (one grid value clears the bar and the baseline does not).
 - `steps_done >= 40` in `results/metrics.json`
+  probe: by construction — `bench/train.py` runs `STEPS = 40` and a
+  completed run reports it.
 
 Both are written by `bench/report.py`, which runs as the second half of
 every trial command (`... && python3 bench/report.py`). A trial that is
@@ -329,9 +333,11 @@ cat > goal.json <<'EOF'
   "type": "experiment",
   "criteria": [
     {"metric": "final_loss", "op": "<=", "value": 0.25,
-     "source": "results/metrics.json"},
+     "source": "results/metrics.json",
+     "probe": "python3 -c \"import sys; sys.path.insert(0,'bench'); import train; print(train.loss_at(0.05, train.STEPS), train.loss_at(0.5, train.STEPS))\" -> 0.1618 1.0618"},
     {"metric": "steps_done", "op": ">=", "value": 40,
-     "source": "results/metrics.json"}
+     "source": "results/metrics.json",
+     "probe": "by construction: bench/train.py runs STEPS = 40 and a completed run reports it"}
   ],
   "budgets": {
     "max_iterations": 10,

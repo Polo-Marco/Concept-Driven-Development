@@ -270,7 +270,8 @@ class DriverCase(unittest.TestCase):
     def write_goal(self, **over):
         cfg = {"goal": "test goal", "type": "modify",
                "criteria": [{"metric": "acc", "op": ">", "value": 0.0,
-                             "source": "results/out.json"}],
+                             "source": "results/out.json",
+                             "probe": "smoke: acc 0.31 on 10 samples"}],
                "budgets": {"max_iterations": 8, "max_usd": 10},
                "evaluation_cadence": "per-iteration",
                "monitor": {"interval_min": 1},
@@ -408,7 +409,7 @@ class TestValidateGoal(DriverCase):
 
     VALID = {"type": "modify",
              "criteria": [{"metric": "a", "op": ">", "value": 1,
-                           "source": "s"}],
+                           "source": "s", "probe": "ran it: a = 3"}],
              "budgets": {"max_usd": 1},
              "preflight": [{"name": "n", "run": "true"}],
              "models": {"planner": "claude-fable-5-1",
@@ -5372,9 +5373,9 @@ class TestCriteriaReloadAtTheGate(DriverCase):
         cfg = self.write_goal()
         self.write_goal(criteria=[
             {"metric": "acc", "op": ">", "value": 0.5,
-             "source": "results/out.json"},
+             "source": "results/out.json", "probe": "smoke: 0.61"},
             {"metric": "n", "op": ">=", "value": 10,
-             "source": "results/out.json"}])
+             "source": "results/out.json", "probe": "smoke: n = 40"}])
         loop.reload_criteria(cfg)
         self.assertEqual(cfg["criteria"][0]["value"], 0.5)
         self.assertEqual(len(cfg["criteria"]), 2)
@@ -7129,6 +7130,126 @@ class TestDocsTruth(unittest.TestCase):
         proto = (self.REPO / ".claude/rules/generator-protocol.md"
                  ).read_text()
         self.assertIn("In loop mode the driver", proto)
+
+
+class TestGoalProbe(DriverCase):
+    """8.2.4: a bar the loop stops on names where its number came from.
+
+    The rule has been prose since 8.1.20 (mode-loop, step 2) and three
+    retros later it is still the largest source of replans: 7 of 10
+    loops in one deployment amended a bar, and 10 of 19 replans were a
+    pre-registered bar meeting reality
+    (journal/from-taujudgeexp-retro-20261110.md, problem 1; before it,
+    six of seven deployments in journal/retro-20261015-cross-project.md,
+    S2). The contract review caught it -- after a Planner was paid for.
+    """
+
+    def goal(self, **crit):
+        base = {"metric": "parse_fail_rate", "op": "<=", "value": 0.05,
+                "source": "results/x/judge.json"}
+        base.update(crit)
+        return dict(TestValidateGoal.VALID, criteria=[base])
+
+    def refused(self, cfg):
+        with self.assertRaises(SystemExit), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            loop.validate_goal(cfg)
+        return err.getvalue()
+
+    def test_a_stopping_bar_without_a_probe_refuses_to_start(self):
+        msg = self.refused(self.goal())
+        self.assertIn("probe", msg)
+        self.assertIn("parse_fail_rate", msg)
+        self.assertIn(">= 0", msg, "the message must offer the recorder")
+
+    def test_an_empty_probe_is_not_a_probe(self):
+        self.refused(self.goal(probe="  "))
+        self.refused(self.goal(probe=None))
+        self.refused(self.goal(probe=["ran it"]))
+
+    def test_a_probe_is_accepted(self):
+        loop.validate_goal(self.goal(
+            probe="python -m judge smoke --n 40 -> parse_fail 1/40 = 0.025"))
+
+    def test_a_bar_true_by_construction_says_so(self):
+        loop.validate_goal(self.goal(
+            metric="n_sections_missing", op="==", value=0,
+            probe="by construction: the template lists the 14 sections"))
+
+    def test_a_recorder_needs_no_probe(self):
+        loop.validate_goal(self.goal(op=">=", value=0))
+        loop.validate_goal(self.goal(op=">=", value=0.0))
+
+    def test_only_the_exact_recorder_form_is_exempt(self):
+        self.refused(self.goal(op=">", value=0))
+        self.refused(self.goal(op=">=", value=0.5))
+        self.refused(self.goal(op="<=", value=0))
+
+    def test_an_amended_bar_without_a_probe_is_refused_at_the_gate(self):
+        cfg = self.write_goal()
+        self.write_goal(criteria=[{"metric": "acc", "op": ">", "value": 0.9,
+                                   "source": "results/out.json"}])
+        loop.reload_criteria(cfg)
+        self.assertEqual(cfg["criteria"][0]["value"], 0.0)
+        ev = [e for e in self.events()
+              if e["event"] == "criteria_amendment_refused"]
+        self.assertEqual(len(ev), 1)
+        self.assertIn("probe", ev[0]["detail"])
+
+    def test_converting_to_a_recorder_at_the_gate_needs_no_probe(self):
+        cfg = self.write_goal()
+        self.write_goal(criteria=[{"metric": "acc", "op": ">=", "value": 0,
+                                   "source": "results/out.json"}])
+        loop.reload_criteria(cfg)
+        self.assertEqual(cfg["criteria"][0]["op"], ">=")
+
+    def test_the_toy_goals_meet_the_contract_they_test(self):
+        for name in ("toy_project.sh", "toy_experiment.sh"):
+            src = (HERE / name).read_text()
+            body = src.split("cat > goal.json <<'EOF'\n", 1)[1]
+            cfg = json.loads(body.split("\nEOF\n", 1)[0])
+            loop.validate_goal(cfg)
+
+
+class TestEscalationKind(DriverCase):
+    """8 of 10 escalations in one deployment were the outcome the Goal
+    had pre-registered, and paged a human exactly like a fault
+    (journal/from-opd-pipe-retro-20261025.md); three more in tauJudgeExp
+    were a recorder's value. The verdict may now say so; nothing is
+    routed differently."""
+
+    def escalate_with(self, verdict):
+        (self.tmp / "Plan.md").write_text(PLAN)
+        loop.git_commit = lambda msg: "deadbee"
+        cfg = self.write_goal()
+        self.results({"metrics": {"acc": 0.5}})
+
+        def fake(_st, role, prompt, *a, **k):
+            if role == "evaluator":
+                loop.VERDICT.write_text(json.dumps(verdict))
+            return "done"
+        loop.claude = fake
+        loop.phase_iterate(cfg, self.iterate_state())
+        return [e for e in self.events() if e["event"] == "escalate"][-1]
+
+    def test_a_result_escalation_is_labelled(self):
+        e = self.escalate_with({"verdict": "ESCALATE", "evidence": [],
+                                "reason": "24-read 0.38 < 0.40: stop rule",
+                                "escalation_kind": "result"})
+        self.assertEqual(e.get("escalation"), "result")
+
+    def test_an_unknown_kind_is_dropped_not_trusted(self):
+        e = self.escalate_with({"verdict": "ESCALATE", "evidence": [],
+                                "reason": "x", "escalation_kind": "vibes"})
+        self.assertNotIn("escalation", e)
+
+    def test_the_journal_counts_escalations_by_kind(self):
+        self.escalate_with({"verdict": "ESCALATE", "evidence": [],
+                            "reason": "stop rule fired",
+                            "escalation_kind": "result"})
+        cfg = self.write_goal()
+        rec = loop.write_journal(cfg, loop.load(loop.STATE, {}))
+        self.assertIn("escalations: 1 (result 1)", rec.read_text())
 
 
 if __name__ == "__main__":

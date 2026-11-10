@@ -922,3 +922,40 @@ changed — 173 cases, 39 of them decided differently from 8.2.1.
   and the driver refuses a plan without one. `TestDocsTruth` now holds
   the prose to the two things a machine can check: every `name()` it
   cites is defined, and every file is under its word cap.
+
+### 8.2.4 the Goal contract (journal/from-taujudgeexp-retro-20261110.md, problem 1 and recommendation 1; journal/retro-20261015-cross-project.md, S2; journal/proposals-20261029/evaluation-20261029.md §4.2 N16)
+
+- **A stopping bar carries a `probe`, and the driver refuses to start
+  without one** (`probe_problems()`, in `validate_goal()` and again when
+  a gate-time amendment is loaded). The rule itself is 8.1.20's R1 and
+  has been prose in the Ask phase since: six of seven deployments had
+  cited unmeasured numbers as their largest non-mechanical cost, and
+  three weeks after the rule shipped a 21-loop deployment still amended
+  or converted a bar in 7 of 10 loops, with 10 of its 19 replans a
+  pre-registered bar meeting reality. Two of its CRITERIA CONCERNs said
+  literally "has no `probe:` line" — the contract review caught it,
+  after a Planner had been paid. Same check, moved to before anything
+  is spent. Shipped as a refusal rather than a warning release: the
+  check costs nothing, runs while the user is still in the Ask phase,
+  and a warning is what the prose already was.
+- **What code cannot check stays with the review**: the driver sees
+  that a bar HAS a probe, not what it says. A bar true by construction
+  (a 0/1 flag, a count the Spec fixes) says `by construction: <why>`;
+  the Evaluator's **Earnable?** judges both forms. The risk is a field
+  filled to get past the gate; the gain is that every bar now has a
+  line someone signed.
+- **A count over an already-filtered set is written as a rate**: twice
+  in that deployment (`n_passes`, `n_agreement_*`) a count over "items
+  parsed in both passes" was a parse bar stricter than the file's own
+  `parse_fail_rate`.
+- **An escalation rule names its criteria; a verdict may say
+  `escalation_kind: result`**: 8 of 10 opd-pipe escalations were the
+  outcome the Goal had pre-registered, and three tauJudgeExp ones were a
+  recorder's value. Recorded on the `escalate` event and counted in the
+  journal's Outcome; no routing depends on it, so a mislabel costs a
+  wrong count and nothing else.
+- **The journal's Monitor line counts an unparsed reply as unparsed**,
+  not as non-HEALTHY (the 8.2.2 event, tallied properly).
+- **The toy goals carry real probes**: `toy_experiment.sh` quotes the
+  shipped loss curve at two grid points (`0.1618 1.0618`), which is the
+  whole reason one config can pass and the baseline cannot.

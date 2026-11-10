@@ -2,7 +2,7 @@
 name: mode-loop
 description: The Goal Setter + loop launcher. Verifies the loop machinery is installed, interrogates the user into a measurable Goal.md (human-readable source of truth) plus a derived goal.json machine mirror, declares the loop's preconditions, and hands off to the deterministic driver. The only "do" command.
 author: framework
-version: 8.2.3
+version: 8.2.4
 ---
 
 # Mode: Loop — `[loop] <goal>`
@@ -100,8 +100,11 @@ tolerances, time bars, environment lines — write into `Goal.md`:
 
 > `probe: <the command you ran> → <its raw output>`
 
-under five minutes, GPU allowed. "Known from the last run" is not
-evidence. Specifically:
+under five minutes, GPU allowed, and the same line into that
+criterion's `"probe"` in `goal.json`: the driver refuses to start on a
+stopping bar without one. A number the Spec fixes (a 0/1 flag, a count
+of files) says `by construction: <why>` there. "Known from the last
+run" is not evidence. Specifically:
 
 - A **tolerance** states its dtype and derives from a measured noise
   floor or the ulp at the operating magnitude.
@@ -130,7 +133,9 @@ dispositions in step 4.
    A counter that reads both sides from one list cannot fail; if it
    cannot fail, it is a recorder (`>= 0`), not a bar. And a flag or
    ratio over an EMPTY set must read FAIL: the Spec names the
-   denominator and requires it ≥ 1.
+   denominator and requires it ≥ 1. A COUNT over items that passed an
+   earlier filter ("parsed in both passes") carries that filter's bar
+   unseen: write it as a rate, or derive it from the file's own bar.
 
 **A recorder's writer emits `null`, never a numeric sentinel, on its
 failure path** — `check_criteria()` fails closed on `null`/NaN, so the
@@ -282,7 +287,8 @@ number, and why it matters.
 - Max iterations / replans / wall-clock hours / USD [/ GPU-hours]
 
 ## Escalation rules
-- [conditions beyond protocol failures that must page the user]
+- [conditions beyond protocol failures that must page the user; each
+  names the criteria it applies to — a recorder never escalates]
 
 **Evaluation cadence:** per-iteration | final-pass
 
@@ -297,7 +303,8 @@ number, and why it matters.
   "type": "experiment",
   "criteria": [
     {"metric": "gate1_accuracy", "op": ">=", "value": 0.85,
-     "source": "results/<loop-id>/gate1.json"}
+     "source": "results/<loop-id>/gate1.json",
+     "probe": "<command> -> <output>"}
   ],
   "preflight": [
     {"name": "endpoint credentials present",

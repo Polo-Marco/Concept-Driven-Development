@@ -592,6 +592,40 @@ def machinery() -> None:
 
 # ---------- gate 2: goal contract is well-formed ----------------------
 
+def is_recorder(c: dict) -> bool:
+    """`metric >= 0`: present and numeric, the loop never stops on it."""
+    return c.get("op") == ">=" and is_number(c.get("value")) \
+        and c["value"] == 0
+
+
+def probe_problems(c: dict, where: str) -> list:
+    """A bar the loop stops on names where its number came from.
+
+    8.2.4. The rule has been prose in the Ask phase since 8.1.20, and it
+    is still the largest single cause of replans three retros later: 7
+    of 10 loops in one deployment amended or converted a bar, and 10 of
+    its 19 replans were a pre-registered bar meeting reality
+    (journal/from-taujudgeexp-retro-20261110.md, problem 1; six of seven
+    deployments before it, journal/retro-20261015-cross-project.md, S2).
+    The contract review's Earnable? check caught most of them -- after a
+    Planner session had been bought. This is the same check, moved to
+    where nothing has been spent. The driver cannot judge what a probe
+    SAYS; that stays with the review, which now has a line to read for
+    every bar.
+    """
+    if is_recorder(c):
+        return []
+    probe = c.get("probe")
+    if isinstance(probe, str) and probe.strip():
+        return []
+    return [f"{where}: `{c.get('metric')} {c.get('op')} {c.get('value')}` "
+            f"is a bar the loop stops on, and it has no `probe`. Quote "
+            f"the command that was run and what it printed (`\"probe\": "
+            f"\"<command> -> <output>\"`), or `by construction: <why>` "
+            f"for a number the Spec fixes. With neither, write it as a "
+            f"recorder (`>= 0`) and keep the bar in the report."]
+
+
 def validate_goal(cfg: dict) -> None:
     """A loop with no machine-checkable criteria cannot know it is done.
 
@@ -619,6 +653,8 @@ def validate_goal(cfg: dict) -> None:
             if "source" in c and inside_project(c["source"]) is None:
                 problems.append(f"{where}: source {c['source']!r} must be "
                                 f"a path inside the project")
+            if all(k in c for k in ("metric", "op", "value")):
+                problems += probe_problems(c, where)
     budgets = cfg.get("budgets")
     if not budgets or not isinstance(budgets, dict):
         problems.append("budgets: missing -- caps are circuit breakers, "
@@ -1533,6 +1569,19 @@ def clock_stop(st: dict) -> None:
 def is_number(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) \
         and math.isfinite(v)
+
+
+# 8.2.4: what an ESCALATE is about, when the Evaluator says. `result` is
+# the outcome Goal.md pre-registered a stop on -- 8 of 10 escalations in
+# one deployment (journal/from-opd-pipe-retro-20261025.md) -- and it
+# paged a human exactly like a fault. Recorded on the event and counted
+# in the journal; nothing is routed on it.
+ESCALATION_KINDS = ("result", "defect", "infrastructure", "budget")
+
+
+def escalation_kind(v: dict) -> dict:
+    kind = v.get("escalation_kind")
+    return {"escalation": kind} if kind in ESCALATION_KINDS else {}
 
 
 def budget_exceeded(st: dict, cfg: dict) -> str:
@@ -2464,6 +2513,8 @@ def reload_criteria(cfg: dict) -> None:
                 bad.append(f"criteria[{i}]: needs metric, op, value, source")
             elif c.get("op") not in OPS:
                 bad.append(f"criteria[{i}]: op {c.get('op')!r}")
+            else:
+                bad += probe_problems(c, f"criteria[{i}]")      # 8.2.4
     if bad:
         event("criteria_amendment_refused",
               detail="goal.json criteria changed at the gate but are "
@@ -3121,7 +3172,8 @@ def phase_iterate(cfg: dict, st: dict) -> None:
         else:                                             # ESCALATE/fail
             git_commit(f"wip(loop): {tid} stopped -- "
                        f"{v.get('reason', 'failed after 3 attempts')}")
-            event("escalate", detail=f"{tid}: {v.get('reason', '')}")
+            event("escalate", detail=f"{tid}: {v.get('reason', '')}",
+                  **escalation_kind(v))
             return
 
 
@@ -3158,7 +3210,8 @@ def phase_final(cfg: dict, st: dict) -> None:
         st["phase"] = "done"
     else:
         event("escalate", detail="final eval: "
-              + v.get("reason", "no usable verdict.json"))
+              + v.get("reason", "no usable verdict.json"),
+              **escalation_kind(v))
     save(STATE, st)
 
 
@@ -3285,7 +3338,8 @@ def write_journal(cfg: dict, st: dict) -> Path:
         evs.append(f"- {when} **session_died** — {detail}")
     # v8.1.19 (C4): what every retro had to count by hand -- Monitor
     # polls and how many said anything, each trial's wall time.
-    polls = non_healthy = overruled = 0
+    polls = non_healthy = overruled = unparsed = 0
+    esc_kinds = {}                       # 8.2.4
     trials = []
     if EVENTS.exists():
         for line in EVENTS.read_text().splitlines():
@@ -3296,9 +3350,14 @@ def write_journal(cfg: dict, st: dict) -> Path:
             kind = e.get("event")
             if kind == "monitor":
                 polls += 1
-                non_healthy += str(e.get("detail", "")) != "HEALTHY"
+                non_healthy += str(e.get("detail", "")) in (
+                    "INTERVENE", "KILL_ESCALATE")
+                unparsed += str(e.get("detail", "")) == "UNPARSED"
             elif kind == "monitor_overruled":
                 overruled += 1
+            elif kind == "escalate":
+                k = e.get("escalation") or "unlabelled"
+                esc_kinds[k] = esc_kinds.get(k, 0) + 1
             elif kind == "trial_done":
                 trials.append(f"- `{str(e.get('ts', ''))[11:19]}` "
                               + str(e.get("detail", "")))
@@ -3344,7 +3403,12 @@ def write_journal(cfg: dict, st: dict) -> Path:
            f" bought, {st.get('review_rounds', 0)} of them re-reviews"
            f" after a REVISE (cap {b.get('max_review_rounds', MAX_REVIEW_ROUNDS)})",
            f"- monitor: {polls} poll(s) · {non_healthy} non-HEALTHY ·"
-           f" {overruled} overruled by the driver", "",
+           f" {overruled} overruled by the driver"
+           + (f" · {unparsed} unparsed" if unparsed else ""),
+           f"- escalations: {sum(esc_kinds.values())}"
+           + (" (" + " · ".join(f"{k} {n}" for k, n in
+                                 sorted(esc_kinds.items())) + ")"
+              if esc_kinds else ""), "",
            "```"] + role_table(cfg, st, live=False) + ["```", ""]
     if trials:
         out += ["## Trials (wall time per launch — size the next "

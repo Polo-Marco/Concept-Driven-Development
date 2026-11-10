@@ -53,9 +53,10 @@ For each ticket ask:
   computed here, not discovered by the smoke.
 - **Earnable?** Every number a criterion, Test Contract, tolerance,
   routing rule or Spec premise depends on must name its `probe:` line
-  in `Goal.md` — the command that was run and its raw output. A bar
-  with no measurement behind it is a guess used as a gate. Criteria are
-  frozen, so write the concern in `Evaluation.md` as one labelled line
+  in `Goal.md` — the command that was run and its raw output. The
+  driver checks a bar HAS a `probe`; you check it earns the bar: same
+  model and request, or a true `by construction`.
+  Criteria are frozen, so write the concern in `Evaluation.md` as one labelled line
   — `CRITERIA CONCERN: …` — ending with the two dispositions the gate
   can take: `amend before data to <value>` or `convert to a recorder
   (>= 0), bar moves to the report`. A flag or ratio criterion must also
@@ -111,8 +112,6 @@ Input: the git diff, `Plan.md`, `Goal.md`, metrics/logs paths.
 5. **On a first green, plant one failure**: break the thing the
    criterion measures (an `assert False` in the writer, a wrong label
    in a fixture), show the criterion's file goes red, then restore.
-   This is the check that does not depend on the order the Generator
-   worked in.
 
 An `evidence` entry is something you observed: `pytest: 24 passed,
 0 failed` is evidence; "tests appear to cover the cases" is not.
@@ -143,8 +142,9 @@ Write prose audits to `Evaluation.md`, and `verdict.json`:
 {
   "verdict": "PASS | RETRY | REPLAN | ESCALATE",
   "reason": "one line",
-  "evidence": ["pytest: 24 passed", "acc=0.31 in results/mmmu/latest.json, harness 0.4.12, 10 samples"],
-  "carry": ["one line per finding you judged non-blocking"]
+  "evidence": ["pytest: 24 passed", "acc=0.31 in results/mmmu/latest.json, harness 0.4.12"],
+  "carry": ["one line per finding you judged non-blocking"],
+  "escalation_kind": "result (ESCALATE on an outcome Goal.md pre-registered)"
 }
 ```
 

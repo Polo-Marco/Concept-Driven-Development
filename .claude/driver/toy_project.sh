@@ -98,7 +98,11 @@ a smoke test of the pipeline cannot fail on someone else's packaging.
 
 ## Success criteria
 - `tests_passed >= 3` in `results/metrics.json`
+  probe: by construction — the ticket format's minimum Test Contract is
+  three named cases (success, validation error, edge).
 - `cli_ok == 1` in `results/metrics.json`
+  probe: by construction — the report writes 1 exactly when the CLI
+  exits 0 on its sample input.
 
 Nothing else is checked.
 
@@ -122,9 +126,11 @@ cat > goal.json <<'EOF'
   "type": "build",
   "criteria": [
     {"metric": "tests_passed", "op": ">=", "value": 3,
-     "source": "results/metrics.json"},
+     "source": "results/metrics.json",
+     "probe": "by construction: the ticket format's minimum Test Contract is three named cases (success, validation error, edge)"},
     {"metric": "cli_ok", "op": "==", "value": 1,
-     "source": "results/metrics.json"}
+     "source": "results/metrics.json",
+     "probe": "by construction: the report writes 1 exactly when the CLI exits 0 on its sample input"}
   ],
   "budgets": {
     "max_iterations": 6,
