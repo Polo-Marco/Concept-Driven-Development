@@ -677,6 +677,12 @@ def validate_goal(cfg: dict) -> None:
         for k, v in budgets.items():
             if not is_number(v):
                 problems.append(f"budgets.{k}: {v!r} is not a number")
+    grace = (cfg.get("monitor") or {}).get("kill_grace_s") \
+        if isinstance(cfg.get("monitor"), dict) else None
+    if grace is not None and not (is_number(grace) and grace >= 0):
+        problems.append(f"monitor.kill_grace_s: {grace!r} -- seconds "
+                        f"between SIGTERM and SIGKILL, a number >= 0 "
+                        f"(default {KILL_GRACE_SECONDS})")
     if cfg.get("type") not in GOAL_TYPES:
         problems.append(f"type: {cfg.get('type')!r} -- the Planner loads "
                         f"its mode skill by goal type; one of "
@@ -1882,19 +1888,52 @@ KILL_GRACE_SECONDS = 30
 _monotonic, _sleep = time.monotonic, time.sleep     # never the test clock
 
 
+def kill_grace(cfg: dict) -> float:
+    """Seconds between SIGTERM and SIGKILL for this loop:
+    `monitor.kill_grace_s` in goal.json, else the default. A trial whose
+    shutdown is slow (a large checkpoint, a server that drains) says so
+    once per loop instead of the framework guessing for every VM."""
+    v = (cfg.get("monitor") or {}).get("kill_grace_s")
+    return v if is_number(v) and v >= 0 else KILL_GRACE_SECONDS
+
+
 def group_alive(pgid: int) -> bool:
+    """True while the group has a member that is still RUNNING.
+
+    8.2.4: a zombie answers signal 0. Where PID 1 does not reap -- a
+    container started without an init -- a trial's dead children stay
+    zombies, and the wait in kill_trial() ran the whole grace period on
+    a group in which nothing was alive (probed 2026-11-10: 30.0 s, then
+    a SIGKILL logged against nobody). /proc says which members are
+    zombies; without /proc the signal's answer stands.
+    """
     try:
         os.killpg(pgid, 0)
-        return True
     except ProcessLookupError:
         return False
     except OSError:
         return True
+    try:
+        pids = [d for d in os.listdir("/proc") if d.isdigit()]
+    except OSError:
+        return True
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                # "<pid> (<comm>) <state> <ppid> <pgrp> ..."; comm may
+                # itself contain spaces and parentheses.
+                state, _ppid, pgrp = f.read().rsplit(")", 1)[1].split()[:3]
+        except (OSError, IndexError, ValueError):
+            continue
+        if pgrp == str(pgid) and state != "Z":
+            return True
+    return False
 
 
-def kill_trial(proc) -> None:
-    """Stop the trial's whole process GROUP: SIGTERM, a grace period,
-    then SIGKILL -- and return only when the group is gone.
+def kill_trial(proc, grace: float = None) -> None:
+    """Stop the trial's whole process GROUP: SIGTERM, a grace period
+    (`grace`, default KILL_GRACE_SECONDS), then SIGKILL -- and return
+    only when the group is gone.
 
     v8.1.5. Trials run under `shell=True`, so `proc` is the shell and
     the trainer is its child -- and a Trial field like `train.py &&
@@ -1922,6 +1961,7 @@ def kill_trial(proc) -> None:
         pgid = os.getpgid(proc.pid)
     except (ProcessLookupError, PermissionError, OSError):
         pgid = None
+    grace = KILL_GRACE_SECONDS if grace is None else grace
     t0, sigkill = _monotonic(), False
     if pgid is None:
         proc.kill()                    # already gone, or no group: best effort
@@ -1934,7 +1974,7 @@ def kill_trial(proc) -> None:
             proc.poll()                # reap the shell so the group can empty
             if not group_alive(pgid):
                 break
-            if _monotonic() - t0 >= KILL_GRACE_SECONDS:
+            if _monotonic() - t0 >= grace:
                 sigkill = True
                 try:
                     os.killpg(pgid, signal.SIGKILL)
@@ -1949,7 +1989,7 @@ def kill_trial(proc) -> None:
               f"SIGKILL -- check for an orphaned trial before retrying")
     took = round(_monotonic() - t0, 1)
     event("trial_stopped",
-          detail=(f"still running {KILL_GRACE_SECONDS} s after SIGTERM -- "
+          detail=(f"still running {grace:g} s after SIGTERM -- "
                   f"SIGKILL" if sigkill
                   else f"gone {took} s after SIGTERM"),
           seconds=took, sigkill=sigkill)
@@ -2050,7 +2090,8 @@ def run_trial(tid: str, body: str, st: dict, cfg: dict,
         # anywhere on the Monitor path -- the trial does not outlive it.
         # Nothing wrapped the poll loop, so a raised dispatch left the
         # process group running with no driver watching it.
-        guard.callback(lambda: proc.poll() is None and kill_trial(proc))
+        guard.callback(lambda: proc.poll() is None
+                       and kill_trial(proc, kill_grace(cfg)))
         interventions = 0
         # v8.1.16: the Monitor's memory. Every false kill in the aibench
         # campaigns -- five of six kills, each a replan and a human gate
@@ -2085,7 +2126,7 @@ def run_trial(tid: str, body: str, st: dict, cfg: dict,
             reload_budgets(cfg)
             if budget_exceeded(st, cfg) in ("max_gpu_hours",
                                             "max_wall_hours"):
-                kill_trial(proc)
+                kill_trial(proc, kill_grace(cfg))
                 event("escalate", detail="budget exhausted during trial")
                 return False
             tail = "\n".join(log.read_text(errors="ignore")
@@ -2175,14 +2216,14 @@ def run_trial(tid: str, body: str, st: dict, cfg: dict,
             event("monitor", detail=status.get("status"),
                   signature=status.get("signature"))
             if status["status"] == "KILL_ESCALATE":
-                kill_trial(proc)
+                kill_trial(proc, kill_grace(cfg))
                 bill()
                 event("escalate", detail="monitor: "
                       + status.get("evidence", ""))
                 return False
             if status["status"] == "INTERVENE":
                 interventions += 1
-                kill_trial(proc)
+                kill_trial(proc, kill_grace(cfg))
                 bill()
                 st["last_intervention"] = status
                 save(STATE, st)

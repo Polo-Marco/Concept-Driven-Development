@@ -985,3 +985,19 @@ changed — 173 cases, 39 of them decided differently from 8.2.1.
   8.2.4 adjudicator named the function and asked for a hotfix. The
   driver's `boundary_paths()` stripped the rule, so the plan gate had
   accepted what the hook then refused.
+- **The grace period is a default, the wait ignores zombies, and the
+  ticket format says who handles SIGTERM** (the user's question,
+  2026-11-10: "will a fixed 30 s hang on another VM?"). It cannot hang
+  — the wait is bounded on a monotonic clock — but the probe found a
+  real difference between environments: where PID 1 does not reap (a
+  container started without an init), a trial's dead children stay
+  zombies, a zombie answers signal 0, and `kill_trial()` waited the
+  full 30.0 s on a group in which nothing ran, then logged a SIGKILL.
+  `group_alive()` now reads `/proc` and counts only members that are
+  not zombies (0.1 s in the same container). The opposite risk — 30 s
+  too short for a slow shutdown — was not measured, so it is a setting
+  rather than a guess: `monitor.kill_grace_s` in `goal.json`, per loop.
+  `task-ticket-format.md` states that a Trial which must stop a server
+  or leave a partial file handles SIGTERM; without that sentence no
+  Planner would specify the handler and the signal change would do
+  nothing.

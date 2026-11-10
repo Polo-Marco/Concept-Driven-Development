@@ -135,6 +135,9 @@ All other fields are unchanged. Rules:
   Contract names `n_infra_error` and `infra_error_rate`, and the Goal
   gates on the rate. A resume never re-summarises a finished job whose
   trials carry infrastructure exceptions.
+- **A Trial that must stop a server or leave a partial file handles
+  SIGTERM**: the driver waits `monitor.kill_grace_s` (default 30 s)
+  before SIGKILL.
 - **`Disk:` is a contract.** K × the figure < `df` at launch, or the
   trial rotates; show the arithmetic.
 - Detailed about OUTCOMES and interfaces, light on implementation

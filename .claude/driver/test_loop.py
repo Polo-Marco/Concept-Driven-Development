@@ -7308,6 +7308,86 @@ class TestFieldStopsAtARule(DriverCase):
                          "python3 run.py --- --flag")
 
 
+class TestKillGraceAcrossEnvironments(DriverCase):
+    """Probed 2026-11-10 in a container whose PID 1 never reaps: a
+    trial's dead children stay zombies, a zombie still answers signal
+    0, and kill_trial() waited the whole grace period -- 30.0 s on a
+    group in which nothing was running -- then logged a SIGKILL."""
+
+    def zombie_group(self):
+        """A leader plus one member of its group that will stay a
+        zombie when killed, because its parent (this process) does not
+        wait for it. Same session as the test, so the member may join
+        the leader's group."""
+        quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     stdin=subprocess.DEVNULL)
+
+        def reap(p):
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+        leader = subprocess.Popen(["sleep", "300"], preexec_fn=os.setpgrp,
+                                  **quiet)
+        self.addCleanup(reap, leader)
+        member = subprocess.Popen(
+            ["sleep", "300"],
+            preexec_fn=lambda: os.setpgid(0, leader.pid), **quiet)
+        self.addCleanup(reap, member)
+        self._real_time.sleep(0.2)
+        return leader, member
+
+    def test_a_group_of_zombies_is_not_waited_for(self):
+        leader, member = self.zombie_group()
+        t0 = self._real_time.time()
+        loop.kill_trial(leader)                     # grace: 30 s
+        took = self._real_time.time() - t0
+        self.assertLess(took, 5, f"waited {took:.1f} s on dead processes")
+        stopped = [e for e in self.events() if e["event"] == "trial_stopped"]
+        self.assertFalse(stopped[0]["sigkill"])
+
+    def test_group_alive_ignores_zombies(self):
+        leader, member = self.zombie_group()
+        pgid = leader.pid
+        self.assertTrue(loop.group_alive(pgid))
+        os.killpg(pgid, 9)
+        leader.wait()
+        self._real_time.sleep(0.2)                  # member: now a zombie
+        self.assertFalse(loop.group_alive(pgid))
+
+    def test_the_goal_sets_the_grace_period(self):
+        """30 s is a default, not a law: a trial that needs longer to
+        shut down says so once per loop, in goal.json."""
+        self.assertEqual(loop.kill_grace({}), loop.KILL_GRACE_SECONDS)
+        self.assertEqual(loop.kill_grace({"monitor": {"kill_grace_s": 120}}),
+                         120)
+        self.assertEqual(loop.kill_grace({"monitor": {"kill_grace_s": "x"}}),
+                         loop.KILL_GRACE_SECONDS)
+        proc = subprocess.Popen("trap '' TERM; sleep 30 & wait", shell=True,
+                                executable="/bin/bash",
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        self._real_time.sleep(0.4)
+        t0 = self._real_time.time()
+        loop.kill_trial(proc, loop.kill_grace(
+            {"monitor": {"kill_grace_s": 0.5}}))
+        self.assertLess(self._real_time.time() - t0, 5)
+        stopped = [e for e in self.events() if e["event"] == "trial_stopped"]
+        self.assertTrue(stopped[0]["sigkill"])
+        self.assertIn("0.5 s", stopped[0]["detail"])
+
+    def test_a_grace_period_must_be_a_number(self):
+        cfg = dict(TestValidateGoal.VALID,
+                   monitor={"interval_min": 5, "kill_grace_s": "long"})
+        with self.assertRaises(SystemExit), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            loop.validate_goal(cfg)
+        self.assertIn("kill_grace_s", err.getvalue())
+        loop.validate_goal(dict(TestValidateGoal.VALID,
+                                monitor={"kill_grace_s": 90}))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2 if "-v" in sys.argv else 1,
                   argv=[a for a in sys.argv if a != "-v"])

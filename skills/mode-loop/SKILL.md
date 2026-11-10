@@ -169,6 +169,8 @@ Also extract:
   will spin idle overnight; for a first unattended run keep
   `max_iterations` near the ticket count.
 - **Preflight** — see step 3.
+- **`monitor.kill_grace_s`** (default 30) — seconds a stopped trial has
+  between SIGTERM and SIGKILL; raise it for a slow shutdown.
 - **Evaluation cadence — by novelty, not by goal type.** `final-pass`
   when every ticket reuses proven modules (a re-run, a sweep over an
   existing trainer, a report); `per-iteration` when any ticket
@@ -324,7 +326,7 @@ number, and why it matters.
   "effort": {"planner": "high", "generator": "medium",
              "evaluator": "high", "monitor": "low",
              "evaluator_audit": "medium"},
-  "monitor": {"interval_min": 10},
+  "monitor": {"interval_min": 10, "kill_grace_s": 30},
   "escalate_if": ["free-text conditions the Evaluator must honor"]
 }
 ```
