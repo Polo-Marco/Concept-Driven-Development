@@ -6844,6 +6844,23 @@ class TestCloseCommitsTheRawRecords(DriverCase):
         self.assertTrue(any(f.endswith("/events.jsonl") for f in tracked),
                         tracked)
 
+    def test_the_verdict_file_is_never_tracked(self):
+        """toy_experiment on 8.2.2, 2026-11-10: the plan commit staged
+        the contract review's verdict.json; the driver deletes that file
+        before every Evaluator dispatch; and a ticket audit read the
+        deletion in `git diff HEAD` as a Generator breach and
+        escalated a ticket it had just called correct."""
+        loop.sh("git init -q . && git config user.name t && "
+                "git config user.email t@t")
+        loop.ensure_gitignore()
+        loop.VERDICT.write_text('{"verdict": "OK"}')
+        (self.tmp / "Plan.md").write_text(PLAN)
+        self.assertTrue(loop.git_commit("plan(loop): plan approved"))
+        self.assertNotIn("verdict.json",
+                         loop.sh("git ls-files").stdout.split())
+        loop.VERDICT.unlink()
+        self.assertEqual(loop.sh("git status --porcelain").stdout, "")
+
     def test_the_live_event_feed_is_still_ignored(self):
         loop.sh("git init -q .")
         loop.ensure_gitignore()

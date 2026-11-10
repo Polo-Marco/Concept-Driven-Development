@@ -322,6 +322,14 @@ def tree_fingerprint() -> str:
 # tracked on purpose.
 DRIVER_IGNORED = ("/loop-state.json", "/loop-state.json.tmp",
                   "/events.jsonl", "journal/traces/",
+                  # 8.2.4: the machine verdict is the driver's to read
+                  # and delete, never history. Tracked, its deletion
+                  # before each Evaluator dispatch showed in `git diff
+                  # HEAD`, and one audit read that as a Generator breach
+                  # and escalated a ticket it had called correct (toy
+                  # run on 8.2.2, 2026-11-10). The ledger row and the
+                  # commit body already carry every verdict.
+                  "/verdict.json",
                   # 8.1.21: the driver commits `git add -A`; opd-pipe
                   # cc4c156 carried five .pyc files the Evaluator had
                   # warned about one audit earlier.

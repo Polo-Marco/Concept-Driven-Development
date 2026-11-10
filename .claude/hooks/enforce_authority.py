@@ -170,6 +170,12 @@ GIT_READONLY = re.compile(
     # non-separator tokens is admitted after them.
     r"|stash\s+(?:list|show)(?:\s+[^\s|;&]+)*"
     r"|worktree\s+list(?:\s+-[-\w]+)*"
+    # 8.2.4: `git clean -n` / `--dry-run` removes nothing. The first
+    # toy run of 8.2.3 denied an Evaluator's `git clean -ndx` -- its
+    # listing of what a ticket left untracked. A dry-run flag anywhere
+    # among the options makes the whole invocation a listing.
+    r"|clean(?=(?:\s+-[-\w]+)*\s+(?:-[a-zA-Z]*n[a-zA-Z]*|--dry-run)\b)"
+    r"(?:\s+[^\s|;&]+)*"
     r")"
     # A trailing redirect does not turn a listing into a write. Without
     # this, `git worktree list 2>&1` -- the Evaluator's standard

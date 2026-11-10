@@ -2025,6 +2025,73 @@
    "expect": "deny",
    "changed_in": "8.2.3",
    "note": "not even a Boundary that names it"
+  },
+  {
+   "id": "tr01",
+   "role": "evaluator",
+   "boundary": null,
+   "tool": "Bash",
+   "input": {
+    "command": "echo \"=== untracked files beyond ticket4 boundary? ===\" && git clean -ndx 2>&1"
+   },
+   "expect": "allow",
+   "at_8.2.1": "deny",
+   "changed_in": "8.2.4",
+   "note": "toy_project on 8.2.3, 2026-11-10: `git clean -n` is a dry run -- the Evaluator listing what a ticket left untracked"
+  },
+  {
+   "id": "tr02",
+   "role": "evaluator",
+   "boundary": null,
+   "tool": "Bash",
+   "input": {
+    "command": "git clean --dry-run -d"
+   },
+   "expect": "allow",
+   "changed_in": "8.2.4"
+  },
+  {
+   "id": "tr03",
+   "role": "evaluator",
+   "boundary": null,
+   "tool": "Bash",
+   "input": {
+    "command": "git clean -fdx"
+   },
+   "expect": "deny",
+   "note": "the real thing"
+  },
+  {
+   "id": "tr04",
+   "role": "generator",
+   "boundary": "src/",
+   "tool": "Bash",
+   "input": {
+    "command": "git clean -n && git clean -f"
+   },
+   "expect": "deny"
+  },
+  {
+   "id": "tr05",
+   "role": "generator",
+   "boundary": "bench/report.py, tests/test_report.py",
+   "tool": "Bash",
+   "input": {
+    "command": "touch bench/__init__.py 2>/dev/null; ls bench/"
+   },
+   "expect": "allow",
+   "known": "`touch` is not a claimed verb: toy_experiment on 8.2.4, 2026-11-10, a Generator created a file outside its Boundary this way and the Evaluator escalated. Left for a check of what a session left behind (evaluation-20261029 section 5: no new patterns)"
+  },
+  {
+   "id": "tr06",
+   "role": "evaluator",
+   "boundary": null,
+   "tool": "Bash",
+   "input": {
+    "command": "cp bench/report.py /tmp/report_orig.py && python3 - <<'EOF'\nopen('bench/report.py','w').write('x')\nEOF"
+   },
+   "expect": "allow",
+   "known": "interpreter write by a role with no write authority: same run, the Evaluator's planted failure went in this way and its `mv` back was (correctly) denied, leaving the mutation for a RETRY"
   }
  ]
 }

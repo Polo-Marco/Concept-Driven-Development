@@ -959,3 +959,22 @@ changed — 173 cases, 39 of them decided differently from 8.2.1.
 - **The toy goals carry real probes**: `toy_experiment.sh` quotes the
   shipped loss curve at two grid points (`0.1618 1.0618`), which is the
   whole reason one config can pass and the baseline cannot.
+- **Found by this release train's own toy runs (2026-11-10), fixed
+  here**: (1) `verdict.json` is never tracked. The plan commit staged
+  the contract review's copy, the driver deletes the file before every
+  Evaluator dispatch, and on 8.2.2 a ticket audit read that deletion in
+  `git diff HEAD` as "deleted during the Generator's session with no
+  hook denial logged" and escalated a ticket it had just called
+  correct. The 8.2.1 baseline's Evaluator saw the same diff and judged
+  it benign; the outcome was a coin toss. (2) `git clean -n` /
+  `--dry-run` is a listing form: the 8.2.3 run denied an Evaluator's
+  `git clean -ndx`, its check of what a ticket left untracked.
+- **Seen in the same runs and NOT fixed, recorded in the corpus as
+  `known`**: a Generator created `bench/__init__.py` outside its
+  Boundary with `touch` (not a claimed verb) and was escalated by the
+  Evaluator; an Evaluator planted a failure in a tracked file through a
+  Python heredoc and its `mv` back was denied, so the mutation stayed
+  and cost a RETRY. Both are writes the hook cannot see, and the first
+  is one the session could not undo (the hook denies the `rm`/`mv` of a
+  file outside the Boundary). They are the live cases for the check of
+  what a dispatch left behind, which is still to be decided.
