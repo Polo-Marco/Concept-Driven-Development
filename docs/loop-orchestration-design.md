@@ -782,3 +782,92 @@ of each rule file holds the full original prose.
   logs on all four tickets (ticket 1's was a passing run — the gate
   checks presence, the planted failure checks validity); `approve
   --note`; `close` with `journal/raw/`.
+
+### 8.2.2 driver correctness batch (journal/proposals-20261029/evaluation-20261029.md §4, §9, §11; journal/from-taujudgeexp-retro-20261110.md)
+
+Every item was probed against 8.2.1 before it was changed and carries a
+test that was red first. `test_loop.py`: 405 → 458.
+
+- **A criterion is a finite number read from inside the project**:
+  `True > 0.5`, `NaN != 1` and `inf >= 1e308` all read as a met
+  threshold; a `null` under `metrics` fell back to a stale top-level
+  key; `ROOT / "/tmp/x.json"` is `/tmp/x.json`, and `/tmp` is scratch
+  every role may write. `validate_goal()` refuses such a `source` at
+  start; `check_criteria()` fails closed on the rest.
+- **A regression carries its evidence**: `regressed` holds
+  `metric@source` keys and the filter compared bare metric names, so
+  the RETRY a regression buys carried an empty list since 8.1.12.
+- **A body checklist is not a done marker**: any `- [x]` line in a
+  ticket body completed the ticket. Only the first line under the
+  heading still counts (the hand-marked form).
+- **A `<placeholder>` in an Output path is refused at the plan gate**:
+  the output gate reads the path literally (tauJudgeExp p4: one RETRY
+  and one replan for `…_k<k>_g<gmu>_…`).
+- **`save()` is atomic; a corrupt state refuses to start**: a
+  half-written `loop-state.json` resumed as a NEW loop at phase `plan`
+  with spend, iteration and replans at zero and the evidence gate
+  skipped.
+- **Attempts survive a restart**: the counter and the rejecting verdict
+  were locals; a restart gave the ticket three fresh attempts and
+  dispatched "attempt 1" with no reason.
+- **Budgets merge, are numbers, and include `max_usd`; `type` is
+  required**: any non-empty `budgets` passed and an absent `max_usd`
+  reads as 1e9; a hot edit that dropped a key reverted that cap to its
+  default; a string cap raised mid-trial. A missing `type` silently
+  planned as `modify`.
+- **The replan cap is read before the Planner is bought**: replan
+  cap+1 paid for a Planner session whose plan could never be gated;
+  `loop.py replan` never read the cap. The reason stays queued for a
+  raised cap.
+- **A session timeout is a dead session, not a crash**:
+  `TimeoutExpired` left `claude()` uncaught and took the driver down
+  with a trial possibly running. Not re-dispatched.
+- **One session may spend what the loop has left** (`--max-budget-usd`):
+  `max_usd` was read only between sessions. The 10/29 plan sized the
+  share at 3× the role's median; that 3 had no probe, and "what is
+  left" needs no number. `error_max_budget_usd` is not re-dispatched
+  (it would meet the same cap and be billed again).
+- **The Monitor is dispatched without write tools**
+  (`--disallowedTools`): the agent file's `tools:` line is prose under
+  `claude -p`. Only the Monitor is listed; no incident asks for more.
+- **A trial never outlives the driver's exception**: nothing wrapped
+  the poll loop.
+- **SIGTERM, a grace period, then SIGKILL — and the wait is on the
+  process group**: SIGKILL alone gave a trial no chance to stop its
+  server or write its partial file; p5b and p7 each built an in-launch
+  watchdog for that reason. Probes (2026-11-10): Python with no handler
+  dies on SIGTERM as on SIGKILL, `finally` not run; with a handler a 2 s
+  cleanup completes; for `cmd | tee` and `a && b` the shell dies in
+  0.00 s while its child is still cleaning up, so waiting on `proc`
+  alone is the 8.1.5 two-trials incident again. 30 s covers two default
+  `docker stop` timeouts (10.17 s each, measured); `trial_stopped`
+  records the real time of every stop for the next retro.
+- **An unparsed Monitor reply is not HEALTHY**: it was coerced, joined
+  `ok_lines`, and could overrule a later real kill.
+- **`approve` reads the gate**: it touched the flag unconditionally;
+  22 of 22 gates in opd-pipe cleared in a median 36 s, concerns
+  included. A gate with a concern line now needs `--note`.
+- **The hook fails closed, and `machinery()` proves it denies**:
+  CLI 2.1.321, `cli_contract.sh`: a PreToolUse hook that exits 1,
+  times out or is missing lets the call through unless its entry says
+  `"onFailure": "block"`. The gate used to look for the hook's file
+  name in `settings.json`; it now requires the key and runs the hook
+  once on a write every role is denied.
+- **`close` commits `journal/raw/<record>/events.jsonl`**: the driver's
+  own unanchored ignore pattern matched the copy 8.1.19 introduced, and
+  that release's test stubbed the commit. 21 of 21 tauJudgeExp loops
+  lost their event feed. Staged by name now; the two root patterns are
+  anchored.
+- **Carry eviction is an event; an errored session is billed to its
+  role; `session_done` carries token counts** (the measurement the
+  role-scoped-context question was waiting for).
+- **A remark under a backticked Trial is not run**: found by this
+  release's own baseline run of `toy_experiment.sh` on 8.2.1 — the
+  Planner wrote `(the driver launches this; output goes to
+  `logs/…`)` on the line after the command, bash died on its backtick,
+  and the loop spent a Generator session, an adjudication and a replan
+  on a trial that never started.
+- **Not taken from the same retro**: the regression guard for ownerless
+  criteria (one occurrence, caused by a manual deletion); a Deadline
+  sentence for resubmission rounds (Deadline only warns; 9 of 46 over,
+  no outcome changed).

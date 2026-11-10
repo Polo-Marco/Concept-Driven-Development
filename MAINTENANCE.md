@@ -112,6 +112,11 @@ direct framework edit), the agent acts as the **Framework Maintainer**:
   `status`, in the journal and as a `template_drift` event, so a
   hot-patch that never came home is visible where the loop runs. Run it
   after the version bump and before the commit.
+- **CLI contract** (8.2.2): `bash .claude/driver/cli_contract.sh` after
+  every Claude Code CLI upgrade and before a release that touches
+  `claude()` or `.claude/settings.json`. It exercises, for real and for
+  under a dollar, the CLI behaviours the driver depends on: hook exit
+  codes, `onFailure`, `--max-budget-usd`, `--disallowedTools`.
 - **Tag the release:** `git tag v8.1.10` — so projects can diff tags to
   see exactly what to re-copy.
 - **Housekeeping:** move processed journal files to `journal/archive/`;
