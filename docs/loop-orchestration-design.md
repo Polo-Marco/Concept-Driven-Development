@@ -978,3 +978,10 @@ changed — 173 cases, 39 of them decided differently from 8.2.1.
   is one the session could not undo (the hook denies the `rm`/`mv` of a
   file outside the Boundary). They are the live cases for the check of
   what a dispatch left behind, which is still to be decided.
+- **A horizontal rule ends a ticket field** (`field()`): the third
+  defect the same toy runs found. A ticket whose last field was
+  `**Boundary:**` followed by `---` sent the rule into `CDD_BOUNDARY`,
+  the hook matched nothing and denied the Generator's only Write; the
+  8.2.4 adjudicator named the function and asked for a hotfix. The
+  driver's `boundary_paths()` stripped the rule, so the plan gate had
+  accepted what the hook then refused.

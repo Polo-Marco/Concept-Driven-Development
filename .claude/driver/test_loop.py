@@ -7269,6 +7269,45 @@ class TestEscalationKind(DriverCase):
         self.assertIn("escalations: 1 (result 1)", rec.read_text())
 
 
+class TestFieldStopsAtARule(DriverCase):
+    """toy_experiment on 8.2.4, 2026-11-10: the ticket's last field was
+    `**Boundary:** \`configs/lr-0.05.json\`` and a `---` rule followed
+    it before the next section. field() ran to the next heading, the
+    rule travelled into CDD_BOUNDARY, the entry matched nothing, and
+    the Generator's one Write was denied as outside its Boundary."""
+
+    PLAN_TAIL = ("# Plan\n\n### Phase 1, Step 3: Trial 2\n"
+                 "**Trial:** python3 bench/train.py --config configs/b.json\n"
+                 "\n---\n\n"
+                 "### Phase 1, Step 4: Report\n"
+                 "**Boundary:** `configs/lr-0.05.json`\n\n---\n\n"
+                 "## Global Regression Test Phase\n\nprose\n")
+
+    def test_a_horizontal_rule_ends_a_field(self):
+        got = {tid: body for tid, _t, body, _d in loop.tickets(self.PLAN_TAIL)}
+        self.assertEqual(loop.field(got["Phase 1, Step 4"], "Boundary"),
+                         "`configs/lr-0.05.json`")
+        self.assertEqual(loop.trial_command(got["Phase 1, Step 3"]),
+                         "python3 bench/train.py --config configs/b.json")
+
+    def test_the_hook_admits_the_file_the_ticket_names(self):
+        got = {tid: body for tid, _t, body, _d in loop.tickets(self.PLAN_TAIL)}
+        env = {**os.environ, "CDD_ROLE": "generator",
+               "CLAUDE_PROJECT_DIR": "/repo",
+               "CDD_BOUNDARY": loop.field(got["Phase 1, Step 4"], "Boundary")}
+        r = subprocess.run(
+            [sys.executable, str(HOOK)], env=env, text=True, cwd="/",
+            capture_output=True, input=json.dumps(
+                {"tool_name": "Write",
+                 "tool_input": {"file_path": "configs/lr-0.05.json"}}))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_dashes_inside_a_value_are_not_a_rule(self):
+        body = "**Trial:** python3 run.py --- --flag\n**Boundary:** src/\n"
+        self.assertEqual(loop.field(body, "Trial"),
+                         "python3 run.py --- --flag")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2 if "-v" in sys.argv else 1,
                   argv=[a for a in sys.argv if a != "-v"])

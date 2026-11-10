@@ -1276,7 +1276,14 @@ def field(body: str, name: str) -> str:
     swallow the prose that followed it -- on a **Trial:** field, that is
     text appended to a command handed to Popen(shell=True).
     """
-    m = re.search(rf"^\*\*{name}:\*\*[ \t]*(.*?)(?=^\*\*[A-Z]|^#{{1,6}} |\Z)",
+    # 8.2.4: a horizontal rule ends a field too. A ticket whose LAST
+    # field was `**Boundary:** \`configs/x.json\`` followed by `---`
+    # sent the rule into CDD_BOUNDARY; the entry then matched nothing
+    # and the Generator's one Write was denied (toy_experiment on
+    # 8.2.4, 2026-11-10). The driver's own boundary_paths() happened
+    # to strip it, so the plan gate and the hook disagreed.
+    m = re.search(rf"^\*\*{name}:\*\*[ \t]*(.*?)"
+                  rf"(?=^\*\*[A-Z]|^#{{1,6}} |^-{{3,}}[ \t]*$|\Z)",
                   body, re.M | re.S)
     return m.group(1).strip() if m else ""
 
