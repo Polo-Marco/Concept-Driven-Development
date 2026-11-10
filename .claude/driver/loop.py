@@ -981,9 +981,8 @@ def denial_records() -> list:
     record starts with its ISO timestamp; continuation lines an older
     hook wrote belong to the record above them and are not counted."""
     try:
-        return [ln.rstrip("\n")
-                for ln in (ROOT / "logs" / "denials.log").open()
-                if ln[:4].isdigit()]
+        with (ROOT / "logs" / "denials.log").open() as f:
+            return [ln.rstrip("\n") for ln in f if ln[:4].isdigit()]
     except OSError:
         return []
 
@@ -1306,10 +1305,33 @@ def boundary_paths(body: str) -> list:
     the fail-closed direction: every entry is one more way a ticket can
     be found to reach a criterion's source.
     """
-    raw = re.split(r"[,\n]", field(body, "Boundary"))
+    # 8.2.4: the entries are the field's first paragraph. field() runs
+    # to the next field or heading, so whatever followed a ticket's LAST
+    # field after a blank line -- a remark, an HTML comment -- arrived
+    # here as one more "entry".
+    first = re.split(r"\n[ \t]*\n", field(body, "Boundary"), 1)[0]
+    raw = re.split(r"[,\n]", first)
     return [e for e in (x.strip().lstrip("-*").strip().strip("`'\"")
                         .strip().replace("\\", "/").lower() for x in raw)
             if e]
+
+
+def boundary_is_none(body: str) -> bool:
+    """`**Boundary:** none ...` -- a ticket that touches no file."""
+    return bool(re.match(r"[`'\"\s]*none\b", field(body, "Boundary"), re.I))
+
+
+def boundary_arg(body: str) -> str:
+    """The Boundary as the hook receives it: the entries THIS file
+    parsed, comma-joined.
+
+    8.2.4: the dispatch passed the raw field, and the hook splits on
+    commas only -- so a bulleted Boundary was one long entry to the hook
+    and several to the driver, and the plan gate could accept what the
+    hook then denied on every write. One parser now.
+    """
+    return "none" if boundary_is_none(body) \
+        else ",".join(boundary_paths(body))
 
 
 def covers(entry: str, path: str) -> bool:
@@ -1454,6 +1476,18 @@ def plan_problems(cfg: dict, plan_text: str) -> list:
                 f"may write nothing but logs/: name the files it "
                 f"touches, or write `none` for a ticket that touches "
                 f"none.")
+        # 8.2.4: an entry is a path. A Planner wrote a sentence after
+        # the path (and named, in it, two files the ticket must NOT
+        # touch); nothing matched and the Generator's only Write was
+        # denied (toy run on the 8.2.4 head, 2026-11-10). Refused, not
+        # interpreted: reading names out of prose would admit exactly
+        # the files such a sentence excludes.
+        prose = [e for e in bnd if re.search(r"\s", e)]
+        if prose and not boundary_is_none(body):
+            problems.append(
+                f"{tid}: Boundary entry `{prose[0][:60]}` is not a path. "
+                f"List files and directories only, comma-separated; a "
+                f"remark belongs in the Spec.")
         for tok in field(body, "Output").split():
             tok = tok.strip("`'\".,;:()").replace("\\", "/")
             m = PLACEHOLDER.search(tok)
@@ -2910,7 +2944,7 @@ def phase_iterate(cfg: dict, st: dict) -> None:
                          f"to it; on a ticket with a Test Contract the "
                          f"output gate requires it." + prior
                          + carry_text(st),
-                         field(body, "Boundary"))
+                         boundary_arg(body))
             wrote_nothing = tree_fingerprint() == before
             if st.get("session_died"):
                 # v8.1.19: a session that never ran is not an attempt.

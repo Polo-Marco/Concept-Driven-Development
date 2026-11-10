@@ -7388,6 +7388,85 @@ class TestKillGraceAcrossEnvironments(DriverCase):
                                 monitor={"kill_grace_s": 90}))
 
 
+class TestBoundaryIsPathsNotProse(DriverCase):
+    """toy_experiment on the 8.2.4 head, 2026-11-10: the Planner wrote
+    `**Boundary:** \`configs/lr_0_05.json\` -- the ONLY file the
+    Generator writes. \`configs/baseline.json\` is shipped ...`. No
+    entry of that field is a path, the plan gate said nothing, and the
+    Generator's one Write was denied. Reading the backticked names out
+    of the prose would have ADMITTED the two files the sentence
+    excludes, so the field is refused, not interpreted."""
+
+    PROSE = ("`configs/lr_0_05.json` — the ONLY file the Generator\n"
+             "writes. `configs/baseline.json` is shipped/immutable and "
+             "never enters\na Boundary (Goal.md Protocol #4); "
+             "`bench/train.py` likewise.")
+
+    def plan(self, boundary):
+        return ("# Plan\n\n### Phase 1, Step 3: Trial 2\n"
+                f"**Boundary:** {boundary}\n"
+                "**Trial:** `python3 bench/train.py`\n")
+
+    def cfg(self):
+        return self.write_goal(criteria=[{
+            "metric": "m", "op": ">=", "value": 0,
+            "source": "results/metrics.json"}])
+
+    def test_prose_in_a_boundary_is_refused_at_the_plan_gate(self):
+        p = loop.plan_problems(self.cfg(), self.plan(self.PROSE))
+        self.assertEqual(len(p), 1, p)
+        self.assertIn("Phase 1, Step 3", p[0])
+        self.assertIn("not a path", p[0])
+
+    def test_paths_and_none_are_accepted(self):
+        for ok in ("`configs/lr_0_05.json`",
+                   "src/a.py, `tests/test_a.py`, results/x/",
+                   "\n- `src/a.py`\n- `tests/test_a.py`",
+                   "none (no files touched)",
+                   "none — the Generator writes nothing on this ticket",
+                   "`src/a.py`\n\n<!-- reviewed -->",
+                   "/home/x/data/pb-judge/p6-report/"):
+            self.assertEqual(loop.plan_problems(self.cfg(), self.plan(ok)),
+                             [], ok)
+
+    def test_the_hook_is_handed_the_list_the_driver_parsed(self):
+        """A bulleted Boundary was one long entry to the hook (it splits
+        on commas only) and several entries to the driver."""
+        body = self.plan("\n- `src/a.py`\n- `tests/test_a.py`")
+        self.assertEqual(loop.boundary_arg(body), "src/a.py,tests/test_a.py")
+        self.assertEqual(loop.boundary_arg(self.plan("none (no files)")),
+                         "none")
+        env = {**os.environ, "CDD_ROLE": "generator",
+               "CLAUDE_PROJECT_DIR": "/repo",
+               "CDD_BOUNDARY": loop.boundary_arg(body)}
+        for path, want in (("tests/test_a.py", 0), ("src/b.py", 2)):
+            r = subprocess.run(
+                [sys.executable, str(HOOK)], env=env, text=True, cwd="/",
+                capture_output=True, input=json.dumps(
+                    {"tool_name": "Write", "tool_input": {"file_path": path}}))
+            self.assertEqual(r.returncode, want, (path, r.stderr))
+
+    def test_the_generator_is_dispatched_with_that_list(self):
+        (self.tmp / "Plan.md").write_text(
+            "# Plan\n\n### Phase 1, Step 1: T\n**Boundary:**\n"
+            "- `src/a.py`\n- `tests/test_a.py`\n")
+        loop.git_commit = lambda msg: "deadbee"
+        cfg = self.write_goal()
+        self.results({"metrics": {"acc": 0.5}})
+        seen = []
+
+        def fake(_st, role, prompt, boundary="", *a, **k):
+            if role == "generator":
+                seen.append(boundary)
+            if role == "evaluator":
+                loop.VERDICT.write_text(json.dumps(
+                    {"verdict": "PASS", "reason": "ok", "evidence": ["x"]}))
+            return "done"
+        loop.claude = fake
+        loop.phase_iterate(cfg, self.iterate_state())
+        self.assertEqual(seen, ["src/a.py,tests/test_a.py"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2 if "-v" in sys.argv else 1,
                   argv=[a for a in sys.argv if a != "-v"])

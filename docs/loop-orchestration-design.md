@@ -1001,3 +1001,16 @@ changed — 173 cases, 39 of them decided differently from 8.2.1.
   or leave a partial file handles SIGTERM; without that sentence no
   Planner would specify the handler and the signal change would do
   nothing.
+- **A Boundary is a list of paths, parsed once**: the supplementary toy
+  run on the 8.2.4 head stopped on a Planner-written
+  `**Boundary:** \`configs/lr_0_05.json\` — the ONLY file the Generator
+  writes. \`configs/baseline.json\` is shipped …`. No entry was a path,
+  the plan gate said nothing, and the hook denied the one Write. The
+  plan gate now refuses an entry with whitespace in it. It is refused
+  rather than interpreted on purpose: pulling the backticked names out
+  of that sentence would have admitted the two files it excludes. The
+  entries are the field's first paragraph, and the Generator is
+  dispatched with the list the driver parsed (`boundary_arg()`), so a
+  bulleted Boundary is no longer one entry to the hook and several to
+  the driver. In tauJudgeExp's 223 tickets (an opus Planner) no entry
+  carried prose; the toy's Planner is sonnet.
