@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline self-test for the CDD 8.1 loop driver.
+"""Offline self-test for the CDD loop driver and hook.
 
 No API key, no network, no `claude` login required. Every model call is
 replaced by a stub, so the whole state machine runs in milliseconds.
@@ -3272,7 +3272,9 @@ class TestHookScratchCarveOut(unittest.TestCase):
     """
 
     def call(self, role, path, root):
-        env = {**os.environ, "CDD_ROLE": role, "CDD_BOUNDARY": "",
+        # 8.2.3: an empty Boundary admits nothing, so the ticket here
+        # names `src/` -- what these cases mean by "an ordinary file".
+        env = {**os.environ, "CDD_ROLE": role, "CDD_BOUNDARY": "src/",
                "CLAUDE_PROJECT_DIR": root}
         return subprocess.run(
             [sys.executable, str(HOOK)], env=env, text=True,
@@ -6986,6 +6988,147 @@ class TestKillIsTermThenKill(DriverCase):
         proc, _ = self.launch("sleep 30")
         loop.kill_trial(proc)
         self.assertIsNotNone(proc.poll())
+
+
+class TestHookCorpus(unittest.TestCase):
+    """8.2.3: the hook's decisions as data (hook_corpus.json).
+
+    Sixty-five probes from the 2026-10-29 audit, the twelve denials of
+    the tauJudgeExp deployment in the shape its journal recorded them,
+    and one case per verdict this release changed. Every earlier hook
+    fix shipped a test of the command that was wrongly decided; none
+    shipped a list of what must stay decided the same way.
+    """
+
+    CORPUS = json.loads((HERE / "hook_corpus.json").read_text())
+
+    def decide(self, case):
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("CDD_")}
+        env["CLAUDE_PROJECT_DIR"] = self.CORPUS["project_dir"]
+        if case["role"] is not None:
+            env["CDD_ROLE"] = case["role"]
+        if case["boundary"] is not None:
+            env["CDD_BOUNDARY"] = case["boundary"]
+        data = case.get("raw_stdin")
+        if data is None:
+            data = json.dumps({"tool_name": case["tool"],
+                               "tool_input": case["input"]})
+        r = subprocess.run([sys.executable, str(HOOK)], input=data,
+                           capture_output=True, text=True, env=env,
+                           cwd="/")
+        return {0: "allow", 2: "deny"}.get(r.returncode,
+                                           f"crash({r.returncode})")
+
+    def test_every_case_is_decided_as_recorded(self):
+        wrong = []
+        for case in self.CORPUS["cases"]:
+            got = self.decide(case)
+            if got != case["expect"]:
+                call = case["raw_stdin"] if "raw_stdin" in case else \
+                    case["input"].get("command") or case["input"]
+                wrong.append(f"{case['id']} [{case['role']}] expected "
+                             f"{case['expect']}, got {got}: {call!r}")
+        self.assertEqual(wrong, [], "\n" + "\n".join(wrong))
+
+    def test_the_corpus_is_well_formed(self):
+        ids = [c["id"] for c in self.CORPUS["cases"]]
+        self.assertEqual(len(ids), len(set(ids)))
+        for c in self.CORPUS["cases"]:
+            self.assertIn(c["expect"], ("allow", "deny"), c["id"])
+
+
+class TestBoundaryIsAFileOrADirectory(DriverCase):
+    """8.2.3: covers() and the hook's in_boundary() carried the same
+    bare string-prefix clause; they lose it together, and a ticket with
+    no Boundary is refused at the plan gate instead of at its first
+    write."""
+
+    def test_src_does_not_admit_src2_in_both(self):
+        for entry, path, want in [("src", "src2/evil.py", False),
+                                  ("src", "src/a.py", True),
+                                  ("src/", "src", True),
+                                  ("results/e010-l1", "results/e010-l1.json",
+                                   False),
+                                  ("results/out.json", "results/out.json",
+                                   True),
+                                  ("results/out.json", "results/out.json.bak",
+                                   False)]:
+            self.assertEqual(loop.covers(entry, path), want, (entry, path))
+            self.assertEqual(hook.in_boundary(path, [entry]), want,
+                             (entry, path))
+
+    def test_a_ticket_without_a_boundary_is_refused_at_the_plan_gate(self):
+        plan = ("# Plan\n\n### Phase 1, Step 1: Build\n"
+                "**Spec:** write the thing\n"
+                "**Run Command:** pytest\n\n"
+                "### Phase 1, Step 2: Check\n"
+                "**Boundary:** none (no files touched)\n"
+                "**Run Command:** pytest\n")
+        p = loop.plan_problems(self.write_goal(), plan)
+        self.assertEqual(len(p), 1, p)
+        self.assertIn("Phase 1, Step 1", p[0])
+        self.assertIn("Boundary", p[0])
+
+
+class TestDocsTruth(unittest.TestCase):
+    """8.2.3: the two things about the prose a machine can hold it to.
+
+    The 2026-10-29 audit found the rule files naming a gate count the
+    code did not run and behaviours the hook did not enforce. A sentence
+    cannot be tested; a function it names can, and so can its length.
+    """
+
+    REPO = HERE.parent.parent
+    PROSE = ["CLAUDE.md", "README.md", ".claude/rules", ".claude/agents",
+             "skills"]
+    # MAINTENANCE.md, "Word caps".
+    CAPS = {"CLAUDE.md": 1200,
+            ".claude/rules/loop-protocol.md": 2000,
+            ".claude/rules/task-ticket-format.md": 1550,
+            ".claude/agents/cdd-evaluator.md": 1800,
+            "skills/mode-loop/SKILL.md": 3500}
+    DEFAULT_CAPS = {".claude/rules": 1200, ".claude/agents": 1000,
+                    "skills": 2000}
+
+    def files(self):
+        out = []
+        for entry in self.PROSE:
+            path = self.REPO / entry
+            out += sorted(path.rglob("*.md")) if path.is_dir() else [path]
+        return out
+
+    def test_protocol_names_existing_functions(self):
+        defined = set(re.findall(r"^def (\w+)", (HERE / "loop.py").read_text(),
+                                 re.M))
+        defined |= set(re.findall(r"^def (\w+)", HOOK.read_text(), re.M))
+        missing = []
+        for f in self.files():
+            for name in set(re.findall(r"`(\w+)\(\)`", f.read_text())):
+                if name not in defined:
+                    missing.append(f"{f.relative_to(self.REPO)}: {name}()")
+        self.assertEqual(missing, [])
+
+    def test_word_caps(self):
+        over = []
+        for f in self.files():
+            rel = str(f.relative_to(self.REPO))
+            cap = self.CAPS.get(rel) or next(
+                (c for d, c in self.DEFAULT_CAPS.items()
+                 if rel.startswith(d + "/")), None)
+            if cap is None:
+                continue
+            n = len(f.read_text().split())
+            if n > cap:
+                over.append(f"{rel}: {n} words, cap {cap}")
+        self.assertEqual(over, [])
+
+    def test_the_loop_generator_is_not_told_to_commit(self):
+        gen = (self.REPO / ".claude/agents/cdd-generator.md").read_text()
+        self.assertIn("NEVER run git", gen)
+        proto = (self.REPO / ".claude/rules/generator-protocol.md"
+                 ).read_text()
+        self.assertIn("In loop mode the driver", proto)
 
 
 if __name__ == "__main__":

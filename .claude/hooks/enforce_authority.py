@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CDD 8.1 PreToolUse hook: enforce phase authority mechanically.
+"""CDD PreToolUse hook: enforce phase authority mechanically.
 
 Reads the tool call from stdin (Claude Code PreToolUse JSON), decides
 allow/deny from the session's CDD role, and exits:
@@ -133,9 +133,15 @@ PROTECTED_ALWAYS = (
 # none sent the patch home (journal/retro-20261015-cross-project.md,
 # A2a: EBFT M3, NVFP4 L9, DF 10-10). A hyphen continues the subcommand
 # name; it is never a gap before an argument.
+#
+# 8.2.3: `(?<=\s)` before it. A subcommand is a word of its own; `\b`
+# also matched inside an option or a path, so `git clone --no-checkout
+# <repo> /tmp/x` was denied as `checkout`, and `git log -- docs/merge.md`
+# as `merge` (journal/from-taujudgeexp-retro-20261110.md, problem 4).
 GIT_WRITE = re.compile(
-    r"\bgit\b[^|;&\n\r]*\b(commit|add|reset|checkout|push|tag|merge|rebase|"
-    r"stash|rm|mv|restore|switch|cherry-pick|revert|clean|worktree)\b(?!-)"
+    r"\bgit\b[^|;&\n\r]*(?<=\s)(commit|add|reset|checkout|push|tag|merge|"
+    r"rebase|stash|rm|mv|restore|switch|cherry-pick|revert|clean|worktree)"
+    r"\b(?!-)"
 )
 # `git -C <tree>`: the repository a git command acts on, when it is not
 # the working directory (v8.1.18, see git_write_denied()).
@@ -147,8 +153,12 @@ GIT_C = re.compile(r"\bgit\s+(?:-\S+\s+)*?-C\s*(\S+)")
 # turns the listing into a mutation (`git tag v1.0`) does not match and
 # stays subject to the net above. `git stash` bare is a WRITE and is
 # deliberately absent -- only its `list`/`show` forms are read-only.
+# 8.2.3: `git -C <dir>` may stand between `git` and the listing form.
+# `git -C <primary> worktree list` -- how a session in a worktree finds
+# the primary tree -- was denied five times in one deployment (same
+# retro) while the bare form was allowed.
 GIT_READONLY = re.compile(
-    r"\bgit\s+(?:"
+    r"\bgit\s+(?:-C\s*\S+\s+)*(?:"
     r"tag(?:\s+(?:-n\d*|--sort\s*=\s*\S+"
     r"|(?:-l|--list)(?:\s+(?:'[^']*'|\"[^\"]*\"|[^-\s|;&][^\s|;&]*))?))*"
     # v8.1.16: the listing forms take OPTIONS. `git worktree list
@@ -169,6 +179,13 @@ GIT_READONLY = re.compile(
     r"(?:\s*(?:\d*>>?\s*[^\s|;&]+|\d*>&\d+))*"
     r"\s*(?=$|[|;&\n\r])"
 )
+
+# 8.2.3: the enforcement machinery itself. Neither the matrix nor this
+# hook named `.claude/` or `.git/`, so a Planner -- and a Generator with
+# an empty Boundary -- could rewrite this file, settings.json, the
+# driver, or a git hook the driver's next commit runs. A path list, not
+# a pattern.
+MACHINERY_DIRS = (".claude/", ".git/")
 
 # Core files by lowercase basename or path fragment.
 CORE_FILES = (
@@ -249,6 +266,11 @@ def is_protected_always(rel: str) -> bool:
     return base in PROTECTED_ALWAYS
 
 
+def is_machinery(rel: str) -> bool:
+    return any(rel.startswith(d) or rel == d.rstrip("/")
+               for d in MACHINERY_DIRS)
+
+
 def is_core(rel: str) -> bool:
     base = rel.rsplit("/", 1)[-1]
     return base in CORE_FILES or any(rel.startswith(d) for d in CORE_DIRS)
@@ -264,8 +286,13 @@ def in_boundary(rel: str, boundary: list[str]) -> bool:
     # replan, after which every later plan had to remember "no trailing
     # slash" as folklore (journal/retro-20261015-cross-project.md, A1:
     # EBFT M5b).
+    #
+    # 8.2.3: an entry is a file or a directory, never a string prefix.
+    # A third clause, `rel.startswith(b)`, let Boundary `src` admit
+    # `src2/evil.py`. The driver's covers() had the same clause and
+    # loses it in the same release, so the plan gate and the hook agree.
     return any(rel == b.rstrip("/") or rel.startswith(b.rstrip("/") + "/")
-               or rel.startswith(b) for b in boundary)
+               for b in boundary)
 
 
 # Write targets a shell command would create/modify. Over-approximates
@@ -334,7 +361,7 @@ def strip_comments(cmd: str) -> str:
     return "".join(out)
 
 
-LAST_ARG_CMDS = re.compile(r"^\s*(?:sudo\s+)?(sed|mv|cp|install|truncate)\b")
+LAST_ARG_CMDS = re.compile(r"^\s*(?:sudo\s+)?(sed|install|truncate)\b")
 ALL_ARG_CMDS = re.compile(r"^\s*(?:sudo\s+)?(rm|tee|shred)\b")
 DD_OF = re.compile(r"\bdd\b[^|;&]*?\bof=([^\s|;&]+)")
 # A token that IS redirect syntax (`>`, `>>`, `2>`, `2>&1`, `<`). The
@@ -397,6 +424,50 @@ def follow_cd(words: list, env: dict, cwd, root: str):
     if cwd != "?":
         return os.path.join(cwd or root, arg)
     return cwd
+
+
+COPY_CMDS = re.compile(r"^\s*(?:sudo\s+)?(cp|mv)\b")
+
+
+def copy_targets(toks: list, env: dict, cwd, root: str) -> list:
+    """What one `cp` / `mv` segment writes.
+
+    8.2.3. The trailing argument was the only target, and `cp` sat in
+    the loose co-occurrence net: so `cp goal.json /tmp/x/` -- a read of
+    a protected file -- was denied (four times in one deployment,
+    journal/from-taujudgeexp-retro-20261110.md, problem 4), while `mv
+    Plan.md src/x.md` was allowed although it removes a core file. Now:
+    a copy INTO a directory writes `<dir>/<basename>` for each source,
+    `-t <dir>` is read, and `mv` writes its sources too. `cp`'s sources
+    are reads.
+    """
+    start = 2 if toks[0] == "sudo" else 1
+    verb = toks[start - 1]
+    args = [expand(a, env).strip("'\"") for a in toks[start:]]
+    dest, pos, i = None, [], 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-t", "--target-directory") and i + 1 < len(args):
+            dest, i = args[i + 1], i + 2
+            continue
+        if a.startswith("--target-directory="):
+            dest = a.split("=", 1)[1]
+        elif not a.startswith("-") or a == "-":
+            pos.append(a)
+        i += 1
+    if dest is not None:
+        into_dir = True
+    elif len(pos) < 2:
+        return pos                  # `cp a{,.bak}`: decide the token itself
+    else:
+        dest, pos = pos[-1], pos[:-1]
+        where = dest if os.path.isabs(dest) or cwd == "?" \
+            else os.path.join(cwd or root, dest)
+        into_dir = len(pos) > 1 or dest.endswith("/") \
+            or dest in (".", "..") or os.path.isdir(where)
+    out = [os.path.join(dest, os.path.basename(s.rstrip("/")))
+           for s in pos] if into_dir else [dest]
+    return out + (pos if verb == "mv" else [])
 
 
 def bash_write_targets(cmd: str) -> list:
@@ -462,9 +533,11 @@ def bash_write_targets(cmd: str) -> list:
                 drop_next = bool(BARE_REDIR.fullmatch(t))
                 continue                     # REDIRECT's job either way
             toks.append(t)
-        if LAST_ARG_CMDS.match(seg) and len(toks) > 1:
-            # sed -i / mv / cp / install / truncate: the destination or
-            # edited file is the trailing argument.
+        if COPY_CMDS.match(seg) and len(toks) > 1:
+            hits += copy_targets(toks, env, cwd, root)
+        elif LAST_ARG_CMDS.match(seg) and len(toks) > 1:
+            # sed -i / install / truncate: the destination or edited
+            # file is the trailing argument.
             if toks[0] != "sed" or any(t.startswith("-i") for t in toks):
                 hits.append(toks[-1])
         elif ALL_ARG_CMDS.match(seg):
@@ -560,6 +633,9 @@ def check_write(role: str, rel: str, boundary: list):
     """
     if is_protected_always(rel):
         return "Goal/ledger/state files are user- or driver-owned."
+    if is_machinery(rel):
+        return ("The loop's own machinery (.claude/, .git/) is not a "
+                "session's to write.")
     if role == "monitor":
         return "Monitor never writes files — classify and stop."
     if role == "evaluator":
@@ -569,8 +645,14 @@ def check_write(role: str, rel: str, boundary: list):
     if role == "generator":
         if is_core(rel):
             return "Core files are read-only to the Generator."
-        if boundary and not in_boundary(rel, boundary):
-            return f"'{rel}' is outside your ticket Boundary."
+        # 8.2.3: an empty Boundary admits nothing but logs/. It used
+        # to switch the check off, so a ticket with no Boundary field
+        # could write verdict.json, Evaluation.md and this hook.
+        if not in_boundary(rel, boundary):
+            return (f"'{rel}' is outside your ticket Boundary."
+                    if boundary else
+                    f"This ticket has no Boundary, so '{rel}' is outside "
+                    f"it.")
         return None
     if role == "planner":
         # v8.1.1: a nested CLAUDE.md is Planner Read/Write/CREATE per
@@ -586,7 +668,9 @@ def check_write(role: str, rel: str, boundary: list):
             return ("docs/ originals are user-maintained "
                     "(DEVIATIONS.md append is the exception).")
         return None
-    return None
+    # 8.2.3: a role this matrix does not know is denied, not waved
+    # through -- a misspelled CDD_ROLE was unrestricted.
+    return f"Unknown CDD_ROLE '{role}': no write authority."
 
 
 def boundary_env() -> list:
@@ -616,13 +700,27 @@ def main() -> None:
     if not role:               # interactive session: human supervises
         sys.exit(0)
 
-    try:
-        call = json.load(sys.stdin)
-    except Exception:
-        sys.exit(0)            # malformed input: fail open, log nothing
-    tool = call.get("tool_name", "")
-    tin = call.get("tool_input", {}) or {}
+    # 8.2.3: input the hook cannot read is DENIED. Unparseable stdin
+    # exited 0, and a tool_input of the wrong type raised and exited 1
+    # -- which the CLI treats as "hook failed", not as a denial, and
+    # nothing was logged.
     global CALL_SUMMARY
+    try:
+        raw_in = sys.stdin.read()
+        call = json.loads(raw_in)
+    except Exception:
+        CALL_SUMMARY = "(unreadable hook input)"
+        deny("The hook could not read this tool call.", net="input")
+    tin = call.get("tool_input") if isinstance(call, dict) else None
+    tin = {} if tin is None else tin
+    path_arg = tin.get("file_path", tin.get("notebook_path", "")) \
+        if isinstance(tin, dict) else None
+    if not isinstance(call, dict) or not isinstance(tin, dict) \
+            or not isinstance(tin.get("command", ""), str) \
+            or not isinstance(path_arg, str):
+        CALL_SUMMARY = "(malformed hook input) " + raw_in[:200]
+        deny("The hook could not read this tool call.", net="input")
+    tool = call.get("tool_name", "")
     CALL_SUMMARY = (f"{tool}: " + str(tin.get("command")
                                       or tin.get("file_path")
                                       or tin.get("notebook_path") or ""))
@@ -717,8 +815,11 @@ def main() -> None:
         # one.
         for seg in SEGMENT.split(QUOTED.sub(" ", cmd).lower()):
             named = [p for p in PROTECTED_ALWAYS if p in seg]
+            # 8.2.3: `cp` left this list. Its destination is decided
+            # exactly by copy_targets(); here it denied every read of a
+            # protected file that happened to be a copy.
             if named and re.search(
-                    r"(\btee\b|\bsed\s+-i|\bmv\b|\brm\b|\bcp\b)", seg):
+                    r"(\btee\b|\bsed\s+-i|\bmv\b|\brm\b)", seg):
                 deny("Goal/ledger/state files are user- or driver-owned.",
                      net="loose", token=named[0])
         # v8.1: apply the SAME role decision as Write/Edit to the paths a
@@ -751,6 +852,10 @@ def main() -> None:
         if is_scratch(raw):
             sys.exit(0)       # /tmp: the Bash branch already allows it
         rel = norm(raw)
+        # 8.2.3: logs/ is writable through Write exactly as it is
+        # through the shell (above), and never for the Monitor.
+        if role != "monitor" and (rel.startswith("logs/") or rel == "logs"):
+            sys.exit(0)
         msg = check_write(role, rel, boundary_env())
         if msg:
             deny(msg, net="write", token=rel)

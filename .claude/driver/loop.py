@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CDD 8.1 loop driver — deterministic orchestrator (reference impl).
+"""CDD loop driver — deterministic orchestrator (reference impl).
 
 Design: docs/loop-orchestration-design.md. The driver is deliberately
 dumb: it spawns fresh headless Claude sessions per phase, parses their
@@ -7,14 +7,20 @@ JSON artifacts, branches on verdicts, enforces budgets, and owns all
 long-running processes and git commits. LLM intelligence lives inside
 the sessions; control flow lives here, where it is auditable.
 
-v8.1 adds six deterministic gates, on the principle that anything
-rule-bound must never be handed to a probabilistic model:
+Anything rule-bound is decided here, never by a model. Five gates run
+before anything is spent, and three more once there is a plan or a
+ticket to judge:
 
-  * machinery()      -- the loop's own parts are installed and wired
+  * machinery()      -- the loop's own parts are installed, wired, and
+                        the hook denies what it must (8.2.2)
   * validate_goal()  -- the goal contract is well-formed
+  * require_isolation() -- the loop runs in its own worktree
   * preflight()      -- environment preconditions, before any model call
   * evidence_gate()  -- no criterion reads a file that already exists (8.1.12)
-  * plan_problems()  -- one ticket owns each criterion's evidence (8.1.6)
+
+  * plan_problems()  -- one ticket owns each criterion's evidence
+                        (8.1.6); every ticket has a Boundary and no
+                        placeholder Output (8.2.2, 8.2.3)
   * check_criteria() -- goal.json criteria, read straight off disk,
                         and only once their owner has run (criteria_due,
                         8.1.12)
@@ -28,6 +34,7 @@ Usage:
     python3 .claude/driver/loop.py approve    # approve the pending gate
     python3 .claude/driver/loop.py check      # run gates only, then exit
     python3 .claude/driver/loop.py replan "<reason>"   # queue a re-plan
+    python3 .claude/driver/loop.py pause-after "<ticket>"  # stop after it
     python3 .claude/driver/loop.py note "<text>"      # record a manual change
     python3 .claude/driver/loop.py close      # close a finished loop
     python3 .claude/driver/loop.py            # run in the foreground
@@ -1251,8 +1258,11 @@ def boundary_paths(body: str) -> list:
 def covers(entry: str, path: str) -> bool:
     """True when a Boundary entry admits writes to `path`. Same rule as
     the hook's in_boundary(), for one entry."""
-    return (path == entry or path.startswith(entry.rstrip("/") + "/")
-            or path.startswith(entry))
+    # 8.2.3: a file or a directory, never a string prefix -- changed
+    # together with the hook, so the plan gate cannot accept an
+    # ownership the hook then denies on every write.
+    entry = entry.rstrip("/")
+    return path == entry or path.startswith(entry + "/")
 
 
 def criterion_owners(cfg: dict, plan_text: str) -> list:
@@ -1378,6 +1388,15 @@ def plan_problems(cfg: dict, plan_text: str) -> list:
     # path the ticket's own Boundary reaches is checked, like the gate.
     for tid, _title, body, _done in tickets(plan_text):
         bnd = boundary_paths(body)
+        # 8.2.3: the hook admits nothing but logs/ for a ticket with no
+        # Boundary (it used to admit everything). Refused here, before
+        # a Generator is bought to find that out on its first write.
+        if not bnd:
+            problems.append(
+                f"{tid} has no **Boundary:**. Without one its Generator "
+                f"may write nothing but logs/: name the files it "
+                f"touches, or write `none` for a ticket that touches "
+                f"none.")
         for tok in field(body, "Output").split():
             tok = tok.strip("`'\".,;:()").replace("\\", "/")
             m = PLACEHOLDER.search(tok)
@@ -3978,7 +3997,7 @@ def main() -> None:
         phase_close(cfg, load(STATE, {}), "--force" in argv)
         return
 
-    # Six deterministic gates, cheapest first. Nothing is planned and
+    # Five deterministic gates, cheapest first. Nothing is planned and
     # nothing is spent until they pass; plan_problems() runs inside the
     # contract review, where a plan first exists to check.
     machinery()
