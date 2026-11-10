@@ -5,8 +5,9 @@ logs/
 # DEPLOYED project commits its journal/*.md -- governance.md section 6
 # -- and ignores only journal/traces/.
 journal/
-loop-state.json
-events.jsonl
+/loop-state.json
+/loop-state.json.tmp
+/events.jsonl
 approvals/
 .DS_Store
 __pycache__/

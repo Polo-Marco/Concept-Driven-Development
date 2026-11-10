@@ -6,7 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/enforce_authority.py\""
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/enforce_authority.py\"",
+            "onFailure": "block"
           }
         ]
       }

@@ -171,10 +171,10 @@ Gates: plan approval, every replan, every ESCALATE — all event-driven;
 the driver blocks on `approvals/<gate>.approved`. A gate that stays
 open emits `approval_waiting` every 4 h. When `Evaluation.md` carries a
 `CRITERIA CONCERN:` or `OPEN ASSUMPTION:` line the gate also emits
-`approval_needs_human` listing them. Under written delegation an
-operator may approve a gate that carries no such event, or one that
-has waited longer than the shorter of 4 h or 20 % of a rental, and
-notes it (`approve --note "<why>"`).
+`approval_needs_human` listing them, and `approve` refuses it without
+`--note "<each line's disposition>"`. Under written delegation an
+operator may approve a gate with no such event, or one that has waited
+longer than the shorter of 4 h or 20 % of a rental, with a note.
 
 There is no mid-loop `[Halt here]`: preconditions go in `Goal.md`'s
 `Preflight`, and the loop stops by event (failed criterion, regression,

@@ -191,10 +191,13 @@ def install_machinery(tmp: Path, wired: bool = True) -> None:
     (tmp / ".claude" / "rules").mkdir(parents=True, exist_ok=True)
     for r in loop.ROLES:
         (tmp / ".claude" / "agents" / f"cdd-{r}.md").write_text(f"# {r}")
-    (tmp / ".claude" / "hooks" / "enforce_authority.py").write_text("#")
+    # 8.2.2: the real hook, wired to block on failure -- machinery()
+    # now runs it once and refuses a wiring that can fail open.
+    shutil.copy(HOOK, tmp / ".claude" / "hooks" / "enforce_authority.py")
     (tmp / ".claude" / "rules" / "loop-protocol.md").write_text("#")
     hooks = {"hooks": {"PreToolUse": [{"hooks": [{"command":
-             "python3 .claude/hooks/enforce_authority.py"}]}]}} \
+             "python3 .claude/hooks/enforce_authority.py",
+             "onFailure": "block"}]}]}} \
         if wired else {"hooks": {}}
     (tmp / ".claude" / "settings.json").write_text(json.dumps(hooks))
 
@@ -403,7 +406,8 @@ class TestValidateGoal(DriverCase):
                          "budgets": {"max_usd": 1},
                          "preflight": [{"run": "true"}]}, "preflight")
 
-    VALID = {"criteria": [{"metric": "a", "op": ">", "value": 1,
+    VALID = {"type": "modify",
+             "criteria": [{"metric": "a", "op": ">", "value": 1,
                            "source": "s"}],
              "budgets": {"max_usd": 1},
              "preflight": [{"name": "n", "run": "true"}],
@@ -2093,8 +2097,11 @@ class TestDriverArtifactsStayOutOfCommits(DriverCase):
         lines = [l.strip() for l in
                  (self.tmp / ".gitignore").read_text().splitlines()]
         self.assertIn("logs/", lines)
-        self.assertEqual(lines.count("events.jsonl"), 1)
-        self.assertIn("loop-state.json", lines)
+        # 8.2.2: the driver's own two root files are anchored, and a
+        # line an earlier driver wrote is rewritten, not duplicated.
+        self.assertEqual(lines.count("/events.jsonl"), 1)
+        self.assertNotIn("events.jsonl", lines)
+        self.assertIn("/loop-state.json", lines)
 
     def test_it_is_idempotent(self):
         loop.ensure_gitignore()
@@ -6211,6 +6218,774 @@ class TestHookCommentsAreData(HookCaller, unittest.TestCase):
         self.assertEqual(ea.strip_comments("a # b\nc"), "a \nc")
         self.assertEqual(ea.strip_comments("echo '#x' > f"), "echo '#x' > f")
         self.assertEqual(ea.strip_comments("x#y"), "x#y")
+
+
+# ---------- 8.2.2: the driver correctness batch ------------------------
+#
+# Every case here was probed against 8.2.1 before it was fixed
+# (journal/proposals-20261029/evaluation-20261029.md, sections 4.1-4.3;
+# journal/from-taujudgeexp-retro-20261110.md).
+
+class TestCriteriaAreFiniteNumbers(DriverCase):
+    """check_criteria() called itself fail-closed and passed four inputs
+    that are not a met threshold."""
+
+    def crit(self, payload, **c):
+        base = {"metric": "acc", "op": ">", "value": 0.5,
+                "source": "results/out.json"}
+        base.update(c)
+        cfg = self.write_goal(criteria=[base])
+        self.results(payload, base["source"]) if payload is not None else None
+        return loop.check_criteria(cfg)
+
+    def test_bool_is_not_a_number(self):
+        ok, res = self.crit({"metrics": {"acc": True}})
+        self.assertFalse(ok, "`True > 0.5` read as a met threshold")
+        self.assertIn("boolean", res[0]["why"])
+        ok, _ = self.crit({"metrics": {"acc": False}}, op=">=", value=0)
+        self.assertFalse(ok, "a recorder must not accept `false`")
+
+    def test_nan_and_inf_fail(self):
+        ok, res = self.crit('{"metrics": {"acc": NaN}}', op="!=", value=1)
+        self.assertFalse(ok, "`NaN != 1` read as a met threshold")
+        self.assertIn("finite", res[0]["why"])
+        ok, _ = self.crit('{"metrics": {"acc": Infinity}}', op=">=",
+                          value=1e308)
+        self.assertFalse(ok)
+        ok, _ = self.crit('{"metrics": {"acc": -Infinity}}', op="<=",
+                          value=0)
+        self.assertFalse(ok)
+
+    def test_null_inside_metrics_does_not_fall_back(self):
+        """A writer that emits `null` on its failure path must read red
+        even when a stale top-level key carries the old number."""
+        ok, res = self.crit({"metrics": {"acc": None}, "acc": 0.95})
+        self.assertFalse(ok)
+        self.assertIsNone(res[0]["actual"])
+
+    def test_metric_absent_from_metrics_still_reads_the_flat_key(self):
+        ok, _ = self.crit({"metrics": {"other": 1}, "acc": 0.95})
+        self.assertTrue(ok)
+
+    def test_source_outside_the_project_is_rejected(self):
+        outside = Path(tempfile.mkdtemp(prefix="cdd-out-")).resolve()
+        self.addCleanup(shutil.rmtree, outside, ignore_errors=True)
+        (outside / "x.json").write_text('{"acc": 0.9}')
+        for src in (str(outside / "x.json"),
+                    "../" + outside.name + "/x.json"):
+            cfg = self.write_goal(criteria=[{
+                "metric": "acc", "op": ">", "value": 0.5, "source": src}])
+            ok, res = loop.check_criteria(cfg)
+            self.assertFalse(ok, f"{src} was read as evidence")
+            self.assertIn("inside the project", res[0]["why"])
+
+    def test_validate_goal_refuses_a_source_outside_the_project(self):
+        cfg = self.write_goal(criteria=[{
+            "metric": "acc", "op": ">", "value": 0.5,
+            "source": "/tmp/x.json"}])
+        with self.assertRaises(SystemExit), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            loop.validate_goal(cfg)
+        self.assertIn("inside the project", err.getvalue())
+
+
+class TestRegressionEvidence(DriverCase):
+
+    def test_evidence_names_the_regressed_criterion(self):
+        """`regressed` holds `metric@source` keys; the evidence filter
+        compared them with bare metric names, so the RETRY that a
+        regression buys carried no evidence at all."""
+        (self.tmp / "Plan.md").write_text(PLAN)
+        loop.git_commit = lambda msg: "deadbee"
+        cfg = self.write_goal(evaluation_cadence="final-pass")
+        self.results({"metrics": {"acc": 0.5}})
+        n = {"gen": 0}
+
+        def fake(_st, role, prompt, *a, **k):
+            if role == "generator":
+                n["gen"] += 1
+                self.results({"metrics": {"acc": 0.0 if n["gen"] == 1
+                                          else 0.5}})
+            return "done"
+        loop.claude = fake
+        st = self.iterate_state(criteria_green=["acc@results/out.json"])
+        loop.phase_iterate(cfg, st)
+        rows = [r for r in self.ledger()
+                if "regression" in str(r.get("reason"))]
+        self.assertTrue(rows)
+        self.assertTrue(rows[0]["evidence"],
+                        "the regression's evidence list is empty")
+        self.assertIn("acc", rows[0]["evidence"][0])
+
+
+class TestBodyChecklistIsNotDone(DriverCase):
+
+    def test_body_checklist_does_not_complete_ticket(self):
+        """Any `- [x]` line in a ticket body marked the ticket done, so
+        a ticked bullet inside a Spec skipped the ticket silently."""
+        plan = PLAN.replace(
+            "**Boundary:** src/\n",
+            "**Spec:**\n- [x] reuse the existing loader\n- [ ] add the "
+            "writer\n**Boundary:** src/\n", 1)
+        got = list(loop.tickets(plan))
+        self.assertEqual([d for _, _, _, d in got], [False, False])
+
+
+class TestPlaceholderOutput(DriverCase):
+    """The output gate reads an **Output:** path literally, so
+    `results/run_k<k>.json` could never exist and cost a RETRY plus a
+    replan (tauJudgeExp p4)."""
+
+    def plan(self, output):
+        return ("# Plan\n\n### Phase 1, Step 1: Smoke\n"
+                f"**Output:** {output}\n"
+                "**Boundary:** src/run.py, results/p4/\n"
+                "**Run Command:** python3 src/run.py\n")
+
+    def cfg(self):
+        return self.write_goal(criteria=[{
+            "metric": "acc", "op": ">", "value": 0,
+            "source": "results/other/out.json"}])
+
+    def test_placeholder_path_is_rejected_at_the_plan_gate(self):
+        p = loop.plan_problems(
+            self.cfg(), self.plan("`results/p4/smoke_k<k>_g<gmu>.json`"))
+        self.assertEqual(len(p), 1)
+        self.assertIn("<k>", p[0])
+        self.assertIn("Phase 1, Step 1", p[0])
+
+    def test_glob_and_concrete_paths_are_accepted(self):
+        self.assertEqual(loop.plan_problems(
+            self.cfg(),
+            self.plan("results/p4/smoke_k*.json, results/p4/a.json")), [])
+
+    def test_angle_brackets_outside_a_boundary_path_are_prose(self):
+        self.assertEqual(loop.plan_problems(
+            self.cfg(),
+            self.plan("results/p4/report.html with a <table> per arm; "
+                      "see logs/trial-<n>.log")), [])
+
+
+class TestStateFile(DriverCase):
+
+    def test_save_is_atomic(self):
+        """A write that dies half-way must leave the previous state
+        readable: save() truncated the file it was replacing."""
+        good = {"phase": "iterate", "iteration": 7, "spent_usd": 41.5}
+        loop.save(loop.STATE, good)
+        real = Path.write_text
+
+        def dies_half_way(self_, data, *a, **k):
+            real(self_, data[:len(data) // 2], *a, **k)
+            raise OSError("disk full")
+        Path.write_text = dies_half_way
+        try:
+            with self.assertRaises(OSError):
+                loop.save(loop.STATE, dict(good, iteration=8))
+        finally:
+            Path.write_text = real
+        self.assertEqual(loop.load(loop.STATE, None), good)
+
+    def test_corrupt_state_refuses_to_start(self):
+        """load() answered a corrupt loop-state.json with the fresh
+        default: the resume became a new loop at phase `plan`, spend 0,
+        with the evidence gate skipped because the file exists."""
+        loop.STATE.write_text('{"phase": "iterate", "iterat')
+        with self.assertRaises(SystemExit), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            loop.load_state()
+        self.assertIn("loop-state.json", err.getvalue())
+
+    def test_absent_state_is_a_fresh_loop(self):
+        st = loop.load_state()
+        self.assertEqual((st["phase"], st["iteration"]), ("plan", 0))
+
+    def test_attempt_count_survives_restart(self):
+        """The attempt counter and the rejecting verdict were locals: a
+        driver restart handed the ticket three fresh attempts and
+        dispatched attempt "1" with no word of why the last one failed."""
+        (self.tmp / "Plan.md").write_text(PLAN)
+        loop.git_commit = lambda msg: "deadbee"
+        cfg = self.write_goal()
+        self.results({"metrics": {"acc": 0.5}})
+        prompts, verdicts, died = [], ["RETRY"], []
+
+        class DriverDied(BaseException):
+            pass
+
+        def fake(_st, role, prompt, *a, **k):
+            if role == "generator":
+                prompts.append(prompt)
+                if len(prompts) == 2 and not died:
+                    died.append(1)
+                    raise DriverDied               # mid-attempt 2
+            if role == "evaluator":
+                loop.VERDICT.write_text(json.dumps(
+                    {"verdict": verdicts.pop(0) if verdicts else "PASS",
+                     "reason": "the writer rounds twice",
+                     "evidence": ["pytest: 1 failed"]}))
+            return "done"
+        loop.claude = fake
+        with self.assertRaises(DriverDied):
+            loop.phase_iterate(cfg, self.iterate_state())
+        del prompts[:]
+        loop.phase_iterate(cfg, loop.load(loop.STATE, None))
+        self.assertIn("This is attempt 2", prompts[0])
+        self.assertIn("the writer rounds twice", prompts[0])
+        first = [r["attempt"] for r in self.ledger()
+                 if r["ticket"] == "Phase 1, Step 1"]
+        self.assertEqual(first, [1, 2])
+
+    def test_a_finished_ticket_leaves_no_attempt_behind(self):
+        (self.tmp / "Plan.md").write_text(PLAN)
+        loop.git_commit = lambda msg: "deadbee"
+        cfg = self.write_goal()
+        self.results({"metrics": {"acc": 0.5}})
+
+        def fake(_st, role, prompt, *a, **k):
+            if role == "evaluator":
+                loop.VERDICT.write_text(json.dumps(
+                    {"verdict": "PASS", "reason": "ok", "evidence": ["x"]}))
+            return "done"
+        loop.claude = fake
+        st = self.iterate_state()
+        loop.phase_iterate(cfg, st)
+        self.assertNotIn("attempt", loop.load(loop.STATE, {}))
+
+
+class TestBudgetReloadAndCaps(DriverCase):
+
+    def test_reload_merges_not_replaces(self):
+        """An edit that dropped a key reverted that cap to the Python
+        default -- for `max_usd`, to no cap at all."""
+        cfg = self.write_goal(budgets={"max_iterations": 8, "max_usd": 10})
+        self.write_goal(budgets={"max_iterations": 12})
+        loop.reload_budgets(cfg)
+        self.assertEqual(cfg["budgets"],
+                         {"max_iterations": 12, "max_usd": 10})
+
+    def test_reload_refuses_a_cap_that_is_not_a_number(self):
+        cfg = self.write_goal(budgets={"max_iterations": 8, "max_usd": 10})
+        self.write_goal(budgets={"max_iterations": 8, "max_usd": "20"})
+        loop.reload_budgets(cfg)
+        self.assertEqual(cfg["budgets"]["max_usd"], 10)
+        self.assertTrue(any(e["event"] == "budgets_rejected"
+                            for e in self.events()))
+
+    def replan(self, replans):
+        calls = []
+        loop.claude = lambda _st, role, *a, **k: calls.append(role) or ""
+        (self.tmp / "Plan.md").write_text(PLAN)
+        cfg = self.write_goal(budgets={"max_iterations": 8, "max_usd": 10,
+                                       "max_replans": 3})
+        st = self.iterate_state(replans=replans, phase="plan")
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                loop.phase_plan(cfg, st, "the premise was wrong")
+        except SystemExit:
+            pass
+        return calls
+
+    def test_a_replan_past_the_cap_buys_no_planner(self):
+        """`replans > cap` was first read after the Planner of replan
+        cap+1 had been paid for."""
+        self.assertEqual(self.replan(4), [])
+        esc = [e for e in self.events() if e["event"] == "escalate"]
+        self.assertIn("max_replans", esc[0]["detail"])
+        self.assertEqual(loop.load(loop.STATE, {}).get("replan_reason"),
+                         "the premise was wrong",
+                         "the queued replan must survive a raised cap")
+
+    def test_a_replan_at_the_cap_is_still_planned(self):
+        self.assertEqual(self.replan(3), ["planner"])
+
+    def test_cli_replan_respects_max_replans(self):
+        self.write_goal(budgets={"max_iterations": 8, "max_usd": 10,
+                                 "max_replans": 1})
+        loop.STATE.write_text(json.dumps(
+            self.iterate_state(replans=1, current_ticket="Phase 1, Step 1")))
+        argv, sys.argv = sys.argv, ["loop.py", "replan", "wrong premise"]
+        self.addCleanup(setattr, sys, "argv", argv)
+        with self.assertRaises(SystemExit), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            loop.main()
+        self.assertIn("max_replans", err.getvalue())
+        self.assertEqual(loop.load(loop.STATE, {})["replans"], 1)
+
+
+class TestGoalBudgetsAndType(DriverCase):
+    VALID = dict(TestValidateGoal.VALID)
+
+    def dies(self, cfg, needle):
+        with self.assertRaises(SystemExit), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            loop.validate_goal(cfg)
+        self.assertIn(needle, err.getvalue())
+
+    def test_max_usd_required(self):
+        """`budgets` only had to be non-empty, and an absent `max_usd`
+        is read as 1e9: a loop with no spend cap passed the gate."""
+        self.dies(dict(self.VALID, budgets={"max_iterations": 5}),
+                  "max_usd")
+
+    def test_a_cap_must_be_a_number(self):
+        self.dies(dict(self.VALID, budgets={"max_usd": "12"}), "max_usd")
+        self.dies(dict(self.VALID, budgets={"max_usd": 12,
+                                            "max_replans": True}),
+                  "max_replans")
+
+    def test_type_must_be_known(self):
+        self.dies(dict(self.VALID, type="experimnt"), "type")
+        cfg = {k: v for k, v in self.VALID.items() if k != "type"}
+        self.dies(cfg, "type")
+
+
+class TestMonitorUnparsed(DriverCase):
+    NOISE = "WARN litellm: see https://prices.example/table for pricing"
+
+    def test_unparsed_monitor_is_not_healthy_and_not_in_ok_lines(self):
+        """A reply the driver could not parse was coerced to HEALTHY,
+        and its window joined the lines a later kill is overruled on:
+        an unreadable Monitor vouched for what it never judged."""
+        loop.time = FakeClock(step=600.0)
+        state = {"seen": 0}
+
+        def fake(_st, role, prompt, *a, **k):
+            if self.NOISE in prompt.split("Trial log tail:")[-1]:
+                state["seen"] += 1
+                if state["seen"] == 1:
+                    return "The run looks fine to me."        # no JSON
+                return json.dumps({"status": "INTERVENE",
+                                   "signature": "context_window",
+                                   "evidence": self.NOISE})
+            return '{"status": "HEALTHY"}'
+        loop.claude = fake
+        cfg = self.write_goal(monitor={"interval_min": 1})
+        body = (f"**Trial:** echo '{self.NOISE}'; sleep 0.7\n"
+                f"**Monitor Profile:** none")
+        ok = loop.run_trial("T", body, {"iteration": 1}, cfg)
+        kinds = [e["event"] for e in self.events()]
+        self.assertIn("monitor_unparsed", kinds)
+        self.assertNotIn("monitor_overruled", kinds)
+        self.assertFalse(ok)
+        self.assertIn("trial_killed", kinds)
+
+
+class TestTrialIsNeverOrphaned(DriverCase):
+
+    def test_monitor_exception_still_kills_the_trial(self):
+        """Nothing wrapped the poll loop, so any exception on the
+        Monitor path left the trial's process group running with no
+        driver watching it."""
+        loop.time = FakeClock(step=600.0)
+        pidfile = self.tmp / "trial.pid"
+        real_sleep = self._real_time.sleep
+
+        def alive(pid):
+            try:
+                os.kill(pid, 0)
+                return True
+            except ProcessLookupError:
+                return False
+
+        def fake(_st, role, prompt, *a, **k):
+            for _ in range(300):
+                if pidfile.exists() and pidfile.read_text().strip():
+                    break
+                real_sleep(0.01)
+            raise RuntimeError("the Monitor dispatch blew up")
+        loop.claude = fake
+        cfg = self.write_goal(monitor={"interval_min": 1})
+        body = (f"**Trial:** echo $$ > {pidfile}; sleep 30\n"
+                f"**Monitor Profile:** none")
+        try:
+            with self.assertRaises(RuntimeError):
+                loop.run_trial("T", body, {"iteration": 1}, cfg)
+            pid = int(pidfile.read_text())
+            real_sleep(0.3)
+            self.assertFalse(alive(pid), "the trial outlived the driver's "
+                                         "exception")
+        finally:
+            if pidfile.exists() and pidfile.read_text().strip():
+                try:
+                    os.killpg(int(pidfile.read_text()), 9)
+                except (ProcessLookupError, PermissionError):
+                    pass
+
+
+class TestDispatchFailures(DriverCase):
+
+    def stub(self, fn):
+        real = loop.subprocess
+        seen = []
+
+        def run(cmd, *a, **k):
+            seen.append(cmd)
+            return fn(len(seen), cmd)
+        loop.subprocess = types.SimpleNamespace(
+            run=run, Popen=real.Popen, STDOUT=real.STDOUT,
+            TimeoutExpired=real.TimeoutExpired)
+        return seen
+
+    @staticmethod
+    def result(**kw):
+        out = {"total_cost_usd": 1.0, "result": "fine"}
+        out.update(kw)
+        return types.SimpleNamespace(stdout=json.dumps(out), stderr="",
+                                     returncode=1 if kw.get("is_error")
+                                     else 0)
+
+    def test_timeout_expired_is_a_dead_session(self):
+        """subprocess.run(timeout=) raised straight through claude() and
+        out of the driver. A session that used its whole timeout is not
+        bought a second one."""
+        def boom(n, cmd):
+            raise subprocess.TimeoutExpired(cmd, 7200)
+        seen = self.stub(boom)
+        st = {"spent_usd": 0.0}
+        self.write_goal()
+        self.assertEqual(loop.claude(st, "evaluator", "p"), "")
+        self.assertTrue(st["session_died"])
+        self.assertIn("timed out", st["session_died_why"])
+        self.assertEqual(len(seen), 1)
+
+    def test_budget_exhausted_is_not_redispatched(self):
+        """`error_max_budget_usd` read as a dead session: 30 s later the
+        same prompt met the same cap and was paid for again."""
+        seen = self.stub(lambda n, cmd: self.result(
+            is_error=True, subtype="error_max_budget_usd",
+            total_cost_usd=3.0, result=None))
+        st = {"spent_usd": 0.0}
+        self.write_goal()
+        loop.claude(st, "generator", "p")
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(st["spent_usd"], 3.0)
+        self.assertTrue(st["session_died"])
+        self.assertIn("max_usd", st["session_died_why"])
+
+    def test_argv_caps_the_session_at_what_the_loop_has_left(self):
+        seen = self.stub(lambda n, cmd: self.result())
+        self.write_goal(budgets={"max_iterations": 8, "max_usd": 10})
+        loop.claude({"spent_usd": 4.0}, "planner", "p")
+        cmd = seen[0]
+        self.assertIn("--max-budget-usd", cmd)
+        self.assertEqual(cmd[cmd.index("--max-budget-usd") + 1], "6.00")
+
+    def test_the_monitor_is_dispatched_without_write_tools(self):
+        seen = self.stub(lambda n, cmd: self.result())
+        self.write_goal()
+        loop.claude({"spent_usd": 0.0}, "monitor", "p")
+        loop.claude({"spent_usd": 0.0}, "generator", "p")
+        mon, gen = seen
+        self.assertIn("Write", mon[mon.index("--disallowedTools") + 1])
+        self.assertNotIn("--disallowedTools", gen)
+
+    def test_errored_session_counts_in_roles(self):
+        """An errored-but-parsed session was billed to spent_usd and not
+        to its role, so the journal's role table under-reported."""
+        seen = self.stub(lambda n, cmd: self.result(
+            is_error=True, total_cost_usd=0.5, result="API Error")
+            if n == 1 else self.result(total_cost_usd=2.0))
+        st = {"spent_usd": 0.0}
+        self.write_goal()
+        loop.claude(st, "evaluator", "p")
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(st["spent_usd"], 2.5)
+        self.assertEqual(st["roles"]["evaluator"]["usd"], 2.5)
+
+    def test_session_done_carries_the_token_counts(self):
+        self.stub(lambda n, cmd: self.result(usage={
+            "input_tokens": 10, "cache_creation_input_tokens": 700,
+            "cache_read_input_tokens": 5000, "output_tokens": 30}))
+        self.write_goal()
+        loop.claude({"spent_usd": 0.0}, "monitor", "p")
+        done = [e for e in self.events() if e["event"] == "session_done"]
+        self.assertEqual(done[0]["tokens"],
+                         {"input": 10, "cache_write": 700,
+                          "cache_read": 5000, "output": 30})
+
+
+class TestLedgerHandlesAreClosed(DriverCase):
+
+    def test_a_stopped_generator_leaves_no_open_handle(self):
+        import gc
+        import warnings
+        (self.tmp / "Plan.md").write_text(PLAN)
+        loop.git_commit = lambda msg: "deadbee"
+        cfg = self.write_goal()
+        self.results({"metrics": {"acc": 0.5}})
+
+        def fake(_st, role, prompt, *a, **k):
+            if role == "generator":
+                return "STATUS: stopped\nthe Spec contradicts itself"
+            loop.VERDICT.write_text(json.dumps(
+                {"verdict": "ESCALATE", "reason": "spec gap",
+                 "evidence": ["x"]}))
+            return ""
+        loop.claude = fake
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            loop.phase_iterate(cfg, self.iterate_state())
+            gc.collect()
+        self.assertEqual([str(w.message) for w in caught
+                          if issubclass(w.category, ResourceWarning)], [])
+
+
+class TestApproveReadsTheGate(DriverCase):
+    """`approve` touched the flag unconditionally: a gate carrying a
+    CRITERIA CONCERN cleared exactly like one carrying none."""
+
+    def approve(self, *extra):
+        loop.STATE.write_text(json.dumps(
+            self.iterate_state(phase="gate", pending_gate="plan")))
+        argv, sys.argv = sys.argv, ["loop.py", "approve", *extra]
+        self.addCleanup(setattr, sys, "argv", argv)
+        with open(os.devnull, "w") as null, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            real, sys.stdout = sys.stdout, null
+            try:
+                loop.main()
+            except SystemExit:
+                pass
+            finally:
+                sys.stdout = real
+        return (loop.APPROVALS / "plan.approved").exists(), err.getvalue()
+
+    def concern(self):
+        (self.tmp / "Evaluation.md").write_text(
+            "## Contract review\n\nCRITERIA CONCERN: `acc >= 0.9` has no "
+            "probe line.\n")
+
+    def test_approve_refuses_needs_human_without_note(self):
+        self.write_goal()
+        self.concern()
+        approved, err = self.approve()
+        self.assertFalse(approved)
+        self.assertIn("CRITERIA CONCERN", err)
+        self.assertIn("--note", err)
+
+    def test_a_note_states_the_disposition_and_clears_it(self):
+        self.write_goal()
+        self.concern()
+        approved, _ = self.approve("--note", "converted to a recorder")
+        self.assertTrue(approved)
+
+    def test_a_gate_without_concerns_needs_no_note(self):
+        self.write_goal()
+        approved, _ = self.approve()
+        self.assertTrue(approved)
+
+
+class TestCarryEviction(DriverCase):
+
+    def test_eviction_emits_event(self):
+        """Past CARRY_MAX the oldest findings fell off the list with no
+        trace -- and the oldest are the ones no session has resolved."""
+        st = {"carry": [{"from": "t", "line": f"old {i}"}
+                        for i in range(loop.CARRY_MAX)]}
+        loop.absorb_carry(st, {"carry": ["new a", "new b"]}, "audit")
+        self.assertEqual(len(st["carry"]), loop.CARRY_MAX)
+        ev = [e for e in self.events() if e["event"] == "carry_evicted"]
+        self.assertEqual(len(ev), 1)
+        self.assertIn("old 0", ev[0]["detail"])
+        self.assertIn("old 1", ev[0]["detail"])
+        self.assertNotIn("old 2", ev[0]["detail"])
+
+    def test_no_eviction_no_event(self):
+        st = {}
+        loop.absorb_carry(st, {"carry": ["a"]}, "audit")
+        self.assertEqual([e for e in self.events()
+                          if e["event"] == "carry_evicted"], [])
+
+
+class TestCloseCommitsTheRawRecords(DriverCase):
+    """8.1.19 copied events.jsonl beside the journal record and its test
+    stubbed the commit. The driver's own ignore pattern matched the
+    copy, so it was never committed and went with the worktree: 21 of
+    21 loops in one deployment."""
+
+    def close_with(self, gitignore):
+        loop.sh("git init -q . && git config user.name t && "
+                "git config user.email t@t")
+        if gitignore is not None:
+            (self.tmp / ".gitignore").write_text(gitignore)
+        loop.ensure_gitignore()
+        cfg = self.write_goal()
+        (self.tmp / "Plan.md").write_text(PLAN)
+        loop.sh("git add -A && git commit -q -m base")
+        loop.LEDGER.write_text(json.dumps({"iteration": 1}) + "\n")
+        loop.event("goal_reached", detail="all green")
+        st = self.iterate_state(phase="done", iteration=1,
+                                started="2026-11-10T10:00:00+08:00")
+        loop.save(loop.STATE, st)
+        rec = loop.write_journal(cfg, st)
+        rec.write_text(rec.read_text().replace(
+            "- Rating: [good | ok | bad]", "- Rating: good"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            loop.phase_close(cfg, st, force=False)
+        return loop.sh("git ls-files journal/raw").stdout.split(), \
+            loop.sh("git status --porcelain").stdout
+
+    def test_events_are_committed_beside_the_record(self):
+        tracked, dirty = self.close_with(None)
+        self.assertTrue(any(f.endswith("/events.jsonl") for f in tracked),
+                        tracked)
+        self.assertTrue(any(f.endswith("/ledger.jsonl") for f in tracked))
+        self.assertEqual(dirty, "")
+
+    def test_a_deployed_unanchored_ignore_still_commits_them(self):
+        tracked, _ = self.close_with(
+            "logs/\n\n# CDD loop driver, ephemeral (governance.md §5)\n"
+            "loop-state.json\nevents.jsonl\njournal/traces/\n"
+            "__pycache__/\n*.pyc\n")
+        self.assertTrue(any(f.endswith("/events.jsonl") for f in tracked),
+                        tracked)
+
+    def test_the_live_event_feed_is_still_ignored(self):
+        loop.sh("git init -q .")
+        loop.ensure_gitignore()
+        loop.EVENTS.write_text("{}\n")
+        loop.STATE.write_text("{}")
+        dirty = loop.sh("git status --porcelain").stdout
+        self.assertNotIn("events.jsonl", dirty)
+        self.assertNotIn("loop-state.json", dirty)
+
+
+class TestHookFailsClosed(DriverCase):
+
+    def dies(self):
+        with self.assertRaises(SystemExit), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            loop.machinery()
+        return err.getvalue()
+
+    def test_every_pretooluse_hook_blocks_on_failure(self):
+        """A hook that crashes, times out or is missing is ALLOWED by
+        default (cli_contract.sh); only `onFailure: block` denies."""
+        shipped = json.loads((HERE.parent / "settings.json").read_text())
+        hooks = [h for grp in shipped["hooks"]["PreToolUse"]
+                 for h in grp["hooks"]]
+        self.assertTrue(hooks)
+        for h in hooks:
+            self.assertEqual(h.get("onFailure"), "block", h)
+
+    def test_machinery_refuses_a_hook_wired_to_fail_open(self):
+        s = json.loads(loop.SETTINGS.read_text())
+        for grp in s["hooks"]["PreToolUse"]:
+            for h in grp["hooks"]:
+                h.pop("onFailure", None)
+        loop.SETTINGS.write_text(json.dumps(s))
+        self.assertIn("onFailure", self.dies())
+
+    def test_machinery_denies_a_protected_write(self):
+        loop.machinery()                       # the real hook: passes
+        self.assertTrue(any(e["event"] == "machinery_ok"
+                            for e in self.events()))
+        self.assertFalse((self.tmp / "logs" / "denials.log").exists(),
+                         "the self-test must not log a denial of its own")
+
+    def test_machinery_fails_when_the_hook_does_not_deny(self):
+        (self.tmp / ".claude" / "hooks" / "enforce_authority.py"
+         ).write_text("import sys\nsys.exit(0)\n")
+        self.assertIn("did not deny", self.dies())
+
+    def test_machinery_fails_when_hook_crashes(self):
+        (self.tmp / ".claude" / "hooks" / "enforce_authority.py"
+         ).write_text("raise RuntimeError('boom')\n")
+        self.assertIn("did not deny", self.dies())
+
+
+class TestTrialFieldProse(DriverCase):
+    """R0 baseline run, 2026-11-10 (toy_experiment on 8.2.1): the
+    Planner wrote the command in backticks and a remark on the next
+    line. The whole field went to bash, which died on the remark's own
+    backtick -- attempt 1 of a trial that never started."""
+
+    def run_field(self, value):
+        loop.time = FakeClock(step=0.0)
+        loop.claude = lambda *a, **k: '{"status": "HEALTHY"}'
+        out = self.tmp / "ran.txt"
+        body = (f"**Trial:** {value.replace('OUT', str(out))}\n\n"
+                f"**Monitor Profile:** none")
+        ok = loop.run_trial("T", body, {"iteration": 1}, self.write_goal())
+        return ok, out.read_text().strip() if out.exists() else None
+
+    def test_a_remark_after_the_backticked_command_is_not_run(self):
+        ok, ran = self.run_field(
+            "`echo one > OUT`\n(the driver launches this; output goes "
+            "to `logs/trial-1.log`)")
+        self.assertTrue(ok)
+        self.assertEqual(ran, "one")
+
+    def test_a_multi_line_command_is_still_run_whole(self):
+        ok, ran = self.run_field("echo one > OUT\necho two >> OUT")
+        self.assertTrue(ok)
+        self.assertEqual(ran, "one\ntwo")
+
+    def test_command_substitution_inside_the_span_survives(self):
+        ok, ran = self.run_field("`echo `echo inner` > OUT`")
+        self.assertTrue(ok)
+        self.assertEqual(ran, "inner")
+
+
+class TestKillIsTermThenKill(DriverCase):
+    """The driver's only kill was SIGKILL to the group: a trial could
+    not close a file, stop a server or write what it had. Three loops in
+    one deployment built an in-launch watchdog to stop themselves ahead
+    of the driver (journal/from-taujudgeexp-retro-20261110.md, problem
+    6). Probed 2026-11-10: a trial that handles SIGTERM cleans up; one
+    that does not dies exactly as before."""
+
+    def launch(self, script):
+        out = self.tmp / "cleaned.txt"
+        proc = subprocess.Popen(script.replace("OUT", str(out)), shell=True,
+                                executable="/bin/bash", cwd=self.tmp,
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        self._real_time.sleep(0.4)               # let the trap install
+        return proc, out
+
+    def stopped(self):
+        return [e for e in self.events() if e["event"] == "trial_stopped"]
+
+    def test_a_trial_that_handles_sigterm_cleans_up(self):
+        proc, out = self.launch(
+            "trap 'echo cleaned > OUT; exit 0' TERM; sleep 30 & wait")
+        loop.kill_trial(proc)
+        self.assertEqual(out.read_text().strip(), "cleaned")
+        self.assertIsNotNone(proc.poll())
+        self.assertFalse(self.stopped()[0]["sigkill"])
+
+    def test_a_trial_that_ignores_sigterm_is_killed_after_the_grace(self):
+        loop.KILL_GRACE_SECONDS, real = 0.5, loop.KILL_GRACE_SECONDS
+        self.addCleanup(setattr, loop, "KILL_GRACE_SECONDS", real)
+        proc, _ = self.launch("trap '' TERM; sleep 30 & wait")
+        t0 = self._real_time.time()
+        loop.kill_trial(proc)
+        self.assertLess(self._real_time.time() - t0, 5)
+        self.assertIsNotNone(proc.poll())
+        self.assertTrue(self.stopped()[0]["sigkill"])
+
+    def test_the_group_is_waited_for_not_only_the_shell(self):
+        """With a pipeline or `a && b` the shell is the process the
+        driver holds, and it dies at once while its child is still
+        cleaning up. Returning then let the RETRY launch a second trial
+        beside the first."""
+        proc, out = self.launch(
+            "bash -c 'trap \"sleep 1; echo cleaned > OUT; exit 0\" TERM; "
+            "sleep 30 & wait' | cat")
+        loop.kill_trial(proc)
+        self.assertTrue(out.exists(),
+                        "kill_trial returned while the trial's child was "
+                        "still cleaning up")
+
+    def test_the_fake_clock_cannot_stall_the_grace_period(self):
+        loop.time = FakeClock(step=0.0)
+        proc, _ = self.launch("sleep 30")
+        loop.kill_trial(proc)
+        self.assertIsNotNone(proc.poll())
 
 
 if __name__ == "__main__":

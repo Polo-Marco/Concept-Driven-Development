@@ -40,8 +40,10 @@ same driver in the foreground -- what `start` puts inside tmux.
 Requires: goal.json (written by the [loop] Ask phase), Claude Code
 CLI on PATH, git. Python 3.9+, stdlib only.
 """
+import contextlib
 import hashlib
 import json
+import math
 import operator
 import os
 import re
@@ -50,6 +52,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import textwrap
 import time
 from datetime import datetime
@@ -120,6 +123,7 @@ def session_choice(cfg: dict, role: str, tier: str = "") -> tuple:
 MODEL_ID = re.compile(r"^claude-[a-z]+-\d[\w-]*$")
 
 ROLES = ("planner", "generator", "evaluator", "monitor")
+GOAL_TYPES = ("build", "modify", "experiment", "migrate", "merge")
 
 # Pause before re-dispatching a session that died without output
 # (v8.1.13). The fault this exists for is an overloaded upstream, so an
@@ -162,7 +166,39 @@ def load(path: Path, default):
 
 
 def save(path: Path, obj) -> None:
-    path.write_text(json.dumps(obj, indent=2))
+    """Replace `path` whole or not at all.
+
+    8.2.2: this was `path.write_text(...)`, which truncates first. A
+    driver killed mid-write left half a loop-state.json, and load()
+    answers a corrupt file with its default.
+    """
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(obj, indent=2))
+    os.replace(tmp, path)
+
+
+def load_state() -> dict:
+    """This loop's state: a fresh one when no file exists, the file when
+    it reads, and a refusal when it exists and does not.
+
+    8.2.2: main() used load(STATE, <fresh>), so a corrupt file resumed
+    as a NEW loop -- phase `plan`, iteration 0, spend 0 -- with the
+    evidence gate skipped because the file exists.
+    """
+    if not STATE.exists():
+        return {"phase": "plan", "iteration": 0, "replans": 0,
+                "spent_usd": 0.0, "gpu_hours": 0.0, "criteria_green": [],
+                "started_epoch": time.time(), "started": now(),
+                "run_hours": 0.0, "run_epoch": None}
+    st = load(STATE, None)
+    if not isinstance(st, dict) or "phase" not in st:
+        die(f"{STATE.name} exists but is not a readable loop state. "
+            f"Resuming over it would start a new loop with the spend, "
+            f"iteration and replan counters at zero.\n  Restore it "
+            f"(events.jsonl and the journal record carry the phase, "
+            f"iteration and spend), or remove it to start a new loop on "
+            f"purpose.")
+    return st
 
 
 def event(kind: str, **kw) -> None:
@@ -277,7 +313,8 @@ def tree_fingerprint() -> str:
 # (Plan.md's [x], Evaluation.md, verdict.json, ledger.jsonl) is evidence
 # a reviewer wants attached to the commit it explains, so it is left
 # tracked on purpose.
-DRIVER_IGNORED = ("loop-state.json", "events.jsonl", "journal/traces/",
+DRIVER_IGNORED = ("/loop-state.json", "/loop-state.json.tmp",
+                  "/events.jsonl", "journal/traces/",
                   # 8.1.21: the driver commits `git add -A`; opd-pipe
                   # cc4c156 carried five .pyc files the Evaluator had
                   # warned about one audit earlier.
@@ -303,10 +340,20 @@ def ensure_gitignore() -> None:
     Evaluator -- not only for the driver's own commits.
     """
     gi = ROOT / ".gitignore"
-    have = gi.read_text().splitlines() if gi.exists() else []
+    was = gi.read_text().splitlines() if gi.exists() else []
+    # 8.2.2: the two root files are anchored. Unanchored, `events.jsonl`
+    # also matched journal/raw/<record>/events.jsonl. A line an earlier
+    # driver wrote is rewritten in place.
+    have = ["/" + l.strip() if l.strip() in ("loop-state.json",
+                                              "events.jsonl") else l
+            for l in was]
     seen = {l.strip().rstrip("/") for l in have}
     missing = [p for p in DRIVER_IGNORED if p.rstrip("/") not in seen]
     if not missing:
+        if have != was:
+            gi.write_text("\n".join(have) + "\n")
+            event("gitignore_updated", detail="anchored the driver's "
+                                              "own patterns")
         return
     lines = have + ["", "# CDD loop driver, ephemeral (governance.md §5)"]
     gi.write_text("\n".join(lines + missing).lstrip("\n") + "\n")
@@ -438,6 +485,31 @@ def framework_label() -> str:
     return f"{version}+local({len(changed)}: {names})"
 
 
+def hook_selftest() -> str:
+    """Run the hook once on a write every role is denied. "" when it
+    denies (exit 2), else what happened.
+
+    The project root it is given is a throwaway directory, so the denial
+    it logs is not counted against any session of this loop.
+    """
+    hook = ROOT / ".claude" / "hooks" / "enforce_authority.py"
+    with tempfile.TemporaryDirectory(prefix="cdd-hook-selftest-") as tmp:
+        try:
+            r = subprocess.run(
+                [sys.executable, str(hook)], cwd=tmp, text=True,
+                capture_output=True, timeout=30,
+                input=json.dumps({"tool_name": "Write", "tool_input": {
+                    "file_path": os.path.join(tmp, "goal.json")}}),
+                env={**os.environ, "CDD_ROLE": "generator",
+                     "CDD_BOUNDARY": "src/", "CLAUDE_PROJECT_DIR": tmp})
+        except (OSError, TimeoutExpired) as exc:
+            return f"it could not be run: {exc}"
+    if r.returncode != 2:
+        return (f"exit {r.returncode}, not 2"
+                + _tail(r.stderr, 160))
+    return ""
+
+
 def machinery() -> None:
     """Layer-A preflight: the loop's own parts.
 
@@ -475,6 +547,24 @@ def machinery() -> None:
     # rely on. But the fallback should be a CHOICE, not a silent
     # discovery -- the toy ran four loops on it before anyone noticed
     # (journal/retro-20260731-toy-816.md, problem 5).
+    # 8.2.2: wired is not working. A PreToolUse hook that crashes,
+    # times out or is missing is ALLOWED by the CLI unless its entry
+    # says `"onFailure": "block"` (cli_contract.sh), and this gate only
+    # ever looked for the hook's file name in settings.json.
+    entries = [h for grp in (load(SETTINGS, {}).get("hooks", {})
+                             .get("PreToolUse") or [])
+               for h in (grp.get("hooks") or [])
+               if "enforce_authority.py" in str(h.get("command", ""))]
+    if any(h.get("onFailure") != "block" for h in entries):
+        die('The PreToolUse hook is wired to fail OPEN. Add\n'
+            '  "onFailure": "block"\n'
+            "  to its entry in .claude/settings.json: without it a hook "
+            "that crashes or\n  times out lets the tool call through.")
+    why = hook_selftest()
+    if why:
+        die("The PreToolUse hook did not deny a write it must deny "
+            f"({why}).\n  Phase authority is not being enforced; "
+            "nothing was started.")
     thin = [p for p in ("skills", "CLAUDE.md") if not (ROOT / p).exists()]
     if thin:
         event("deployment_thin", detail=(
@@ -519,10 +609,27 @@ def validate_goal(cfg: dict) -> None:
             if c.get("op") not in OPS:
                 problems.append(f"{where}: op {c.get('op')!r} not in "
                                 f"{sorted(OPS)}")
-    if not cfg.get("budgets"):
+            if "source" in c and inside_project(c["source"]) is None:
+                problems.append(f"{where}: source {c['source']!r} must be "
+                                f"a path inside the project")
+    budgets = cfg.get("budgets")
+    if not budgets or not isinstance(budgets, dict):
         problems.append("budgets: missing -- caps are circuit breakers, "
                         "not optional. Set them before running "
                         "unattended.")
+    else:
+        # 8.2.2: any non-empty dict passed, and an absent `max_usd` is
+        # read as 1e9 -- a loop with no spend cap cleared this gate.
+        if "max_usd" not in budgets:
+            problems.append("budgets.max_usd: missing -- the spend cap "
+                            "is the one cap with no safe default")
+        for k, v in budgets.items():
+            if not is_number(v):
+                problems.append(f"budgets.{k}: {v!r} is not a number")
+    if cfg.get("type") not in GOAL_TYPES:
+        problems.append(f"type: {cfg.get('type')!r} -- the Planner loads "
+                        f"its mode skill by goal type; one of "
+                        f"{', '.join(GOAL_TYPES)}")
     for c in cfg.get("preflight", []):
         if not isinstance(c, dict) or "run" not in c or "name" not in c:
             problems.append(f"preflight entry needs 'name' and 'run': {c}")
@@ -622,6 +729,22 @@ def preflight(cfg: dict, resume: bool = False) -> None:
 
 # ---------- gate 4: the success criteria themselves -------------------
 
+def inside_project(source) -> "Path | None":
+    """A criterion's `source` as a path inside the project, or None.
+
+    8.2.2. `ROOT / "/tmp/x.json"` is `/tmp/x.json`: an absolute source
+    replaced the root, and `/tmp` is scratch every role may write, so
+    any session could forge the evidence the loop stops on. Lexical on
+    purpose -- a `results/` that is a symlink to a data disk is still
+    inside the project.
+    """
+    root = os.path.abspath(ROOT)
+    path = os.path.abspath(os.path.join(root, str(source)))
+    if path != root and not path.startswith(root + os.sep):
+        return None
+    return Path(path)
+
+
 def check_criteria(cfg: dict):
     """Read every criterion straight off disk. No model involved.
 
@@ -638,7 +761,11 @@ def check_criteria(cfg: dict):
         rec = {"metric": c["metric"], "op": c["op"], "value": c["value"],
                "source": c["source"], "actual": None, "ok": False,
                "why": ""}
-        src = ROOT / c["source"]
+        src = inside_project(c["source"])
+        if src is None:
+            rec["why"] = "source must be a path inside the project"
+            results.append(rec)
+            continue
         if not src.exists():
             rec["why"] = "source file does not exist"
             results.append(rec)
@@ -650,13 +777,24 @@ def check_criteria(cfg: dict):
             continue
         actual = None
         if isinstance(data, dict):
-            actual = data.get("metrics", {}).get(c["metric"]) \
-                if isinstance(data.get("metrics"), dict) else None
-            if actual is None:
+            # 8.2.2: a metric PRESENT under `metrics` is the answer,
+            # `null` included -- a recorder's failure path writes null,
+            # and falling back to a top-level key of the same name read
+            # the stale number instead.
+            nested = data.get("metrics")
+            if isinstance(nested, dict) and c["metric"] in nested:
+                actual = nested[c["metric"]]
+            else:
                 actual = data.get(c["metric"])
         rec["actual"] = actual
         if actual is None:
             rec["why"] = f"metric '{c['metric']}' not in {c['source']}"
+        elif isinstance(actual, bool):
+            # 8.2.2: `True > 0.5` and `False >= 0` are true in Python.
+            rec["why"] = "metric is a boolean, not a number"
+        elif isinstance(actual, float) and not math.isfinite(actual):
+            # 8.2.2: `NaN != 1` is true, and so is `inf >= 1e308`.
+            rec["why"] = "metric is not a finite number"
         else:
             try:
                 rec["ok"] = bool(OPS[c["op"]](actual, c["value"]))
@@ -831,6 +969,18 @@ def claude(st: dict, role: str, prompt: str, boundary: str = "",
            "--append-system-prompt", sys_prompt,
            "--output-format", "json",
            "--dangerously-skip-permissions"]  # hook = enforcement layer
+    # 8.2.2: one session may spend at most what the loop has left.
+    # `max_usd` was only read BETWEEN sessions, so a single runaway
+    # session could pass it by any amount. The CLI checks at turn
+    # boundaries; a session that hits it returns `error_max_budget_usd`
+    # (see _dispatch_twice, and cli_contract.sh for the shape).
+    cap = cfg.get("budgets", {}).get("max_usd")
+    if is_number(cap):
+        left = max(0.01, cap - st.get("spent_usd", 0.0))
+        cmd += ["--max-budget-usd", f"{left:.2f}"]
+    if role in DISALLOWED_TOOLS:
+        cmd += ["--disallowedTools", DISALLOWED_TOOLS[role]]
+    spent_before = st.get("spent_usd", 0.0)
     # v8.1.2c: the only thing worse than a slow phase is a phase you
     # cannot see. Nothing was emitted between loop_start and the human
     # gate, so `status` looked identical whether the Planner was
@@ -894,6 +1044,16 @@ def claude(st: dict, role: str, prompt: str, boundary: str = "",
     st.pop("session_running", None)
     minutes = (time.time() - t0) / 60
     usd = out.get("total_cost_usd", 0.0) if isinstance(out, dict) else 0.0
+    # 8.2.2: a dispatch that errored but was billed went to spent_usd
+    # and not to its role; the role table then summed to less than the
+    # loop had spent.
+    usd += st.get("spent_usd", 0.0) - spent_before
+    usage = out.get("usage") if isinstance(out, dict) else None
+    tokens = {short: usage.get(key, 0) for short, key in (
+        ("input", "input_tokens"),
+        ("cache_write", "cache_creation_input_tokens"),
+        ("cache_read", "cache_read_input_tokens"),
+        ("output", "output_tokens"))} if isinstance(usage, dict) else {}
     tot = st.setdefault("roles", {}).setdefault(
         key, {"sessions": 0, "minutes": 0.0, "usd": 0.0})
     tot["sessions"] += 1
@@ -901,7 +1061,7 @@ def claude(st: dict, role: str, prompt: str, boundary: str = "",
     tot["usd"] = round(tot["usd"] + usd, 4)
     event("session_done", detail=f"{key} finished in {minutes:.1f}m, "
                                  f"${usd:.2f}", minutes=round(minutes, 2),
-          usd=round(usd, 4))
+          usd=round(usd, 4), **({"tokens": tokens} if tokens else {}))
     new_denials = denial_records()[denials_before:]
     if new_denials:
         quoted = "; ".join(
@@ -929,6 +1089,17 @@ CONNECTIVITY = re.compile(
 MAX_NETWORK_WAIT_MIN = 120
 NETWORK_PROBE_SECONDS = 60
 _LAST_RUN = [None]              # the last subprocess result, for callers
+TimeoutExpired = subprocess.TimeoutExpired   # the suite stubs `subprocess`
+BUDGET_EXHAUSTED = "error_max_budget_usd"
+
+# 8.2.2: tools a role is dispatched WITHOUT. The agent file's `tools:`
+# line is text inside a system prompt under `claude -p`, so it limited
+# nothing. Only the Monitor is listed: it reads a log tail and answers,
+# and every other role's writes are the hook's to decide.
+DISALLOWED_TOOLS = {
+    "monitor": "Write Edit MultiEdit NotebookEdit Agent Task "
+               "WebFetch WebSearch",
+}
 
 
 def network_up() -> bool:
@@ -950,9 +1121,18 @@ def _dispatch_twice(st: dict, role: str, cmd: list, env: dict,
     None, the last failure's one-line why)."""
     out, why = None, ""
     for attempt in (1, 2):
-        r = subprocess.run(cmd, cwd=ROOT, env=env, text=True,
-                           input=prompt,          # v8.1.18: never argv
-                           capture_output=True, timeout=timeout)
+        try:
+            r = subprocess.run(cmd, cwd=ROOT, env=env, text=True,
+                               input=prompt,      # v8.1.18: never argv
+                               capture_output=True, timeout=timeout)
+        except TimeoutExpired:
+            # 8.2.2: this propagated out of claude() and took the driver
+            # down, orphaning any trial it was polling. A session that
+            # used its whole timeout is not bought a second one.
+            _LAST_RUN[0] = None
+            why = f"{role}: timed out after {timeout} s"
+            event("session_died", detail=f"{why} -- giving up")
+            return None, why
         _LAST_RUN[0] = r
         try:
             out = json.loads(r.stdout)
@@ -964,7 +1144,15 @@ def _dispatch_twice(st: dict, role: str, cmd: list, env: dict,
             else ""
         if isinstance(out, dict):
             st["spent_usd"] = round(st.get("spent_usd", 0.0)
-                                    + out.get("total_cost_usd", 0.0), 4)
+                                    + (out.get("total_cost_usd") or 0.0), 4)
+            if out.get("subtype") == BUDGET_EXHAUSTED:
+                # 8.2.2: the session hit --max-budget-usd, which is what
+                # the loop had left. Re-dispatching meets the same cap
+                # and is paid for again.
+                why = (f"{role}: max_usd exhausted inside the session "
+                       f"(${st['spent_usd']:.2f} spent)")
+                event("session_died", detail=f"{why} -- giving up")
+                return None, why
         out = None
         why = (f"{role}: exit {getattr(r, 'returncode', '?')}, "
                + (f"API error: {err}" if err else
@@ -1016,8 +1204,11 @@ def tickets(plan_text: str):
     for i, m in enumerate(heads):
         end = heads[i + 1].start() if i + 1 < len(heads) else len(plan_text)
         body = plan_text[m.start():end]
-        done = m.group(2) == " [x]" \
-            or bool(re.search(r"^- \[x\]", body, re.M))
+        # 8.2.2: the hand-written body marker counts only as the first
+        # line under the heading. Anywhere in the body, a ticked bullet
+        # inside a Spec marked the ticket done and skipped it silently.
+        under = next((l for l in body.splitlines()[1:] if l.strip()), "")
+        done = m.group(2) == " [x]" or under.startswith("- [x]")
         yield m.group(1), m.group(3), body, done
 
 
@@ -1136,6 +1327,9 @@ def criteria_due(cfg: dict, plan_text: str, current: str) -> list:
     return out
 
 
+PLACEHOLDER = re.compile(r"<[A-Za-z_][\w-]*>")
+
+
 def plan_problems(cfg: dict, plan_text: str) -> list:
     """Who may write each criterion's evidence? At most one ticket, and
     it must name the file.
@@ -1178,6 +1372,21 @@ def plan_problems(cfg: dict, plan_text: str) -> list:
                 f"Boundary lets any code that runs in that session -- a "
                 f"test fixture, a stray default path -- write the "
                 f"evidence its own criterion is judged on.")
+    # 8.2.2: the output gate reads an **Output:** path literally, so a
+    # `<placeholder>` in one can never exist: one RETRY plus one replan
+    # (journal/from-taujudgeexp-retro-20261110.md, problem 7). Only a
+    # path the ticket's own Boundary reaches is checked, like the gate.
+    for tid, _title, body, _done in tickets(plan_text):
+        bnd = boundary_paths(body)
+        for tok in field(body, "Output").split():
+            tok = tok.strip("`'\".,;:()").replace("\\", "/")
+            m = PLACEHOLDER.search(tok)
+            if m and any(covers(b, tok[:m.start()].lower()) for b in bnd):
+                problems.append(
+                    f"{tid} names the Output `{tok}`. The output gate "
+                    f"reads the path as written, and `{m.group(0)}` is "
+                    f"not a file: write the concrete paths, or a glob "
+                    f"(`*`) the run's files will match.")
     # 8.1.21: the Overview is the one section every Generator reads. In
     # opd-pipe it grew 39 -> 1,657 lines over 24 commits (none shorter)
     # and two sampled Generators skipped it for `sed -n 5866,6100p`
@@ -1302,6 +1511,11 @@ def clock_stop(st: dict) -> None:
         save(STATE, st)
 
 
+def is_number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) \
+        and math.isfinite(v)
+
+
 def budget_exceeded(st: dict, cfg: dict) -> str:
     b = cfg.get("budgets", {})
     if st.get("iteration", 0) >= b.get("max_iterations", 20):
@@ -1402,6 +1616,11 @@ def absorb_carry(st: dict, v: dict, source: str) -> None:
     items += [{"from": source, "line": l[:300]} for l in lines[:CARRY_MAX]]
     st["carry"] = items[-CARRY_MAX:]
     event("carry", detail=f"{source}: " + " | ".join(lines))
+    gone = items[:-CARRY_MAX]
+    if gone:                 # 8.2.2: the oldest used to fall off silently
+        event("carry_evicted", detail=f"{len(gone)} oldest finding(s) "
+              f"dropped at the cap of {CARRY_MAX}: "
+              + " | ".join(i.get("line", "") for i in gone))
 
 
 def carry_text(st: dict, audit: bool = False) -> str:
@@ -1570,8 +1789,29 @@ def last_write(log: Path, paths: list) -> float:
     return newest
 
 
+# 8.2.2: how long a trial gets between SIGTERM and SIGKILL. Two default
+# `docker stop` timeouts in a row measure 20.3 s on the 2026-11-10 probe
+# (10.17 s each), plus the files a handler writes. It is an upper bound:
+# the wait ends the moment the group is empty, and `trial_stopped`
+# records how long each stop actually took, so the next retro can size
+# it from deployments rather than from this probe.
+KILL_GRACE_SECONDS = 30
+_monotonic, _sleep = time.monotonic, time.sleep     # never the test clock
+
+
+def group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+
+
 def kill_trial(proc) -> None:
-    """Kill the trial's whole process GROUP, not just the shell.
+    """Stop the trial's whole process GROUP: SIGTERM, a grace period,
+    then SIGKILL -- and return only when the group is gone.
 
     v8.1.5. Trials run under `shell=True`, so `proc` is the shell and
     the trainer is its child -- and a Trial field like `train.py &&
@@ -1583,18 +1823,72 @@ def kill_trial(proc) -> None:
     trials on one GPU and one of them believed dead.
 
     `start_new_session=True` at launch puts the trial in its own process
-    group so this cannot signal the driver, and `wait()` makes the death
-    observed rather than merely requested.
+    group so this cannot signal the driver.
+
+    8.2.2. SIGTERM first. SIGKILL alone gave a trial no chance to stop
+    its server, close its run record or write the partial file, and
+    three loops in one deployment built an in-launch watchdog to stop
+    themselves ahead of the driver
+    (journal/from-taujudgeexp-retro-20261110.md, problem 6). A trial
+    with no handler dies on SIGTERM exactly as it did on SIGKILL. The
+    wait is on the GROUP, not on `proc`: for a pipeline or `a && b` the
+    shell dies at once while its child is still cleaning up (probed
+    2026-11-10), and returning then is the 8.1.5 incident again.
     """
     try:
-        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        pgid = os.getpgid(proc.pid)
     except (ProcessLookupError, PermissionError, OSError):
+        pgid = None
+    t0, sigkill = _monotonic(), False
+    if pgid is None:
         proc.kill()                    # already gone, or no group: best effort
+    else:
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+        while True:
+            proc.poll()                # reap the shell so the group can empty
+            if not group_alive(pgid):
+                break
+            if _monotonic() - t0 >= KILL_GRACE_SECONDS:
+                sigkill = True
+                try:
+                    os.killpg(pgid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError, OSError):
+                    proc.kill()
+                break
+            _sleep(0.1)
     try:
         proc.wait(timeout=10)
-    except subprocess.TimeoutExpired:
+    except TimeoutExpired:
         event("trial_kill_failed", detail=f"pid {proc.pid} outlived "
               f"SIGKILL -- check for an orphaned trial before retrying")
+    took = round(_monotonic() - t0, 1)
+    event("trial_stopped",
+          detail=(f"still running {KILL_GRACE_SECONDS} s after SIGTERM -- "
+                  f"SIGKILL" if sigkill
+                  else f"gone {took} s after SIGTERM"),
+          seconds=took, sigkill=sigkill)
+
+
+def trial_command(body: str) -> str:
+    """The shell command of a **Trial:** field.
+
+    8.2.2: when the field's first line is one backticked span, that
+    span is the command and whatever follows is a remark. The whole
+    field used to go to bash, so a Planner's `(the driver launches
+    this; output goes to `logs/...`)` on the next line was appended to
+    the command and the trial died on its backtick before it started.
+    An unquoted field is still taken whole: a second line there may be
+    a second command.
+    """
+    raw = field(body, "Trial").strip()
+    first = raw.splitlines()[0].strip() if raw else ""
+    if len(first) > 2 and first.startswith("`") and first.endswith("`") \
+            and not first.startswith("```"):
+        return first[1:-1].strip()
+    return raw.strip("` \t\n")
 
 
 def run_trial(tid: str, body: str, st: dict, cfg: dict,
@@ -1619,7 +1913,7 @@ def run_trial(tid: str, body: str, st: dict, cfg: dict,
     # substitution: the inner command runs, then its stdout is executed.
     # Stripped here, not inside field() -- Spec and Monitor Profile are
     # prose handed to a model, where backticks are legitimate.
-    trial_cmd = field(body, "Trial").strip("` \t\n")
+    trial_cmd = trial_command(body)
     if not trial_cmd:
         return True                       # build ticket: no trial phase
     gpus = gpu_count(body)                # 8.1.21: GPU-hours, not hours
@@ -1654,7 +1948,7 @@ def run_trial(tid: str, body: str, st: dict, cfg: dict,
         st["gpu_hours"] = round(st.get("gpu_hours", 0.0) + delta * gpus, 3)
         save(STATE, st)
 
-    with log.open("w") as lf:
+    with log.open("w") as lf, contextlib.ExitStack() as guard:
         # start_new_session: the trial gets its own process group, so
         # kill_trial() can signal the whole group without ever reaching
         # the driver itself.
@@ -1669,6 +1963,11 @@ def run_trial(tid: str, body: str, st: dict, cfg: dict,
                                 executable="/bin/bash",
                                 stdout=lf, stderr=subprocess.STDOUT,
                                 start_new_session=True)
+        # 8.2.2: whatever leaves this block -- a return, or an exception
+        # anywhere on the Monitor path -- the trial does not outlive it.
+        # Nothing wrapped the poll loop, so a raised dispatch left the
+        # process group running with no driver watching it.
+        guard.callback(lambda: proc.poll() is None and kill_trial(proc))
         interventions = 0
         # v8.1.16: the Monitor's memory. Every false kill in the aibench
         # campaigns -- five of six kills, each a replan and a human gate
@@ -1746,7 +2045,13 @@ def run_trial(tid: str, body: str, st: dict, cfg: dict,
                 status = {}
             if status.get("status") not in ("HEALTHY", "INTERVENE",
                                             "KILL_ESCALATE"):
-                status = {"status": "HEALTHY"}
+                # 8.2.2: a reply the driver cannot read is not a
+                # verdict. It was coerced to HEALTHY, so its window
+                # joined `ok_lines` and could overrule a later, real
+                # kill. The driver's own clocks still apply below.
+                event("monitor_unparsed", detail=" ".join(
+                    str(rep).split())[:160] or "(empty reply)")
+                status = {"status": "UNPARSED", "signature": "none"}
             evidence = str(status.get("evidence", "")).strip()
             if status["status"] != "HEALTHY" and len(evidence) >= 12 \
                     and any(evidence in ln or ln in evidence
@@ -1772,7 +2077,7 @@ def run_trial(tid: str, body: str, st: dict, cfg: dict,
                                      "without it)"))
                 status = {"status": "HEALTHY", "signature": "none",
                           "evidence": "overruled: " + evidence[:120]}
-            elif stalled and status["status"] == "HEALTHY":
+            elif stalled and status["status"] in ("HEALTHY", "UNPARSED"):
                 status = {"status": "INTERVENE", "signature": "stall",
                           "evidence": f"driver: no write to the trial log "
                                       f"or declared paths for "
@@ -1832,6 +2137,19 @@ def phase_plan(cfg: dict, st: dict, replan_reason: str = "") -> None:
     # only; on a crash before this phase saves, the state on disk still
     # carries it and the resume re-pops it.
     replan_reason = replan_reason or st.pop("replan_reason", "")
+    # 8.2.2: the cap is read BEFORE the Planner is bought. It was first
+    # read in the contract review, so replan cap+1 paid for a Planner
+    # session whose plan could never be gated. The reason stays queued:
+    # raise the cap and the next start re-plans with it.
+    reload_budgets(cfg)
+    cap = cfg.get("budgets", {}).get("max_replans", 3)
+    if replan_reason and st.get("replans", 0) > cap:
+        st["replan_reason"] = replan_reason
+        save(STATE, st)
+        event("escalate", detail=f"budget exhausted: max_replans ({cap}) "
+              f"-- replan #{st['replans']} is queued, not planned: "
+              f"{replan_reason}")
+        sys.exit(1)
     ledger = LEDGER.read_text() if LEDGER.exists() else "(empty)"
     ev = (ROOT / "Evaluation.md")
     prompt = (
@@ -2075,9 +2393,23 @@ def reload_budgets(cfg: dict) -> None:
     if not isinstance(fresh, dict):
         return                            # corrupt/absent: keep the caps
     b = fresh.get("budgets")
-    if isinstance(b, dict) and b != cfg.get("budgets"):
-        cfg["budgets"] = b
-        event("budgets_updated", detail=json.dumps(b, sort_keys=True))
+    if not isinstance(b, dict):
+        return
+    # 8.2.2: merge, and only numbers. Replacing the dict meant an edit
+    # that dropped a key put that cap back to its Python default (for
+    # `max_usd`, no cap); a string cap raised TypeError in
+    # budget_exceeded(), mid-trial.
+    bad = sorted(k for k, v in b.items() if not is_number(v))
+    if bad:
+        if cfg.get("_budgets_rejected") != b:
+            cfg["_budgets_rejected"] = b
+            event("budgets_rejected", detail="not a number: "
+                  + ", ".join(bad) + " -- the previous caps stay in force")
+        return
+    merged = {**cfg.get("budgets", {}), **b}
+    if merged != cfg.get("budgets"):
+        cfg["budgets"] = merged
+        event("budgets_updated", detail=json.dumps(merged, sort_keys=True))
 
 
 def reload_criteria(cfg: dict) -> None:
@@ -2254,6 +2586,13 @@ def adjudicate_stop(st: dict, tid: str, tail: str, cap: int = 0,
     return v
 
 
+def ledger_append(row: dict) -> None:
+    """One ledger row, written and closed (8.2.2: four sites used
+    `LEDGER.open("a").write(...)` and left the handle to the collector)."""
+    with LEDGER.open("a") as f:
+        f.write(json.dumps(row) + "\n")
+
+
 def ledger_rows() -> list:
     rows = []
     if LEDGER.exists():
@@ -2395,9 +2734,26 @@ def phase_iterate(cfg: dict, st: dict) -> None:
         # has been adjudicated since 8.1.15; a cap now takes the same
         # route ONCE, and a RETRY verdict buys exactly one more attempt.
         attempt, max_attempts, extended = 0, 3, False
+        # 8.2.2: the count and the rejecting verdict live in the state
+        # file. As locals, a driver restart gave the ticket three fresh
+        # attempts and dispatched "attempt 1" with no word of why the
+        # last one was rejected.
+        kept = st.get("attempt") or {}
+        if kept.get("ticket") == tid:
+            attempt, max_attempts = kept["n"], kept["max"]
+            extended = kept["extended"]
+            v = {"reason": kept.get("reason", ""),
+                 "evidence": kept.get("evidence", [])}
         trial_fails = 0               # v8.1.19 (B11): identical relaunches
         while attempt < max_attempts:                     # RETRY <= 3 (+1)
             attempt += 1
+            if attempt > 1:
+                st["attempt"] = {
+                    "ticket": tid, "n": attempt - 1, "max": max_attempts,
+                    "extended": extended,
+                    "reason": str(v.get("reason", "")),
+                    "evidence": list(v.get("evidence") or [])}
+                save(STATE, st)
             # v8.1.6: a retry carries WHY. The dispatch used to be the
             # ticket body and nothing else, so attempt 2 was byte-for-byte
             # the prompt that had just failed -- which can only help when
@@ -2449,11 +2805,11 @@ def phase_iterate(cfg: dict, st: dict) -> None:
                                  "nothing was judged. Restart the driver "
                                  "when the API is reachable.",
                      "evidence": []}
-                LEDGER.open("a").write(json.dumps(
+                ledger_append(
                     {"ts": now(), "iteration": st["iteration"],
                      "ticket": tid, "attempt": attempt,
                      "verdict": "ESCALATE", "reason": v["reason"],
-                     "evidence": [], "session_died": True}) + "\n")
+                     "evidence": [], "session_died": True})
                 verdict = "ESCALATE"
                 break
             if "STATUS: stopped" in rep:
@@ -2472,13 +2828,13 @@ def phase_iterate(cfg: dict, st: dict) -> None:
                 # ESCALATE take the post-loop routing every other verdict
                 # takes, so a replan is gated and ledgered identically.
                 v = adjudicate_stop(st, tid, tail.strip())
-                LEDGER.open("a").write(json.dumps(
+                ledger_append(
                     {"ts": now(), "iteration": st["iteration"],
                      "ticket": tid, "attempt": attempt,
                      "verdict": v.get("verdict"),
                      "reason": v.get("reason"),
                      "evidence": v.get("evidence", []),
-                     "stopped": True}) + "\n")
+                     "stopped": True})
                 verdict = v.get("verdict")
                 if verdict == "RETRY" and attempt < max_attempts:
                     event("retry", detail=f"{tid} attempt {attempt}: "
@@ -2552,7 +2908,7 @@ def phase_iterate(cfg: dict, st: dict) -> None:
                      "reason": "criteria regression: "
                                + ", ".join(regressed),
                      "evidence": [criteria_line(r) for r in crit
-                                  if r["metric"] in regressed]}
+                                  if crit_key(r) in regressed]}
                 event("regression", detail=", ".join(regressed))
             else:
                 cadence = cfg.get("evaluation_cadence", "per-iteration")
@@ -2652,12 +3008,12 @@ def phase_iterate(cfg: dict, st: dict) -> None:
                                f"{attempt} after being told: "
                                + str(v.get("reason", "")),
                      "evidence": v.get("evidence", [])}
-            LEDGER.open("a").write(json.dumps(
+            ledger_append(
                 {"ts": now(), "iteration": st["iteration"], "ticket": tid,
                  "attempt": attempt, "verdict": v.get("verdict"),
                  "reason": v.get("reason"),
                  "evidence": v.get("evidence", []),
-                 "criteria": crit}) + "\n")
+                 "criteria": crit})
 
             verdict = v.get("verdict")
             if verdict == "RETRY":
@@ -2672,13 +3028,13 @@ def phase_iterate(cfg: dict, st: dict) -> None:
                             if r.get("iteration") == st["iteration"]]
                     v = adjudicate_stop(st, tid, "\n".join(rows),
                                         cap=attempt)
-                    LEDGER.open("a").write(json.dumps(
+                    ledger_append(
                         {"ts": now(), "iteration": st["iteration"],
                          "ticket": tid, "attempt": attempt,
                          "verdict": v.get("verdict"),
                          "reason": v.get("reason"),
                          "evidence": v.get("evidence", []),
-                         "cap_adjudicated": True}) + "\n")
+                         "cap_adjudicated": True})
                     verdict = v.get("verdict")
                     if verdict == "RETRY":
                         extended, max_attempts = True, max_attempts + 1
@@ -2687,6 +3043,8 @@ def phase_iterate(cfg: dict, st: dict) -> None:
                               + str(v.get("reason", "")))
                         continue
             break
+        if st.pop("attempt", None) is not None:
+            save(STATE, st)
 
         if verdict == "PASS":
             unmarked = plan.read_text()      # restored if the commit fails
@@ -3071,6 +3429,13 @@ def phase_close(cfg: dict, st: dict, force: bool) -> None:
             shutil.copy(p, raw / f)
             kept.append(f)
     if kept:
+        # 8.2.2: staged by name, past .gitignore. The driver's own
+        # pattern `events.jsonl` was unanchored, so it matched this copy
+        # too: the commit below skipped it and the worktree took it
+        # (21 of 21 loops, journal/from-taujudgeexp-retro-20261110.md,
+        # problem 5). A deployed .gitignore still carries that line.
+        sh("git add -f -- " + " ".join(
+            shlex.quote(str((raw / f).relative_to(ROOT))) for f in kept))
         print(f"  kept      {raw.relative_to(ROOT)}/ ({', '.join(kept)})")
     removed = []
     for f in EPHEMERAL:
@@ -3524,6 +3889,17 @@ def main() -> None:
             print("No gate is pending (loop-state.json has no "
                   "pending_gate). Nothing approved.", file=sys.stderr)
             sys.exit(1)
+        # 8.2.2: the gate is READ before it is cleared. `approve` touched
+        # the flag unconditionally, so a gate carrying a CRITERIA CONCERN
+        # or an OPEN ASSUMPTION cleared exactly like one carrying none.
+        concerns = gate_concerns()
+        if concerns and not note.strip():
+            die("This gate carries lines only a human can settle:\n  - "
+                + "\n  - ".join(concerns)
+                + '\n\n  Nothing approved. State the disposition of each '
+                  '(amended before data,\n  converted to a recorder, or '
+                  'left as written) with:\n    approve --note "<what '
+                  'was decided, and by whom>"')
         APPROVALS.mkdir(exist_ok=True)
         (APPROVALS / f"{gate}.approved").touch()
         if note:
@@ -3547,6 +3923,13 @@ def main() -> None:
         if not isinstance(st, dict):
             die("no readable loop-state.json here -- nothing to replan")
         n = st.get("replans", 0) + 1
+        goal = load(GOAL, None)
+        cap = (goal.get("budgets") or {}).get("max_replans", 3) \
+            if isinstance(goal, dict) else 3
+        if n > cap:                                   # 8.2.2
+            die(f"replan #{n} is past budgets.max_replans ({cap}). Raise "
+                f"the cap in the worktree's goal.json first; nothing was "
+                f"queued.")
         # v8.1.18: flush the ticket's half-built work FIRST, exactly as
         # the Evaluator-REPLAN path does (`wip(loop): ... before replan`).
         # This command only wrote state, so on the next start
@@ -3639,11 +4022,7 @@ def main() -> None:
     if not STATE.exists():
         evidence_gate(cfg)
 
-    st = load(STATE, {"phase": "plan", "iteration": 0, "replans": 0,
-                      "spent_usd": 0.0, "gpu_hours": 0.0,
-                      "criteria_green": [],
-                      "started_epoch": time.time(), "started": now(),
-                      "run_hours": 0.0, "run_epoch": None})
+    st = load_state()
     clock_start(st)                            # saves STATE (v8.1.7)
     event("loop_start" if st["iteration"] == 0 else "loop_resume",
           detail=cfg.get("goal", ""))
