@@ -1059,3 +1059,50 @@ changed — 173 cases, 39 of them decided differently from 8.2.1.
   (a size ratchet) is 8.2.6. mode-build's pointer to a root CLAUDE.md
   section that does not exist now says what a nested CLAUDE.md costs:
   every session reading that directory loads it.
+
+### 8.2.6 findings that outlive their loop, and core files that only grow (journal/from-ifw-retro-20261201.md; journal/from-pinchbench-retro-20261201.md; maintainer probes 2026-12-01)
+
+- **Carry has dispositions** (`absorb_carry`). The list only grew:
+  nothing removed a finding a later audit resolved, and audits re-wrote
+  the findings they were handed. Measured on tauJudgeExp-loop's three
+  carry-era loops: 226 lines, 32 evictions, 20–38 % of each loop's
+  lines repeating one already carried; a regex for "no Boundary can act
+  on this" matched only ~5 %, so the retro's split alone would not have
+  stopped the evictions. Items now carry an id; a verdict lists the ids
+  it resolved (`carry_resolved`, visible if wrong); a repeat is
+  dropped; `backlog` lines never ride a dispatch; and an eviction moves
+  the finding to the backlog instead of dropping it. Replace-the-list
+  semantics were rejected: a lazy audit would forget silently, which is
+  the defect 8.1.21's carry exists to stop. Found while testing: lines
+  past the cap in ONE verdict were sliced off with no event.
+- **The backlog has one home** (`journal/backlog.md`). `close` appends
+  the loop's backlog and its unresolved carry; `[retro]` appends the
+  recommendations that did not land; the Goal Setter reads it at every
+  Ask phase and asks about each line. The ifw retro found test gaps
+  outliving three loops with nobody reading them; the only place sure
+  to be read is the start of the next Goal. One file, not a section per
+  record, so that a line can be closed.
+- **A retro opens with the last retro's recommendations, and each
+  recommendation names where it lands.** PB's 10-15 retro advised a
+  cheap diagnostic before training; with no file to land in, four RLVR
+  rounds (~200 GPU-h) ran before a 10.5 GPU-h diagnostic found the
+  cause. A habit lands as a question a skill asks at a named moment.
+- **The plan gate ratchets core-file size** (`core_doc_growth`). The
+  Overview cap held (tauJudgeExp-loop 32–39 lines) while the rest of
+  Architecture.md went 993 → 64,836 words in 14 days; PB's reached
+  2.0 MB and its nested CLAUDE.md 211 KB. A file over its cap may not
+  grow in a plan phase (base: HEAD). Caps sit above the largest of
+  eleven fresh deployments measured that day: Architecture 20,000
+  words, README 3,000, nested CLAUDE.md 1,500. Warn-only was the
+  retro's proposal and was rejected: under delegation the warning is
+  read by the operator whose plan grew the file. Concept.md (cap
+  2,500) only warns on the gate banner, because it grows between
+  loops, where no plan gate runs. The Overview cap's own message used
+  to send detail "into the sections", which is where it piled up.
+- **The user's words, or `none given`**. 0 of 24 tauJudgeExp-loop and
+  0 of 49 PB records carried them; three promised "to be added". `close`
+  refuses a blank line, never an operator's `none given`, so delegation
+  is not blocked and the absence is countable.
+- **Caps**: `cdd-evaluator.md` 1,800 → 1,850 (the user's decision).
+  `mode-loop` stayed under 3,500 by pointing its gate list at
+  loop-protocol #6 instead of repeating it.

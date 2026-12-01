@@ -89,8 +89,9 @@ direct framework edit), the agent acts as the **Framework Maintainer**:
   file ≤ 1,200 words, except `loop-protocol.md` ≤ 2,000 and
   `task-ticket-format.md` ≤ 1,550 (raised from 1,500 in 8.2.1 for the
   one-Trial-per-decision rule); `CLAUDE.md` ≤ 1,200; each agent file
-  ≤ 1,000 except `cdd-evaluator.md` ≤ 1,800 (raised from 1,700 in
-  8.1.21, which added four Mode 1/2 checks); `skills/mode-loop/SKILL.md`
+  ≤ 1,000 except `cdd-evaluator.md` ≤ 1,850 (1,800 until 8.2.6, which
+  added the carry ids and the backlog; 1,700 until 8.1.21, which added
+  four Mode 1/2 checks); `skills/mode-loop/SKILL.md`
   ≤ 3,500, every other `skills/*/SKILL.md` ≤ 2,000. A rule that needs more
   words than the cap allows is two rules, or one rule and a register
   entry. Growing a cap is a release decision, named in the commit.
