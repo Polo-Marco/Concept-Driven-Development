@@ -380,9 +380,15 @@ def ensure_gitignore() -> None:
     event("gitignore_updated", detail=", ".join(missing))
 
 
+# 8.2.7: a refused `close` printed "LOOP NOT STARTED" over its reason
+# (toy run on 8.2.6, journal/from-toy-826-20261201.md). main() names the
+# command that refused; starting a loop keeps the old heading.
+DIE_HEAD = "LOOP NOT STARTED"
+
+
 def die(msg: str) -> None:
     """Abort loudly. Never degrade to a partial loop silently."""
-    print(f"\n!! LOOP NOT STARTED\n{msg}\n", file=sys.stderr)
+    print(f"\n!! {DIE_HEAD}\n{msg}\n", file=sys.stderr)
     sys.exit(1)
 
 
@@ -1825,6 +1831,13 @@ def absorb_carry(st: dict, v: dict, source: str) -> None:
             seq += 1
             i["id"] = f"c{seq}"
     done = {str(x).strip() for x in (v.get("resolved") or [])}
+    # 8.2.7: a backlog line that opens with a carried id MOVES it. The
+    # first live audit wrote `c1: ...` into `backlog` three times and
+    # never listed c1 in `resolved`, so c1 stayed carried and was
+    # re-written by every later audit (journal/from-toy-826-20261201.md).
+    # The id is the model's statement; the move is the driver's.
+    done |= {m.group(1) for m in (MOVED_ID.match(str(x))
+                                  for x in v.get("backlog") or []) if m}
     closed = [i for i in items if i["id"] in done]
     if closed:
         items = [i for i in items if i["id"] not in done]
@@ -1861,6 +1874,9 @@ def absorb_carry(st: dict, v: dict, source: str) -> None:
                      if str(x).strip()], source, announce=True)
 
 
+MOVED_ID = re.compile(r"\W*(c\d+)\b")
+
+
 def carry_norm(line: str) -> str:
     return " ".join(line.lower().split())
 
@@ -1887,8 +1903,16 @@ def open_findings(st: dict) -> list:
 
 def carry_text(st: dict, audit: bool = False) -> str:
     items = st.get("carry") or []
+    # 8.2.7: an audit sees what is already in the backlog, so it does not
+    # file the same finding again -- the 8.2.6 toy's final audit
+    # re-discovered a README defect the previous audit had already sent
+    # there. A Generator does not see it: the backlog is not its work.
+    back = (st.get("backlog") or []) if audit else []
+    tail = ("\nAlready in the backlog -- do not write these again:\n"
+            + "".join(f"  - {b['line'][:160]}\n" for b in back)) \
+        if back else ""
     if not items:
-        return ""
+        return "\n" + tail if tail else ""
     head = ("\n\nCarried findings -- judged non-blocking by an earlier "
             "audit and handed forward so they are not forgotten. "
             + ("For each one, state resolved / does not apply here, with "
@@ -1896,13 +1920,14 @@ def carry_text(st: dict, audit: bool = False) -> str:
                "verdict.json `resolved`; never repeat a carried line in "
                "`carry`. A resource finding (memory, disk, time, a "
                "missing system package) that a later Trial will meet is "
-               "not non-blocking."
+               "not non-blocking. To move one to `backlog`, start that "
+               "backlog line with its id (`c3: ...`)."
                if audit else
                "Check each against THIS ticket; if one bites here, fix it "
                "inside your Boundary or stop and report it.") + "\n")
     return head + "".join(
         f"  - [{i.get('id', '?')}] [{i['from']}] {i['line']}\n"
-        for i in items)
+        for i in items) + tail
 
 
 def gpu_count(body: str) -> int:
@@ -4218,6 +4243,11 @@ def main() -> None:
     sys.stdout.reconfigure(line_buffering=True)
     argv = sys.argv[1:]
     allow_here = "--here" in argv
+    global DIE_HEAD
+    cmd = next((a for a in argv if not a.startswith("-")), "")
+    if cmd in ("status", "approve", "close", "replan", "note",
+               "pause-after", "manifest"):
+        DIE_HEAD = f"loop.py {cmd}: REFUSED"
     # 8.1.21: `approve --note "<why>"`. The flag filter below kept the
     # note's TEXT as a positional, which `approve` then read as a gate
     # name and refused -- the first approve of opd-pipe e007-l1 did

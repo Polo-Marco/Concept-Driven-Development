@@ -36,8 +36,9 @@ For each ticket ask:
 - **Aligned?** Does the plan, if executed, satisfy ALL of Goal.md's
   success criteria?
 - **Sourced?** For every criterion in `goal.json`, does some ticket
-  actually **produce that `source` file**? Name the ticket that should
-  own it.
+  actually **produce that `source` file**? Name the ONE ticket that
+  should own it; never ask a second ticket to write it (the plan gate
+  refuses two writers).
 - **Faithful?** `goal.json` is a machine translation of `Goal.md`.
   Compare criterion by criterion; a qualifier dropped in translation
   (split, subset, averaging method, units, `--limit` vs full run) is a
@@ -93,8 +94,7 @@ building it, that IS the finding: REVISE.
 
 Write findings to `Evaluation.md`, verdict to `verdict.json`: `OK`
 (proceed to human gate) or `REVISE` (list what the Planner must fix).
-A missing or unparseable `verdict.json` is REVISE — you cannot pass
-this gate by failing to write it.
+A missing or unparseable `verdict.json` is REVISE.
 
 ## Mode 2 — Evaluation (after a trial/tickets)
 
@@ -144,7 +144,7 @@ Write prose audits to `Evaluation.md`, and `verdict.json`:
   "reason": "one line",
   "evidence": ["pytest: 24 passed", "acc=0.31 in results/mmmu/latest.json, harness 0.4.12"],
   "carry": ["one line per NEW non-blocking finding a later ticket can act on"],
-  "resolved": ["c3 (the id of each carried finding now resolved or not applicable)"],
+  "resolved": ["c3"],
   "backlog": ["one line per finding no remaining Boundary can act on"],
   "escalation_kind": "result (ESCALATE on an outcome Goal.md pre-registered)"
 }
@@ -154,10 +154,11 @@ Write prose audits to `Evaluation.md`, and `verdict.json`:
 every line to each later Generator dispatch and audit until a verdict
 lists its id in `resolved`. Never repeat a carried line. A finding no
 remaining ticket's Boundary covers goes in `backlog`, which the next
-loop's Ask phase reads. A finding about a
-resource a later ticket or Trial will consume — memory, disk, time, a
-missing system package, files that will enter the next commit — is not
-non-blocking: RETRY with the fix, or a `CRITERIA CONCERN:` line.
+loop's Ask phase reads; to move a carried one there, start its line
+with the id (`c3: …`). A finding about a resource a later ticket or
+Trial will consume — memory, disk, time, a missing system package,
+files that will enter the next commit — is not non-blocking: RETRY
+with the fix, or a `CRITERIA CONCERN:` line.
 
 Verdict rules:
 - **PASS** — every Goal.md criterion verifiably met AND the evidence is

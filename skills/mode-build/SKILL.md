@@ -1,7 +1,7 @@
 ---
 name: mode-build
 description: The Architect persona for 0-to-1 creation. Planner Session designs from scratch and writes the README. Generator Session executes task tickets.
-version: 8.2.5
+version: 8.2.7
 ---
 
 # Mode: Build (The Architect)
@@ -136,6 +136,9 @@ Use the layered structure. Each section is independently loadable:
   grouping costs tokens.
 - Do NOT place `[Halt here]` flags — the user places them after review.
 - Final step must be the "Global Test Phase" for the user to run manually.
+  In a loop its Run Command only READS (the suite, a `cat` of the
+  results): the ticket that writes a criterion's `source` stays its one
+  owner, and the plan gate refuses a second writer.
 
 **Step 6: Commit, Journal & Stop**
 - `git commit` all core files: `plan: [project name] initial architecture and plan`

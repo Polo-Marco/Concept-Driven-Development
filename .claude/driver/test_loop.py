@@ -240,7 +240,7 @@ class DriverCase(unittest.TestCase):
         for _n in ("claude", "git_commit", "subprocess", "sh",
                    "require_cli", "wait_approval", "flush_pregate",
                    "SESSION_RETRY_SECONDS", "NETWORK_PROBE_SECONDS",
-                   "MAX_NETWORK_WAIT_MIN", "network_up"):
+                   "MAX_NETWORK_WAIT_MIN", "network_up", "DIE_HEAD"):
             self.addCleanup(setattr, loop, _n, getattr(loop, _n))
         # v8.1.13: the retry before a re-dispatch is a real 30s pause in
         # production and must be zero here -- set for EVERY case, not
@@ -7660,6 +7660,71 @@ class TestCarryDispositions(DriverCase):
         self.assertEqual(loop.open_findings(st),
                          ["for a later loop (final audit)",
                           "b (t1; carried, never resolved)"])
+
+
+class TestCarryMovesToTheBacklogById(DriverCase):
+    """8.2.7, journal/from-toy-826-20261201.md: the first live audits
+    wrote `c1: ...` into `backlog` three times without listing c1 in
+    `resolved`; c1 stayed carried, and 3 findings became 7 backlog
+    lines. The final audit also re-filed a README defect it could not
+    see was already there."""
+
+    def test_a_backlog_line_opening_with_a_carried_id_moves_it(self):
+        st = {}
+        loop.absorb_carry(st, {"carry": ["cli.py leaks a handle", "b"]},
+                          "Phase 1, Step 3")
+        loop.absorb_carry(st, {"backlog": [
+            "c1 [Phase 1, Step 3]: cli.py leaks a handle; no Boundary left"]},
+            "Phase 1, Step 4")
+        self.assertEqual([i["id"] for i in st["carry"]], ["c2"])
+        self.assertEqual(len(st["backlog"]), 1)
+        self.assertIn("carry_resolved", [e["event"] for e in self.events()])
+
+    def test_an_id_inside_the_line_moves_nothing(self):
+        st = {}
+        loop.absorb_carry(st, {"carry": ["a"]}, "t1")
+        loop.absorb_carry(st, {"backlog": ["see c1 for context: x"]}, "t2")
+        self.assertEqual([i["id"] for i in st["carry"]], ["c1"])
+
+    def test_the_toy_sequence_leaves_one_line_per_finding(self):
+        st = {}
+        loop.absorb_carry(st, {"carry": ["cli.py leaks a handle"]}, "P1S3")
+        loop.absorb_carry(st, {"backlog": ["c1: cli.py leaks a handle"]},
+                          "P1S4")
+        loop.absorb_carry(st, {"backlog": ["README Test command fails"]},
+                          "P2S1")
+        self.assertNotIn("cli.py", loop.carry_text(st, audit=True)
+                         .split("Already in the backlog")[0])
+        self.assertEqual(len(loop.open_findings(st)), 2)
+
+    def test_an_audit_is_shown_the_backlog_and_a_generator_is_not(self):
+        st = {"backlog": [{"from": "P2S1", "line": "README Test fails"}]}
+        audit = loop.carry_text(st, audit=True)
+        self.assertIn("Already in the backlog", audit)
+        self.assertIn("README Test fails", audit)
+        self.assertEqual(loop.carry_text(st), "")
+        st["carry"] = [{"id": "c1", "from": "t", "line": "x"}]
+        self.assertIn("Already in the backlog",
+                      loop.carry_text(st, audit=True))
+        self.assertNotIn("Already in the backlog", loop.carry_text(st))
+        self.assertIn("`c3: ...`", loop.carry_text(st, audit=True))
+
+
+class TestDieNamesTheCommand(DriverCase):
+    """8.2.7: a refused `close` printed `!! LOOP NOT STARTED` over its
+    reason (journal/from-toy-826-20261201.md)."""
+    run_cmd = TestPauseAfter.run_cmd
+
+    def test_a_refused_close_names_close(self):
+        self.write_goal()
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(SystemExit):
+                self.run_cmd("close")
+        self.assertIn("!! loop.py close: REFUSED", err.getvalue())
+        self.assertNotIn("LOOP NOT STARTED", err.getvalue())
+
+    def test_a_start_keeps_its_heading(self):
+        self.assertEqual(loop.DIE_HEAD, "LOOP NOT STARTED")
 
 
 class TestBacklogAndUserWordsAtClose(DriverCase):
