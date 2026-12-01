@@ -110,7 +110,9 @@ Sessions rely on these; none of them is a session's job.
   always audited, on `models.evaluator`. A per-ticket audit is skipped
   for `Audit: deferred` and, automatically, for a Trial ticket whose
   Generator changed nothing in the tree (a harness re-run); when it
-  runs, it uses `models.evaluator_audit` if the goal names one.
+  runs, it uses `models.evaluator_audit` if the goal names one. An
+  audit leaves no trace: files it changed besides `Evaluation.md`
+  and `verdict.json` are restored (`audit_restored`).
 - **Carry**: a verdict's `carry` lines reach every later dispatch and
   audit until a verdict lists their id as `resolved`; repeats are
   dropped. `backlog` lines, evictions and carry still open go to
@@ -226,8 +228,6 @@ done, escalation, crash — and rewrites it on resume, never touching the
 `## Feedback` block, whose `Filled by:` line names its author (user, or
 operator under delegation). The Outcome block carries the driver's own
 counts (review rounds, Monitor tally, GPU-hours, trial wall times).
-Tier-2 traces are archived into the PRIMARY tree's `journal/traces/`
-even when the session ran in a worktree.
 
 ## Machine-readable artifacts
 

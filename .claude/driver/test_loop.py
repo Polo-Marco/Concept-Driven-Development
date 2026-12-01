@@ -7278,7 +7278,7 @@ class TestEscalationKind(DriverCase):
 
 class TestFieldStopsAtARule(DriverCase):
     """toy_experiment on 8.2.4, 2026-11-10: the ticket's last field was
-    `**Boundary:** \`configs/lr-0.05.json\`` and a `---` rule followed
+    `**Boundary:** `configs/lr-0.05.json`` and a `---` rule followed
     it before the next section. field() ran to the next heading, the
     rule travelled into CDD_BOUNDARY, the entry matched nothing, and
     the Generator's one Write was denied as outside its Boundary."""
@@ -7397,8 +7397,8 @@ class TestKillGraceAcrossEnvironments(DriverCase):
 
 class TestBoundaryIsPathsNotProse(DriverCase):
     """toy_experiment on the 8.2.4 head, 2026-11-10: the Planner wrote
-    `**Boundary:** \`configs/lr_0_05.json\` -- the ONLY file the
-    Generator writes. \`configs/baseline.json\` is shipped ...`. No
+    `**Boundary:** `configs/lr_0_05.json` -- the ONLY file the
+    Generator writes. `configs/baseline.json` is shipped ...`. No
     entry of that field is a path, the plan gate said nothing, and the
     Generator's one Write was denied. Reading the backticked names out
     of the prose would have ADMITTED the two files the sentence
@@ -7862,6 +7862,152 @@ class TestCoreDocRatchet(DriverCase):
                       [e["event"] for e in self.events()])
         (self.tmp / "Concept.md").write_text("w " * 100)
         self.assertEqual(loop.concept_oversize(), "")
+
+
+class TestTicketHeadingForms(unittest.TestCase):
+    """8.2.8: `### [ ] Phase 1, Step 1: Title` parsed as zero tickets
+    (toy run on 8.2.7, 2026-12-01)."""
+
+    PLAN = ("### [ ] Phase 1, Step 1: Setup\n**Boundary:** a\n"
+            "### [x] Phase 1, Step 2: Done already\n**Boundary:** b\n"
+            "### Phase 1, Step 3 [ ]: Trailing\n**Boundary:** c\n")
+
+    def test_a_leading_checkbox_parses(self):
+        t = list(loop.tickets(self.PLAN))
+        self.assertEqual([x[0] for x in t], ["Phase 1, Step 1",
+                         "Phase 1, Step 2", "Phase 1, Step 3"])
+        self.assertEqual([x[1] for x in t], ["Setup", "Done already",
+                                             "Trailing"])
+        self.assertEqual([x[3] for x in t], [False, True, False])
+
+    def test_marking_done_replaces_the_leading_checkbox(self):
+        p = loop.mark_done(self.PLAN, "Phase 1, Step 1")
+        self.assertIn("### Phase 1, Step 1 [x]: Setup", p)
+        self.assertNotIn("[ ] Phase 1, Step 1", p)
+        self.assertTrue(list(loop.tickets(p))[0][3])
+        p = loop.mark_done(p, "Phase 1, Step 3")
+        self.assertIn("### Phase 1, Step 3 [x]: Trailing", p)
+
+
+class TestNoContractInAnyWording(unittest.TestCase):
+    """8.2.8: both sentence forms of "no Test Contract" in one 8.2.7
+    plan asked for a red log; the first cost a RETRY."""
+
+    def needs_red(self, tc):
+        return not loop.NO_CONTRACT.match(tc)
+
+    def test_sentences_that_say_none(self):
+        for tc in ("none", " N/A", "-", "none -- no new code, nothing to TDD.",
+                   "\n- No application logic is introduced by this ticket "
+                   "(scaffolding\n  only) -- no Test Contract.",
+                   "None."):
+            self.assertFalse(self.needs_red(tc), tc)
+
+    def test_a_contract_that_names_a_case(self):
+        for tc in ("\n- test_writes: input -> writes results/out.json",
+                   "\n- No-arg call -> raises TypeError",
+                   "\n- none_given: x → y",
+                   "\n- `test_basic`: count_words('a') → {'a': 1}"):
+            self.assertTrue(self.needs_red(tc), tc)
+
+    def test_the_gate_skips_a_sentence_none(self):
+        body = ("### Phase 1, Step 1: Setup\n**Output:** x\n"
+                "**Test Contract:** none -- no new code, nothing to TDD.\n"
+                "**Boundary:** x\n**Run Command:** true 2>&1 | tee "
+                "logs/latest.log\n")
+        gaps = loop.output_gaps(body, "Phase 1, Step 1", 1, 0, [], [])
+        self.assertFalse(any("red run" in g for g in gaps), gaps)
+
+
+class TestAuditLeavesNoTrace(DriverCase):
+    """8.2.8: the Evaluator's planted failure went into the working tree
+    through a heredoc the hook cannot read, its restore was denied, and
+    the break was committed -- three audits of three in one toy run."""
+
+    def setUp(self):
+        super().setUp()
+        loop.sh("git init -q . && git config user.name t && "
+                "git config user.email t@t")
+        (self.tmp / ".gitignore").write_text("logs/\n")
+        (self.tmp / "src").mkdir()
+        (self.tmp / "src" / "counter.py").write_text("raise TypeError\n")
+        (self.tmp / "src" / "gone.py").write_text("x = 1\n")
+        (self.tmp / "run.sh").write_text("#!/bin/sh\n")
+        (self.tmp / "run.sh").chmod(0o755)
+        loop.sh("git add -A && git commit -q -m base")
+        # the Generator's uncommitted work is part of what is restored
+        (self.tmp / "src" / "new.py").write_text("def f(): pass\n")
+
+    def test_what_the_audit_changed_is_put_back(self):
+        before = loop.tree_snapshot()
+        self.assertTrue(before)
+        (self.tmp / "src" / "counter.py").write_text("pass  # injected\n")
+        (self.tmp / "src" / "new.py").write_text("broken\n")
+        (self.tmp / "src" / "gone.py").unlink()
+        (self.tmp / "run.sh").write_text("#!/bin/sh\nexit 1\n")
+        (self.tmp / "src" / "stray.py").write_text("tmp\n")
+        (self.tmp / "Evaluation.md").write_text("# audit\n")
+        (self.tmp / "logs" / "audit.log").write_text("ran\n")
+        got = loop.restore_tree(before, "evaluator")
+        self.assertEqual(sorted(got), ["run.sh", "src/counter.py",
+                                       "src/gone.py", "src/new.py",
+                                       "src/stray.py"])
+        self.assertEqual((self.tmp / "src/counter.py").read_text(),
+                         "raise TypeError\n")
+        self.assertEqual((self.tmp / "src/new.py").read_text(),
+                         "def f(): pass\n")
+        self.assertTrue((self.tmp / "src/gone.py").exists())
+        self.assertFalse((self.tmp / "src/stray.py").exists())
+        self.assertTrue(os.access(self.tmp / "run.sh", os.X_OK))
+        self.assertTrue((self.tmp / "Evaluation.md").exists())
+        self.assertTrue((self.tmp / "logs/audit.log").exists())
+        ev = [e for e in self.events() if e["event"] == "audit_restored"]
+        self.assertEqual(len(ev), 1)
+        self.assertIn("src/counter.py", ev[0]["detail"])
+
+    def test_a_clean_audit_restores_nothing(self):
+        before = loop.tree_snapshot()
+        (self.tmp / "Evaluation.md").write_text("# audit\n")
+        self.assertEqual(loop.restore_tree(before, "evaluator"), [])
+        self.assertNotIn("audit_restored",
+                         [e["event"] for e in self.events()])
+
+    def test_the_real_index_is_untouched(self):
+        loop.tree_snapshot()
+        self.assertIn("?? src/new.py",
+                      loop.sh("git status --porcelain").stdout)
+
+    def test_every_evaluator_dispatch_is_guarded(self):
+        def fake(st, role, prompt, **k):
+            (self.tmp / "src" / "counter.py").write_text("pass\n")
+            (self.tmp / "verdict.json").write_text('{"verdict": "PASS"}')
+            return ""
+        loop.claude = fake
+        loop.evaluator_verdict({}, "audit")
+        self.assertEqual((self.tmp / "src/counter.py").read_text(),
+                         "raise TypeError\n")
+        self.assertTrue(loop.VERDICT.exists())
+
+    def test_no_git_no_guard(self):
+        shutil.rmtree(self.tmp / ".git")
+        self.assertEqual(loop.tree_snapshot(), "")
+        self.assertEqual(loop.restore_tree("", "evaluator"), [])
+
+
+class TestBacklogLineInTheCarryField(DriverCase):
+    """8.2.8: the final audit of the 8.2.8 toy run wrote `backlog: ...`
+    as a carry line; it reached the backlog as "carried, never
+    resolved" with the prefix still on it."""
+
+    def test_it_is_filed_in_the_backlog(self):
+        st = {}
+        loop.absorb_carry(st, {"carry": ["Backlog: the default -n is "
+                                         "never tested", "keep x"]},
+                          "final audit")
+        self.assertEqual([i["line"] for i in st["carry"]], ["keep x"])
+        self.assertEqual([b["line"] for b in st["backlog"]],
+                         ["the default -n is never tested"])
+        self.assertIn("backlog", [e["event"] for e in self.events()])
 
 
 if __name__ == "__main__":

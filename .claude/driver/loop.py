@@ -315,6 +315,82 @@ def tree_fingerprint() -> str:
     return h.hexdigest()
 
 
+# 8.2.8: what an audit may leave behind. Everything else it changed in
+# the tree is put back by restore_tree().
+AUDIT_WRITES = ("Evaluation.md", "verdict.json")
+
+
+def tree_snapshot() -> str:
+    """Tree id of the working tree as the next `git add -A` commit would
+    record it (gitignored files excluded), built in a throwaway index so
+    the real one is untouched. "" when git cannot say -- the caller then
+    restores nothing."""
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            env = {**os.environ, "GIT_INDEX_FILE": f"{d}/index"}
+            for c in ("git read-tree HEAD", "git add -A"):
+                if sh(c, env=env).returncode != 0:
+                    return ""
+            r = sh("git write-tree", env=env)
+            tree = r.stdout.strip() if r.returncode == 0 else ""
+            return tree if re.fullmatch(r"[0-9a-f]{40,64}", tree) else ""
+    except Exception:
+        return ""
+
+
+def restore_tree(before: str, role: str) -> list:
+    """Put back every file a read-only session changed, from the tree
+    `before` was taken of; return the paths.
+
+    8.2.8. The Evaluator's planted failure ("break the thing the
+    criterion measures ... then restore") went into the working tree
+    through a `python3 - <<EOF` heredoc, which the hook cannot read and
+    lets through by design; its `cp` back was then denied, as it should
+    be. The Generator's file stayed broken, the escalation's `wip(loop):`
+    commit recorded the break, and the next audit did it again -- three
+    audits of three in one toy run on 8.2.7 (2026-12-01), and once on
+    8.2.2 (hook_corpus tr06). The prompt now says to plant in a copy;
+    this is what holds when a session does not: the hook decides what a
+    command may do, this decides what a session left behind."""
+    if not before:
+        return []
+    after = tree_snapshot()
+    if not after or after == before:
+        return []
+    restored = []
+    diff = sh(f"git diff --name-status --no-renames -z {before} {after}")
+    parts = diff.stdout.split("\0")
+    for status, rel in zip(parts[0::2], parts[1::2]):
+        if not rel or rel in AUDIT_WRITES or rel.startswith("logs/"):
+            continue
+        dest = ROOT / rel
+        if status == "A":
+            dest.unlink(missing_ok=True)
+        else:
+            mode = sh(f"git ls-tree {before} -- {shlex.quote(rel)}"
+                      ).stdout.split(" ")[0]
+            blob = subprocess.run(["git", "cat-file", "blob",
+                                   f"{before}:{rel}"], cwd=ROOT,
+                                  capture_output=True)
+            if blob.returncode != 0:
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.is_symlink() or dest.exists():
+                dest.unlink()
+            if mode == "120000":
+                dest.symlink_to(blob.stdout.decode())
+            else:
+                dest.write_bytes(blob.stdout)
+                dest.chmod(0o755 if mode == "100755" else 0o644)
+        restored.append(rel)
+    if restored:
+        event("audit_restored",
+              detail=f"{role} left {len(restored)} file(s) changed outside "
+                     f"its authority; restored to the tree as it was "
+                     f"before the session: " + ", ".join(restored[:10]))
+    return restored
+
+
 # governance.md section 5 declares these the driver's OWN ephemeral
 # files, and declares them gitignored. Everything else the loop writes
 # (Plan.md's [x], Evaluation.md, verdict.json, ledger.jsonl) is evidence
@@ -1240,8 +1316,12 @@ def _dispatch_twice(st: dict, role: str, cmd: list, env: dict,
 # three deployments (EBFT M1, STAGES s4-ebft-smoke2, NVFP4 L6), each
 # losing one Planner session and each patching its own copy
 # (journal/retro-20261015-cross-project.md, B1). Done is `[x]` only.
-TICKET = re.compile(r"^#{2,4} (Phase \d+, Step \d+)( \[[ x]\])?: (.+)$",
-                    re.M)
+# 8.2.8: a checkbox BEFORE the id (`### [ ] Phase 1, Step 1: Title`)
+# is the same marker in the other natural place. It parsed as zero
+# tickets and cost a Planner session plus a replan (toy run on 8.2.7,
+# 2026-12-01). Group 1 is the leading marker, group 3 the trailing one.
+TICKET = re.compile(r"^#{2,4} (?:\[([ x])\] )?(Phase \d+, Step \d+)"
+                    r"( \[[ x]\])?: (.+)$", re.M)
 
 
 def mark_done(plan_text: str, tid: str) -> str:
@@ -1251,8 +1331,8 @@ def mark_done(plan_text: str, tid: str) -> str:
     # used to be a literal `### ` replace, which is the trap in
     # tolerating other levels in TICKET: the ticket would parse but
     # never mark, so phase_iterate would re-run it until the cap.
-    return re.sub(rf"^(#{{2,4}} {re.escape(tid)})( \[ \])?:",
-                  r"\1 [x]:", plan_text, count=1, flags=re.M)
+    return re.sub(rf"^(#{{2,4}} )(?:\[ \] )?({re.escape(tid)})( \[ \])?:",
+                  r"\1\2 [x]:", plan_text, count=1, flags=re.M)
 
 
 def tickets(plan_text: str):
@@ -1275,8 +1355,19 @@ def tickets(plan_text: str):
         # line under the heading. Anywhere in the body, a ticked bullet
         # inside a Spec marked the ticket done and skipped it silently.
         under = next((l for l in body.splitlines()[1:] if l.strip()), "")
-        done = m.group(2) == " [x]" or under.startswith("- [x]")
-        yield m.group(1), m.group(3), body, done
+        done = m.group(1) == "x" or m.group(3) == " [x]" \
+            or under.startswith("- [x]")
+        yield m.group(2), m.group(4), body, done
+
+
+# 8.2.8: a Test Contract that says there is none, in any wording the
+# Planner chooses -- `none`, `n/a`, `-`, `none -- no new code`, `- No
+# application logic ... no Test Contract.` Only the exact words `none`,
+# `n/a` and `-` used to count, so both sentence forms in one 8.2.7 plan
+# asked for a red log and the first cost a RETRY (toy run, 2026-12-01).
+# A contract that names a case (`->`, `→`) always counts as one.
+NO_CONTRACT = re.compile(r"\s*(?:[-*]\s+)?(?:none|n/a|no|-)(?:\W|$)"
+                         r"(?![\s\S]*(?:->|→))", re.I)
 
 
 def field(body: str, name: str) -> str:
@@ -1844,10 +1935,18 @@ def absorb_carry(st: dict, v: dict, source: str) -> None:
         event("carry_resolved", detail=f"{source}: " + " | ".join(
             f"[{i['id']}] {i['line']}" for i in closed))
     seen = {carry_norm(i["line"]) for i in items}
-    lines, repeats = [], 0
+    lines, repeats, filed = [], 0, []
     for x in v.get("carry") or []:
         line = str(x).strip()[:300]
         if not line:
+            continue
+        # 8.2.8: `backlog: ...` written as a carry line is a backlog
+        # line in the wrong field (the final audit of the 8.2.8 toy run,
+        # 2026-12-01): file it there, so it is not carried or reported
+        # as "carried, never resolved".
+        m = BACKLOG_IN_CARRY.match(line)
+        if m:
+            filed.append(m.group(1))
             continue
         if carry_norm(line) in seen:
             repeats += 1
@@ -1871,10 +1970,11 @@ def absorb_carry(st: dict, v: dict, source: str) -> None:
     for i in gone:
         add_backlog(st, [i["line"]], i["from"])
     add_backlog(st, [str(x).strip()[:300] for x in v.get("backlog") or []
-                     if str(x).strip()], source, announce=True)
+                     if str(x).strip()] + filed, source, announce=True)
 
 
 MOVED_ID = re.compile(r"\W*(c\d+)\b")
+BACKLOG_IN_CARRY = re.compile(r"\W*backlog\s*:\s*(\S.*)", re.I | re.S)
 
 
 def carry_norm(line: str) -> str:
@@ -2844,6 +2944,7 @@ def evaluator_verdict(st: dict, prompt: str, tier: str = "") -> None:
     """
     if VERDICT.exists():
         VERDICT.unlink()                  # never read a stale verdict
+    before = tree_snapshot()
     claude(st, "evaluator", prompt, tier=tier)
     if not VERDICT.exists() and not st.get("session_died"):
         event("verdict_missing",
@@ -2854,6 +2955,7 @@ def evaluator_verdict(st: dict, prompt: str, tier: str = "") -> None:
                  "verdict.json. Write Evaluation.md and verdict.json this "
                  "time: a missing verdict is read as ESCALATE and wakes a "
                  "human.", tier=tier)
+    restore_tree(before, "evaluator")
 
 
 def adjudicate_stop(st: dict, tid: str, tail: str, cap: int = 0,
@@ -3042,8 +3144,8 @@ def output_gaps(body: str, tid: str, iteration: int, dispatched: float,
     # the Evaluator's planted failure still judges whether the tests
     # are worth anything. `red_n` is the iteration the ticket FIRST ran
     # in under this plan (red_log_n()), so a resume does not ask again.
-    tc = field(body, "Test Contract").strip().lower()
-    if tc and tc not in ("none", "n/a", "-") \
+    tc = field(body, "Test Contract")
+    if tc.strip() and not NO_CONTRACT.match(tc) \
             and field(body, "Run Command").strip():
         n = red_n or iteration
         red = ROOT / "logs" / f"tdd-red-{n}.log"
@@ -3642,7 +3744,9 @@ def write_journal(cfg: dict, st: dict) -> Path:
                # 8.1.21
                "approval_needs_human", "carry", "pause_requested",
                # 8.2.6
-               "carry_resolved", "backlog", "core_doc_oversize")
+               "carry_resolved", "backlog", "core_doc_oversize",
+               # 8.2.8
+               "audit_restored")
     evs = []
     # v8.1.18: a STREAK of `session_died` is one line with a count and a
     # time window. A 37-minute DNS outage wrote 50 identical lines into

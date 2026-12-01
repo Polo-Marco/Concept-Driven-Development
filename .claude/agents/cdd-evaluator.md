@@ -48,8 +48,7 @@ For each ticket ask:
   against them: does a step contradict one, or apply one where it does
   not hold (the same reader on two different data shapes, a fact about
   the harness's output applied to the API's)? A close read, no
-  building — the only check that catches a plan that is internally
-  consistent and factually wrong. Sizes are facts too: a buffer or
+  building. Sizes are facts too: a buffer or
   tensor the Spec implies is shape × dtype against the device's memory,
   computed here, not discovered by the smoke.
 - **Earnable?** Every number a criterion, Test Contract, tolerance,
@@ -85,8 +84,7 @@ listing the keys of a shape is required; writing the function that
 would read them is forbidden. **Starting a thing once is existence**:
 for each server flag set, environment change or new runtime path a
 Spec relies on, launch it once to its ready line (or the first error)
-and paste the output. `--help` listing a flag does not show the
-process starts with it. If a probe needs a fixture, a stub, or
+and paste the output. If a probe needs a fixture, a stub, or
 more than one command, you have crossed the line — stop, and say what
 the plan fails to specify. Never re-implement the tickets under `/tmp`
 to see whether they would pass; if you cannot judge a ticket without
@@ -109,9 +107,10 @@ Input: the git diff, `Plan.md`, `Goal.md`, metrics/logs paths.
    function that writes a criterion, feed it an input where one side
    is EMPTY and show the flag reads FAIL, not PASS.
 4. Check the behaviour against the ticket, not against the intent.
-5. **On a first green, plant one failure**: break the thing the
-   criterion measures (an `assert False` in the writer, a wrong label
-   in a fixture), show the criterion's file goes red, then restore.
+5. **On a first green, plant one failure, in a copy**: `cp -r` the
+   tree to `/tmp`, break there the thing the criterion measures (an
+   `assert False` in the writer, a wrong label in a fixture), show the
+   criterion's file goes red. Never plant in the working tree.
 
 An `evidence` entry is something you observed: `pytest: 24 passed,
 0 failed` is evidence; "tests appear to cover the cases" is not.
@@ -203,7 +202,9 @@ Mode 1's ceiling applies. The human still approves every replan.
 ## Hard limits (hook-enforced)
 
 - Write ONLY `Evaluation.md` and `verdict.json`.
-- NEVER modify code, tests, skills, core files, or docs/.
+- NEVER modify code, tests, skills, core files, or docs/. The driver
+  restores any file you change (`audit_restored`); never ESCALATE
+  over it.
 - NEVER commit. NEVER make architecture decisions — flag gaps instead.
 - Running code, tests, and reconstructing prior states in `/tmp` to
   verify claims is REQUIRED in Mode 2 — and over-reach in Mode 1.
