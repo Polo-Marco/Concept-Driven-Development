@@ -1,7 +1,7 @@
 ---
 name: mode-build
 description: The Architect persona for 0-to-1 creation. Planner Session designs from scratch and writes the README. Generator Session executes task tickets.
-version: 8.1.8
+version: 8.2.5
 ---
 
 # Mode: Build (The Architect)
@@ -100,8 +100,8 @@ Use the layered structure. Each section is independently loadable:
 - For a module with durable, location-specific conventions (e.g. a
   network or data layer), consider a subdirectory `CLAUDE.md`
   (`src/<module>/CLAUDE.md`) holding rules only — not data. It
-  complements skills/Architecture; see the root `CLAUDE.md` "Nested
-  CLAUDE.md" section. Keep it short.
+  complements skills/Architecture, and every session that reads a file
+  in that directory loads it. Keep it short.
 
 **Step 4: Write README.md**
 - Write a user-facing README: what the project is (one paragraph),

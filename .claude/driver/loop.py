@@ -333,7 +333,12 @@ DRIVER_IGNORED = ("/loop-state.json", "/loop-state.json.tmp",
                   # 8.1.21: the driver commits `git add -A`; opd-pipe
                   # cc4c156 carried five .pyc files the Evaluator had
                   # warned about one audit earlier.
-                  "__pycache__/", "*.pyc")
+                  "__pycache__/", "*.pyc",
+                  # 8.2.5: seed_goal_files() SYMLINKS the venv, and git
+                  # reads a symlink as a file, so `.venv/` -- the usual
+                  # line -- does not match it and `git add -A` committed
+                  # the link (journal/from-ifw-retro-20261201.md, L1c).
+                  "/.venv", "/venv")
 
 
 def ensure_gitignore() -> None:
@@ -2611,17 +2616,54 @@ def reload_criteria(cfg: dict) -> None:
                      "malformed; the loaded criteria stand -- "
                      + "; ".join(bad))
         return
+    cfg["criteria"] = new
+    event("criteria_amended",
+          detail="goal.json criteria amended at the gate: "
+                 + "; ".join(criteria_diff(old, new)))
+
+
+def criteria_diff(old: list, new: list) -> list:
     by_key = lambda cs: {crit_key(c): c for c in cs}
     o, n = by_key(old), by_key(new)
-    diff = ([f"+ {k} {n[k]['op']} {n[k]['value']}" for k in n if k not in o]
+    return ([f"+ {k} {n[k]['op']} {n[k]['value']}" for k in n if k not in o]
             + [f"- {k}" for k in o if k not in n]
             + [f"~ {k}: {o[k]['op']} {o[k]['value']} -> "
                f"{n[k]['op']} {n[k]['value']}"
                for k in n if k in o and n[k] != o[k]])
-    cfg["criteria"] = new
-    event("criteria_amended",
-          detail="goal.json criteria amended at the gate: "
-                 + "; ".join(diff))
+
+
+def gate_cleared(cfg: dict, st: dict, what: str) -> None:
+    """Everything a cleared plan or replan gate starts afresh: the
+    criteria (the one bounded re-read), the contract the state file
+    remembers, the plan commit, and the red-log map -- a new plan
+    re-uses ticket IDs for different work (red_log_n)."""
+    reload_criteria(cfg)
+    st["criteria"] = cfg.get("criteria", [])
+    st["red_iter"] = {}
+    flush_pregate(what)
+
+
+def criteria_at_resume(cfg: dict, st: dict) -> None:
+    """Record a criteria edit made while the driver was stopped.
+
+    8.2.5: `start` re-reads goal.json, so an edit made between an
+    escalation and its resume took effect silently -- the one road past
+    Protocol #4 without a `criteria_amended` event. One deployment's
+    tower changed `ours_ok_rate >= 0.95` into a recorder plus `ours_ok
+    >= 10` that way, and only a note and a carry line told the final
+    audit (journal/from-ifw-retro-20261201.md problem 8). The edit is
+    accepted, as at a gate -- validate_goal() has already refused a
+    malformed one -- and recorded with its diff. A state from before
+    8.2.5 has no contract on record: this start becomes the baseline.
+    """
+    new = cfg.get("criteria", [])
+    old = st.get("criteria")
+    if old is not None and old != new:
+        event("criteria_amended",
+              detail="goal.json criteria amended while the driver was "
+                     "stopped (applied at resume): "
+                     + "; ".join(criteria_diff(old, new)))
+    st["criteria"] = new
 
 
 def evaluator_verdict(st: dict, prompt: str, tier: str = "") -> None:
@@ -2783,7 +2825,7 @@ def output_paths(body: str) -> list:
 
 
 def output_gaps(body: str, tid: str, iteration: int, dispatched: float,
-                crit: list, due: list) -> list:
+                crit: list, due: list, red_n: int = 0) -> list:
     """What a PASS would be claiming that is not on disk. Empty = clean.
 
     v8.1.16. A ticket could PASS having produced nothing: the verdict
@@ -2835,13 +2877,15 @@ def output_gaps(body: str, tid: str, iteration: int, dispatched: float,
     # (journal/from-opd-pipe-retro-20261025.md, problem 10). A ticket
     # with a Test Contract leaves its FIRST, failing test run on disk;
     # the Evaluator's planted failure still judges whether the tests
-    # are worth anything.
+    # are worth anything. `red_n` is the iteration the ticket FIRST ran
+    # in under this plan (red_log_n()), so a resume does not ask again.
     tc = field(body, "Test Contract").strip().lower()
     if tc and tc not in ("none", "n/a", "-") \
             and field(body, "Run Command").strip():
-        red = ROOT / "logs" / f"tdd-red-{iteration}.log"
+        n = red_n or iteration
+        red = ROOT / "logs" / f"tdd-red-{n}.log"
         if not (red.exists() and red.stat().st_size > 0):
-            gaps.append(f"no red run on record: logs/tdd-red-{iteration}"
+            gaps.append(f"no red run on record: logs/tdd-red-{n}"
                         f".log is missing or empty -- tee the Test "
                         f"Contract's first run, before implementing, to "
                         f"it (generator-protocol.md 3b)")
@@ -2849,6 +2893,25 @@ def output_gaps(body: str, tid: str, iteration: int, dispatched: float,
         if d and owner == tid and not r.get("ok"):
             gaps.append(f"owned criterion reads red: {criteria_line(r)}")
     return gaps
+
+
+def red_log_n(st: dict, tid: str) -> int:
+    """The `<n>` of this ticket's `logs/tdd-red-<n>.log`: the iteration
+    it first ran in under the current plan.
+
+    8.2.5: it was the CURRENT iteration, and an escalation's resume
+    starts a new one -- so a ticket whose tests had already gone red,
+    and whose code was already written, failed the output gate for a
+    missing red log (a wasted RETRY in two loops) or "rebuilt" one (a
+    third), journal/from-ifw-retro-20261201.md problem 1. Retries of
+    one ticket always shared the log; a resume now shares it too. A
+    cleared gate empties the map (gate_cleared).
+    """
+    first = st.setdefault("red_iter", {})
+    if tid not in first:
+        first[tid] = st["iteration"]
+        save(STATE, st)
+    return first[tid]
 
 
 def phase_iterate(cfg: dict, st: dict) -> None:
@@ -2939,7 +3002,7 @@ def phase_iterate(cfg: dict, st: dict) -> None:
                          f"Execute this ticket per your instructions:\n\n"
                          f"{body}\n\nTicket log: logs/ticket-"
                          f"{st['iteration']}.log\nRed log: logs/tdd-red-"
-                         f"{st['iteration']}.log -- tee the Test "
+                         f"{red_log_n(st, tid)}.log -- tee the Test "
                          f"Contract's FIRST run, before you implement, "
                          f"to it; on a ticket with a Test Contract the "
                          f"output gate requires it." + prior
@@ -3029,7 +3092,8 @@ def phase_iterate(cfg: dict, st: dict) -> None:
             # v8.1.16: the OUTPUT GATE -- free, before any audit is
             # bought. See output_gaps().
             gaps = output_gaps(body, tid, st["iteration"], dispatched,
-                               crit, due) if trial_ok else []
+                               crit, due, red_log_n(st, tid)) \
+                if trial_ok else []
             if not trial_ok:
                 trial_fails += 1
                 if trial_fails >= 2:
@@ -3255,8 +3319,7 @@ def phase_iterate(cfg: dict, st: dict) -> None:
             phase_contract_review(cfg, st)
             wait_approval(st, "replan", f"Replan #{st['replans']}: "
                           + str(v.get("reason", "")))
-            reload_criteria(cfg)              # v8.1.19: the gate exception
-            flush_pregate(f"replan #{st['replans']} approved")
+            gate_cleared(cfg, st, f"replan #{st['replans']} approved")
             st["phase"] = "iterate"
             save(STATE, st)
         else:                                             # ESCALATE/fail
@@ -4196,6 +4259,7 @@ def main() -> None:
         evidence_gate(cfg)
 
     st = load_state()
+    criteria_at_resume(cfg, st)                # 8.2.5
     clock_start(st)                            # saves STATE (v8.1.7)
     event("loop_start" if st["iteration"] == 0 else "loop_resume",
           detail=cfg.get("goal", ""))
@@ -4218,8 +4282,7 @@ def main() -> None:
                           "Plan.md ready. Contract review: "
                           + st.get("contract", "not recorded")
                           + ".\nReview it, then approve.")
-            reload_criteria(cfg)              # v8.1.19: the gate exception
-            flush_pregate("plan approved")
+            gate_cleared(cfg, st, "plan approved")
             st["phase"] = "iterate"
             save(STATE, st)
         if st["phase"] == "iterate":

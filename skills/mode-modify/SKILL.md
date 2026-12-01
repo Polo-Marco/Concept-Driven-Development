@@ -1,7 +1,7 @@
 ---
 name: mode-modify
 description: The Refactoring Engineer persona for everything after 0-to-1 — feature additions, refactors, AND bug fixes. Runs a feature flow or a bug-investigation sub-flow depending on the request. Same session-based pipeline with conflict detection and regression enforcement.
-version: 8.1.16
+version: 8.2.5
 ---
 
 # Mode: Modify (The Refactoring Engineer)
@@ -109,12 +109,16 @@ If the change is pure code (no new deps), skip this step.
   Concept.md to reflect the evolved vision.
 
 **Step 2: Update Architecture.md (layered)**
-- Modify surgically — do NOT rewrite from scratch.
 - Edit the affected sections (`## API Surface`, `## Data Models`, etc.)
-  in place.
-- If a section is added, removed, or substantially renamed, **update
+  in place so they describe the system as it is NOW. Delete what the
+  change supersedes — git keeps it. No change notes, no dated markers.
+- A spec only this loop needs (one trial's settings, one run's
+  procedure) goes in Plan.md, not a new section. Add a section only for
+  a component that stays in the system.
+- If a section is added, removed, or substantially renamed, **rewrite
   `## Overview`** — it is the only section the Generator always reads.
-- Document deprecation/migration steps. Mark: `<!-- Modified [date]: [reason] -->`
+  Rewrite it; never append to it.
+- Document the deprecation/migration steps a user must take.
 
 **Step 3: Log Deviations (if any)**
 - If a Spec decision deviates from a reference doc in `docs/`, append an
@@ -124,13 +128,15 @@ If the change is pure code (no new deps), skip this step.
 - Read `@skills/skill-template/SKILL.md`.
 - Generate new skills or update existing ones (increment `version`).
 - If the change establishes durable module conventions, create/update
-  that directory's `CLAUDE.md` (rules only, kept short).
+  that directory's `CLAUDE.md` (rules only, kept short). A rule only
+  this loop needs goes in Plan.md; delete rules for code that is gone.
 
 **Step 5: Update README.md**
 - If the change affects how to install, run, test, or use the project
   (new command, new env var, new endpoint, changed workflow), update
   `README.md` so it stays accurate. Keep run/launch commands in the
-  `2>&1 | tee logs/latest.log` form.
+  `2>&1 | tee logs/latest.log` form. README says how to run the
+  project as it is now; how one loop ran is that loop's Plan.md.
 
 **Step 6: Write Plan.md**
 - Fresh Plan.md per `.claude/rules/task-ticket-format.md`.

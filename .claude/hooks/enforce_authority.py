@@ -432,6 +432,27 @@ def follow_cd(words: list, env: dict, cwd, root: str):
     return cwd
 
 
+PIECES = re.compile(r"[|;&\n]+|([()])")
+
+
+def shell_pieces(cmd: str) -> list:
+    """The command's segments, with every `(` and `)` a piece of its own.
+
+    8.2.5: splitting on `|;&` alone left `(cd X` as a `cd` segment of
+    the OUTER shell, so a subshell's `cd` leaked into every later
+    segment -- both ways. `cd /tmp/x && (cd <repo> && git show) >
+    out.txt` denied an Evaluator's scratch write and cost a bought audit
+    (journal/from-ifw-retro-20261201.md problem 7), while `(cd /tmp);
+    echo x > Architecture.md` and `(cd /tmp); git commit` were ALLOWED.
+    Callers save the scope (cwd, assignments) at `(` -- `$(` included --
+    and restore it at `)`, so a redirect after `)` resolves where the
+    outer shell runs. A paren inside a quoted span is data; an unmatched
+    `)` (a `case` pattern) restores nothing.
+    """
+    cmd = QUOTED.sub(lambda q: re.sub(r"[()]", " ", q.group(0)), cmd)
+    return [p for p in PIECES.split(cmd) if p]
+
+
 COPY_CMDS = re.compile(r"^\s*(?:sudo\s+)?(cp|mv)\b")
 
 
@@ -505,7 +526,15 @@ def bash_write_targets(cmd: str) -> list:
         cmd = cmd[:m.start()]
     cmd = QUOTED.sub(
         lambda q: "''" if _META.search(q.group(0)) else q.group(0), cmd)
-    for seg in SEGMENT.split(cmd):
+    scopes = []
+    for seg in shell_pieces(cmd):
+        if seg == "(":
+            scopes.append((cwd, dict(env)))
+            continue
+        if seg == ")":
+            if scopes:
+                cwd, env = scopes.pop()
+            continue
         if not seg.strip():
             continue
         for name, val in ASSIGN.findall(seg):
@@ -603,7 +632,15 @@ def git_write_denied(cmd: str) -> str:
     scrubbed = GIT_READONLY.sub(" ", QUOTED.sub(" ", cmd))
     env, cwd = {}, None
     root = os.environ.get("CLAUDE_PROJECT_DIR", os.getcwd())
-    for seg in SEGMENT.split(scrubbed):
+    scopes = []
+    for seg in shell_pieces(scrubbed):
+        if seg == "(":
+            scopes.append((cwd, dict(env)))
+            continue
+        if seg == ")":
+            if scopes:
+                cwd, env = scopes.pop()
+            continue
         words = seg.split()
         if not words:
             continue

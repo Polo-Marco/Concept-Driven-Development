@@ -42,8 +42,8 @@ user. This file states the rules. The incident behind each one lives in
 4. **Goal immutability.** `Goal.md` + `goal.json` are user-owned; no
    session edits them. Change of goal = user edits + fresh loop. One
    bounded exception: the driver re-reads `criteria` when a plan or
-   replan gate clears and records the diff as `criteria_amended`.
-   Between gates nothing re-reads the key.
+   replan gate clears, or at a resume, recording the diff as
+   `criteria_amended`; nothing else re-reads it.
 5. **Trial provenance.** A launched trial's config is immutable.
    Crash-recovery with an identical config may reuse the trial ID; any
    parameter change = new trial ID via REPLAN, recorded in the ledger.

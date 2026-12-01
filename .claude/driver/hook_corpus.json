@@ -2092,6 +2092,110 @@
    },
    "expect": "allow",
    "known": "interpreter write by a role with no write authority: same run, the Evaluator's planted failure went in this way and its `mv` back was (correctly) denied, leaving the mutation for a RETRY"
+  },
+  {
+   "id": "sub01",
+   "role": "evaluator",
+   "boundary": null,
+   "tool": "Bash",
+   "input": {
+    "command": "cd /tmp/x && (cd /repo && git show HEAD:src/a.py) > out.txt"
+   },
+   "at_8.2.4": "deny",
+   "expect": "allow",
+   "changed_in": "8.2.5",
+   "note": "a subshell's `cd` does not leak to the redirect after `)`: out.txt is /tmp/x/out.txt (ifw L1c, one escalation)"
+  },
+  {
+   "id": "sub02",
+   "role": "evaluator",
+   "boundary": null,
+   "tool": "Bash",
+   "input": {
+    "command": "cd /tmp/x && (cd /repo && true); echo x > out.txt"
+   },
+   "at_8.2.4": "deny",
+   "expect": "allow",
+   "changed_in": "8.2.5",
+   "note": "nor to the segments after it"
+  },
+  {
+   "id": "sub03",
+   "role": "evaluator",
+   "boundary": null,
+   "tool": "Bash",
+   "input": {
+    "command": "(cd /tmp/x && echo hi) > a.txt"
+   },
+   "at_8.2.4": "deny",
+   "expect": "deny",
+   "changed_in": "8.2.5",
+   "note": "the redirect after `)` is the outer shell's: a.txt is in the repo"
+  },
+  {
+   "id": "sub04",
+   "role": "generator",
+   "boundary": "src",
+   "tool": "Bash",
+   "input": {
+    "command": "(cd /tmp/x); echo x > Architecture.md"
+   },
+   "at_8.2.4": "allow",
+   "expect": "deny",
+   "changed_in": "8.2.5",
+   "note": "fail-open closed: the subshell's `cd` used to move the core-file write to /tmp"
+  },
+  {
+   "id": "sub05",
+   "role": "generator",
+   "boundary": "src",
+   "tool": "Bash",
+   "input": {
+    "command": "(cd /tmp) && echo x > Architecture.md"
+   },
+   "at_8.2.4": "allow",
+   "expect": "deny",
+   "changed_in": "8.2.5",
+   "note": "same, joined with &&"
+  },
+  {
+   "id": "sub06",
+   "role": "generator",
+   "boundary": "src",
+   "tool": "Bash",
+   "input": {
+    "command": "(cd /tmp/x); git commit -m x"
+   },
+   "at_8.2.4": "allow",
+   "expect": "deny",
+   "changed_in": "8.2.5",
+   "note": "the git net had the same leak: the commit runs in the project tree"
+  },
+  {
+   "id": "sub07",
+   "role": "generator",
+   "boundary": "src",
+   "tool": "Bash",
+   "input": {
+    "command": "(cd /tmp/x && git commit -m x)"
+   },
+   "at_8.2.4": "allow",
+   "expect": "allow",
+   "changed_in": "8.2.5",
+   "note": "a commit inside the subshell is still in scratch"
+  },
+  {
+   "id": "sub08",
+   "role": "generator",
+   "boundary": "src",
+   "tool": "Bash",
+   "input": {
+    "command": "echo \"(\" > src/a.py; echo x > Architecture.md"
+   },
+   "at_8.2.4": "deny",
+   "expect": "deny",
+   "changed_in": "8.2.5",
+   "note": "a quoted paren is data and opens no scope"
   }
  ]
 }

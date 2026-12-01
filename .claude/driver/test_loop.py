@@ -7467,6 +7467,118 @@ class TestBoundaryIsPathsNotProse(DriverCase):
         self.assertEqual(seen, ["src/a.py,tests/test_a.py"])
 
 
+class TestRedLogSurvivesAResume(DriverCase):
+    """8.2.5, journal/from-ifw-retro-20261201.md problem 1: a resume
+    after an escalation started a new iteration, and the output gate
+    asked for a red log under the new number although the ticket's
+    tests had gone red, under the old one, before the escalation."""
+    complete = TestOutputGate.complete
+    ran = TestOutputGate.ran
+    gates = TestOutputGate.gates
+
+    def setUp(self):
+        super().setUp()
+        (self.tmp / "Plan.md").write_text(TDD_PLAN)
+        loop.git_commit = lambda msg: "deadbee"
+
+    def drive(self, st):
+        calls = []
+
+        def fake(_st, role, prompt, *a, **k):
+            calls.append((role, prompt))
+            if role == "generator":
+                self.complete()
+            if role == "evaluator":
+                loop.VERDICT.write_text(json.dumps(
+                    {"verdict": "PASS", "reason": "ok", "evidence": []}))
+            return "done"
+        loop.claude = fake
+        loop.phase_iterate(self.write_goal(), st)
+        return calls
+
+    def test_a_resumed_ticket_is_judged_on_its_first_red_log(self):
+        (self.tmp / "logs" / "tdd-red-1.log").write_text("FAILED test_writes")
+        st = self.iterate_state(iteration=1,
+                                red_iter={"Phase 1, Step 1": 1})
+        calls = self.drive(st)
+        self.assertEqual(st["iteration"], 2)
+        self.assertEqual(self.gates(), [])
+        self.assertEqual(self.ledger()[0]["verdict"], "PASS")
+        gen = [p for r, p in calls if r == "generator"][0]
+        self.assertIn("Red log: logs/tdd-red-1.log", gen)
+
+    def test_a_ticket_seen_first_now_uses_this_iteration(self):
+        st = self.iterate_state(iteration=3)
+        self.assertEqual(loop.red_log_n(st, "Phase 1, Step 1"), 3)
+        st["iteration"] = 4
+        self.assertEqual(loop.red_log_n(st, "Phase 1, Step 1"), 3)
+        self.assertEqual(loop.load(loop.STATE, {})["red_iter"],
+                         {"Phase 1, Step 1": 3})
+
+    def test_a_cleared_gate_forgets_the_map(self):
+        """A replan re-uses ticket IDs for different work."""
+        cfg = self.write_goal()
+        st = self.iterate_state(red_iter={"Phase 1, Step 1": 1})
+        loop.flush_pregate = lambda what: ""
+        loop.gate_cleared(cfg, st, "replan #1 approved")
+        self.assertEqual(st["red_iter"], {})
+
+
+class TestCriteriaAtResume(DriverCase):
+    """8.2.5, journal/from-ifw-retro-20261201.md problem 8: an edit to
+    goal.json's criteria made while the driver was stopped took effect
+    at `start` with no `criteria_amended` event."""
+
+    def amended(self):
+        return [e for e in self.events() if e["event"] == "criteria_amended"]
+
+    def test_an_edit_made_while_stopped_is_recorded_with_its_diff(self):
+        cfg = self.write_goal()
+        st = self.iterate_state(criteria=cfg["criteria"])
+        cfg = self.write_goal(criteria=[dict(cfg["criteria"][0], value=0.5)])
+        loop.criteria_at_resume(cfg, st)
+        ev = self.amended()
+        self.assertEqual(len(ev), 1)
+        self.assertIn("while the driver was stopped", ev[0]["detail"])
+        self.assertIn("-> > 0.5", ev[0]["detail"])
+        self.assertEqual(st["criteria"], cfg["criteria"])
+
+    def test_an_unchanged_contract_is_silent(self):
+        cfg = self.write_goal()
+        st = self.iterate_state(criteria=cfg["criteria"])
+        loop.criteria_at_resume(cfg, st)
+        self.assertEqual(self.amended(), [])
+
+    def test_a_first_start_or_an_older_state_sets_the_baseline(self):
+        cfg = self.write_goal()
+        st = self.iterate_state()
+        loop.criteria_at_resume(cfg, st)
+        self.assertEqual(self.amended(), [])
+        self.assertEqual(st["criteria"], cfg["criteria"])
+
+    def test_a_cleared_gate_records_the_contract_it_approved(self):
+        cfg = self.write_goal()
+        st = self.iterate_state(criteria=[])
+        loop.flush_pregate = lambda what: ""
+        loop.gate_cleared(cfg, st, "plan approved")
+        self.assertEqual(st["criteria"], cfg["criteria"])
+
+
+class TestSymlinkedVenvIsIgnored(DriverCase):
+    """8.2.5, journal/from-ifw-retro-20261201.md (L1c note): `.venv/`
+    does not match the symlink seed_goal_files() makes."""
+
+    def test_a_linked_venv_stays_out_of_a_feature_commit(self):
+        loop.sh("git init -q .")
+        real = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, real, True)
+        (self.tmp / ".venv").symlink_to(real, target_is_directory=True)
+        (self.tmp / ".gitignore").write_text(".venv/\n")
+        loop.ensure_gitignore()
+        status = loop.sh("git status --porcelain -uall").stdout
+        self.assertNotIn(".venv", status)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2 if "-v" in sys.argv else 1,
                   argv=[a for a in sys.argv if a != "-v"])

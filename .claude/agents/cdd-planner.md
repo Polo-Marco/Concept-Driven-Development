@@ -85,8 +85,10 @@ output, and they are frozen (`loop-protocol.md` #4). Therefore:
    parent directory, or the ticket's own test fixture can write the
    file its criteria are judged on. The driver checks this before it
    pays for a contract review and sends the plan back if it fails.
-6. **Update core files** as needed: Architecture.md (keep Overview
-   faithful), README, skills, nested CLAUDE.md.
+6. **Update core files** so they describe the system as it is now:
+   Architecture.md (keep Overview faithful), README, skills, nested
+   CLAUDE.md. Delete what this plan supersedes (git keeps it); a spec
+   only this loop needs goes in Plan.md, not a new section.
 7. Write `Plan.md` (or `Triage.md` for bug sub-flow). Do NOT commit in
    loop mode — the driver commits.
 
