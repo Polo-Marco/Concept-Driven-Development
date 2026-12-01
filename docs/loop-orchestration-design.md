@@ -1014,3 +1014,48 @@ changed — 173 cases, 39 of them decided differently from 8.2.1.
   bulleted Boundary is no longer one entry to the hook and several to
   the driver. In tauJudgeExp's 223 tickets (an opus Planner) no entry
   carried prose; the toy's Planner is sonnet.
+
+### 8.2.5 defects from the 2026-12-01 retros (journal/from-ifw-retro-20261201.md; journal/from-pinchbench-retro-20261201.md)
+
+- **A subshell's `cd` stays in its subshell** (hook, both nets). The
+  segment split read `(cd X` as the outer shell's `cd`, so the
+  directory leaked into every later segment. The retro saw the
+  false denial (`cd /tmp/x && (cd <repo> && git show …) > out.txt`, an
+  Evaluator scratch write, one escalation in ifw L1c); the maintainer
+  probe found the other direction: `(cd /tmp); echo x >
+  Architecture.md` and `(cd /tmp); git commit` were ALLOWED for a
+  Generator. Parens are pieces of their own; `(` saves cwd and
+  assignments, `)` restores them. Corpus cases sub01–sub08.
+- **The red log belongs to the ticket, not the iteration.** Retries of
+  one ticket always shared `tdd-red-<n>.log`; a resume after an
+  escalation starts a new iteration, and the gate then asked for a log
+  under the new number — a wasted RETRY in two ifw loops and a
+  "rebuilt" red log in a third. `<n>` is now the iteration the ticket
+  first ran in under the current plan; a cleared gate empties the map
+  because a new plan re-uses ticket IDs. The retro's further rule (a
+  retry that adds test functions needs a new red log) was not taken:
+  the Evaluator's planted failure judges the tests, the gate only
+  proves a red run happened.
+- **A resume records a criteria edit.** `start` re-reads goal.json, so
+  an edit made while the driver was stopped took effect with no event;
+  Protocol #4 said nothing re-read the key between gates, and that was
+  not true. The state file keeps the contract the last gate approved;
+  a resume that finds it changed emits `criteria_amended` with the diff
+  and applies it (accepted, not refused: the user's decision,
+  2026-12-01 — refusing would buy a replan to change a contract).
+  validate_goal() has already refused a malformed one.
+- **A symlinked venv is ignored.** The driver links `.venv`/`venv` into
+  a worktree; git reads a symlink as a file, so the usual `.venv/` line
+  does not match it and `git add -A` committed the link (ifw L1c).
+  `/.venv` and `/venv` joined `DRIVER_IGNORED`.
+- **Core files describe the system as it is now** (mode-modify Step 2,
+  cdd-planner step 6). mode-modify told the Planner to mark each edit
+  `<!-- Modified [date]: [reason] -->` and not to rewrite: PB's
+  Architecture.md opened with 222 lines of such notes, tauJudgeExp-loop
+  carried 20 markers, and in both every loop added a section named
+  after itself (24 of 29 sections in tauJudgeExp-loop; 993 → 64,836
+  words in 14 days). Superseded text is deleted — git keeps it — and a
+  spec only one loop needs goes in its Plan.md. The mechanical half
+  (a size ratchet) is 8.2.6. mode-build's pointer to a root CLAUDE.md
+  section that does not exist now says what a nested CLAUDE.md costs:
+  every session reading that directory loads it.
