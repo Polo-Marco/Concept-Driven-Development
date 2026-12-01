@@ -1,7 +1,7 @@
 ---
 name: mode-modify
 description: The Refactoring Engineer persona for everything after 0-to-1 — feature additions, refactors, AND bug fixes. Runs a feature flow or a bug-investigation sub-flow depending on the request. Same session-based pipeline with conflict detection and regression enforcement.
-version: 8.2.5
+version: 8.2.6
 ---
 
 # Mode: Modify (The Refactoring Engineer)
@@ -119,6 +119,9 @@ If the change is pure code (no new deps), skip this step.
   `## Overview`** — it is the only section the Generator always reads.
   Rewrite it; never append to it.
 - Document the deprecation/migration steps a user must take.
+- The plan gate refuses a plan that grows `Architecture.md` (cap
+  20,000 words), `README.md` (3,000) or a nested `CLAUDE.md` (1,500)
+  when the file is already over its cap: cut before you add.
 
 **Step 3: Log Deviations (if any)**
 - If a Spec decision deviates from a reference doc in `docs/`, append an
@@ -130,6 +133,10 @@ If the change is pure code (no new deps), skip this step.
 - If the change establishes durable module conventions, create/update
   that directory's `CLAUDE.md` (rules only, kept short). A rule only
   this loop needs goes in Plan.md; delete rules for code that is gone.
+  Code that closed loops left as evidence gets ONE rule for the
+  directory, not one per loop — e.g. "a closed loop's module is
+  read-only evidence: add only keyword-only parameters whose defaults
+  keep its old output bit-identical".
 
 **Step 5: Update README.md**
 - If the change affects how to install, run, test, or use the project

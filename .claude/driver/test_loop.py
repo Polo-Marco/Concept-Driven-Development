@@ -215,6 +215,9 @@ class FakeClock:
         self.t += self.step
 
 
+# 8.2.6: the Feedback line close refuses blank (USER_WORDS_BLANK).
+WORDS = "- User's words (verbatim + date, or \"none given\"):"
+
 class DriverCase(unittest.TestCase):
     def setUp(self):
         # .resolve() restores the invariant loop.py:44 gives ROOT in
@@ -2703,7 +2706,8 @@ class TestCloseTheLoop(DriverCase):
         if rated:                       # v8.1.17: close refuses a template
             rec = loop.write_journal(cfg, st)
             rec.write_text(rec.read_text().replace(
-                "- Rating: [good | ok | bad]", "- Rating: ok"))
+                "- Rating: [good | ok | bad]", "- Rating: ok").replace(
+                WORDS, WORDS + " none given"))
         with contextlib.redirect_stdout(io.StringIO()) as out:
             loop.phase_close(cfg, st, force)
         return out.getvalue()
@@ -4948,7 +4952,8 @@ class TestCloseKeepsTheRecords(DriverCase):
               "started_epoch": loop.time.time()}
         rec = loop.write_journal(cfg, st)
         rec.write_text(rec.read_text().replace(
-            "- Rating: [good | ok | bad]", "- Rating: good"))
+            "- Rating: [good | ok | bad]", "- Rating: good").replace(
+            WORDS, WORDS + " none given"))
         loop.git_commit = lambda msg: "abc1234"
         with open(os.devnull, "w") as null:
             real, sys.stdout = sys.stdout, null
@@ -5840,7 +5845,8 @@ class TestPauseAfterSurvivesTheDriversSaves(DriverCase):
         loop.save(loop.STATE, st)
         rec = loop.write_journal(cfg, st)
         rec.write_text(rec.read_text().replace(
-            "- Rating: [good | ok | bad]", "- Rating: ok"))
+            "- Rating: [good | ok | bad]", "- Rating: ok").replace(
+            WORDS, WORDS + " none given"))
         with contextlib.redirect_stdout(io.StringIO()):
             loop.phase_close(cfg, st, False)
         self.assertFalse(loop.pause_flag().exists())
@@ -6823,7 +6829,8 @@ class TestCloseCommitsTheRawRecords(DriverCase):
         loop.save(loop.STATE, st)
         rec = loop.write_journal(cfg, st)
         rec.write_text(rec.read_text().replace(
-            "- Rating: [good | ok | bad]", "- Rating: good"))
+            "- Rating: [good | ok | bad]", "- Rating: good").replace(
+            WORDS, WORDS + " none given"))
         with contextlib.redirect_stdout(io.StringIO()):
             loop.phase_close(cfg, st, force=False)
         return loop.sh("git ls-files journal/raw").stdout.split(), \
@@ -7104,7 +7111,7 @@ class TestDocsTruth(unittest.TestCase):
     CAPS = {"CLAUDE.md": 1200,
             ".claude/rules/loop-protocol.md": 2000,
             ".claude/rules/task-ticket-format.md": 1550,
-            ".claude/agents/cdd-evaluator.md": 1800,
+            ".claude/agents/cdd-evaluator.md": 1850,
             "skills/mode-loop/SKILL.md": 3500}
     DEFAULT_CAPS = {".claude/rules": 1200, ".claude/agents": 1000,
                     "skills": 2000}
@@ -7577,6 +7584,219 @@ class TestSymlinkedVenvIsIgnored(DriverCase):
         loop.ensure_gitignore()
         status = loop.sh("git status --porcelain -uall").stdout
         self.assertNotIn(".venv", status)
+
+
+class TestCarryDispositions(DriverCase):
+    """8.2.6, journal/from-ifw-retro-20261201.md problem 2: the carry
+    list only grew -- resolved findings stayed, audits re-wrote the ones
+    they were handed (20-38 % of lines in tauJudgeExp-loop), and the cap
+    evicted live guidance."""
+
+    def kinds(self):
+        return [e["event"] for e in self.events()]
+
+    def test_items_get_ids_and_the_audit_is_told_to_use_them(self):
+        st = {}
+        loop.absorb_carry(st, {"carry": ["a", "b"]}, "t1")
+        self.assertEqual([i["id"] for i in st["carry"]], ["c1", "c2"])
+        text = loop.carry_text(st, audit=True)
+        self.assertIn("[c1] [t1] a", text)
+        self.assertIn("`resolved`", text)
+
+    def test_resolved_ids_leave_the_list_and_say_so(self):
+        st = {}
+        loop.absorb_carry(st, {"carry": ["a", "b"]}, "t1")
+        loop.absorb_carry(st, {"resolved": ["c1"]}, "t2")
+        self.assertEqual([i["line"] for i in st["carry"]], ["b"])
+        ev = [e for e in self.events() if e["event"] == "carry_resolved"]
+        self.assertIn("[c1] a", ev[0]["detail"])
+
+    def test_a_repeat_of_a_carried_finding_is_dropped(self):
+        st = {}
+        loop.absorb_carry(st, {"carry": ["Test X has no negative case"]},
+                          "t1")
+        loop.absorb_carry(st, {"carry": ["test x  has no negative case",
+                                         "new one"]}, "t2")
+        self.assertEqual([i["line"] for i in st["carry"]],
+                         ["Test X has no negative case", "new one"])
+        self.assertIn("1 repeat(s)", self.events()[-1]["detail"])
+
+    def test_backlog_lines_do_not_ride_later_dispatches(self):
+        st = {}
+        loop.absorb_carry(st, {"backlog": ["tests/test_config.py:24 is "
+                                           "vacuous; no Boundary left"]},
+                          "t1")
+        self.assertEqual(st.get("carry", []), [])
+        self.assertEqual(len(st["backlog"]), 1)
+        self.assertEqual(loop.carry_text(st), "")
+        self.assertIn("backlog", self.kinds())
+
+    def test_an_evicted_finding_goes_to_the_backlog_not_away(self):
+        st = {}
+        loop.absorb_carry(st, {"carry": [f"f{i}" for i in range(25)]}, "t")
+        self.assertEqual(len(st["carry"]), loop.CARRY_MAX)
+        self.assertEqual([b["line"] for b in st["backlog"]],
+                         [f"f{i}" for i in range(5)])
+
+    def test_a_state_from_before_ids_is_numbered(self):
+        st = {"carry": [{"from": "t0", "line": "old"}]}
+        loop.absorb_carry(st, {"resolved": ["c1"]}, "t1")
+        self.assertEqual(st["carry"], [])
+
+    def test_the_final_audit_resolves_and_leaves_a_backlog(self):
+        cfg = self.write_goal()
+        self.results({"metrics": {"acc": 0.5}})
+        st = self.iterate_state(phase="final_eval")
+        loop.absorb_carry(st, {"carry": ["a", "b"]}, "t1")
+
+        def fake(_st, role, prompt, *a, **k):
+            loop.VERDICT.write_text(json.dumps(
+                {"verdict": "PASS", "reason": "ok", "evidence": [],
+                 "resolved": ["c1"], "backlog": ["for a later loop"]}))
+            return "done"
+        loop.claude = fake
+        loop.phase_final(cfg, st)
+        self.assertEqual(st["phase"], "done")
+        self.assertEqual(loop.open_findings(st),
+                         ["for a later loop (final audit)",
+                          "b (t1; carried, never resolved)"])
+
+
+class TestBacklogAndUserWordsAtClose(DriverCase):
+    """8.2.6: what a loop leaves open reaches journal/backlog.md, which
+    the next Ask phase reads; and the Feedback block names the user's
+    own words or says there were none (73 of 73 delegated records in two
+    deployments had none, journal/from-pinchbench-retro-20261201.md)."""
+    close = TestCloseTheLoop.close
+
+    def setUp(self):
+        super().setUp()
+        (self.tmp / "Plan.md").write_text(PLAN)
+        loop.sh("git init -q .")
+        loop.sh("git config user.name t")
+        loop.sh("git config user.email t@t")
+        loop.sh("git add -A")
+        loop.sh("git commit -q -m base")
+        loop.LEDGER.write_text("")
+        loop.EVENTS.write_text("")
+
+    def test_open_findings_are_appended_to_the_backlog_file(self):
+        st = {"phase": "done", "iteration": 3,
+              "started": "2026-12-01T10:00:00+00:00",
+              "backlog": [{"from": "Phase 1, Step 2", "line": "vacuous"}],
+              "carry": [{"id": "c4", "from": "t", "line": "open"}]}
+        self.close(st)
+        text = (self.tmp / "journal" / "backlog.md").read_text()
+        self.assertTrue(text.startswith("# Backlog"))
+        self.assertIn("## 20261201-100000-build — test goal", text)
+        self.assertIn("- vacuous (Phase 1, Step 2)", text)
+        self.assertIn("- open (t; carried, never resolved)", text)
+        self.assertIn("journal/backlog.md",
+                      loop.sh("git show --stat HEAD").stdout)
+
+    def test_a_second_loop_appends_under_its_own_heading(self):
+        (self.tmp / "journal").mkdir(exist_ok=True)
+        (self.tmp / "journal" / "backlog.md").write_text(
+            loop.BACKLOG_HEAD + "\n## earlier — g\n- kept\n")
+        self.close({"phase": "done", "iteration": 1,
+                    "backlog": [{"from": "x", "line": "new"}]})
+        text = (self.tmp / "journal" / "backlog.md").read_text()
+        self.assertIn("- kept\n", text)
+        self.assertTrue(text.rstrip().endswith("- new (x)"))
+
+    def test_nothing_open_writes_no_file(self):
+        self.close({"phase": "done", "iteration": 1})
+        self.assertFalse((self.tmp / "journal" / "backlog.md").exists())
+
+    def test_a_blank_user_words_line_is_refused(self):
+        cfg = self.write_goal(type="build")
+        st = {"phase": "done", "iteration": 1}
+        loop.save(loop.STATE, st)
+        rec = loop.write_journal(cfg, st)
+        rec.write_text(rec.read_text().replace(
+            "- Rating: [good | ok | bad]", "- Rating: ok"))
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(SystemExit):
+                loop.phase_close(cfg, st, False)
+        self.assertIn("User's words", err.getvalue())
+        self.assertTrue((self.tmp / "Plan.md").exists())
+
+    def test_none_given_is_an_answer(self):
+        self.close({"phase": "done", "iteration": 1})
+        self.assertFalse((self.tmp / "Plan.md").exists())
+
+    def test_a_record_from_before_the_line_is_not_refused(self):
+        cfg = self.write_goal(type="build")
+        st = {"phase": "done", "iteration": 1}
+        loop.save(loop.STATE, st)
+        rec = loop.write_journal(cfg, st)
+        rec.write_text(rec.read_text().replace(
+            "- Rating: [good | ok | bad]", "- Rating: ok").replace(
+                WORDS + "\n", ""))
+        with contextlib.redirect_stdout(io.StringIO()):
+            loop.phase_close(cfg, st, False)
+        self.assertFalse((self.tmp / "Plan.md").exists())
+
+
+class TestCoreDocRatchet(DriverCase):
+    """8.2.6, journal/from-pinchbench-retro-20261201.md problem 1: the
+    Overview cap held while the rest of Architecture.md grew a section
+    per loop. A core file over its cap may only shrink in a plan."""
+
+    def setUp(self):
+        super().setUp()
+        loop.sh("git init -q .")
+        loop.sh("git config user.name t")
+        loop.sh("git config user.email t@t")
+
+    def commit(self, rel, n):
+        p = self.tmp / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("w " * n)
+        loop.sh("git add -A")
+        loop.sh("git commit -q -m base")
+
+    def test_growing_an_over_cap_file_is_refused(self):
+        self.commit("Architecture.md", 21000)
+        (self.tmp / "Architecture.md").write_text("w " * 21050)
+        p = loop.core_doc_growth()
+        self.assertEqual(len(p), 1)
+        self.assertIn("Architecture.md is 21,050 words", p[0])
+        self.assertIn("grew it from 21,000", p[0])
+
+    def test_shrinking_an_over_cap_file_is_allowed(self):
+        self.commit("Architecture.md", 21000)
+        (self.tmp / "Architecture.md").write_text("w " * 20500)
+        self.assertEqual(loop.core_doc_growth(), [])
+
+    def test_growth_under_the_cap_is_allowed(self):
+        self.commit("README.md", 100)
+        (self.tmp / "README.md").write_text("w " * 2900)
+        self.assertEqual(loop.core_doc_growth(), [])
+
+    def test_a_new_nested_claude_md_over_its_cap_is_refused(self):
+        self.commit("src/a.py", 1)
+        (self.tmp / "src" / "CLAUDE.md").write_text("w " * 1600)
+        (self.tmp / "CLAUDE.md").write_text("w " * 9000)     # the root's
+        p = loop.core_doc_growth()
+        self.assertEqual(len(p), 1)
+        self.assertIn("src/CLAUDE.md", p[0])
+
+    def test_it_runs_inside_plan_problems(self):
+        self.commit("Architecture.md", 21000)
+        (self.tmp / "Architecture.md").write_text("w " * 21001)
+        self.assertTrue(any("may only shrink" in x for x in
+                            loop.plan_problems(self.write_goal(),
+                                               OUTPUT_PLAN)))
+
+    def test_concept_over_its_cap_warns_on_the_gate_banner(self):
+        (self.tmp / "Concept.md").write_text("w " * 2600)
+        msg = loop.concept_oversize()
+        self.assertIn("docs/status.md", msg)
+        self.assertIn("core_doc_oversize",
+                      [e["event"] for e in self.events()])
+        (self.tmp / "Concept.md").write_text("w " * 100)
+        self.assertEqual(loop.concept_oversize(), "")
 
 
 if __name__ == "__main__":

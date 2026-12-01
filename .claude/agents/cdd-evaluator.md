@@ -143,14 +143,18 @@ Write prose audits to `Evaluation.md`, and `verdict.json`:
   "verdict": "PASS | RETRY | REPLAN | ESCALATE",
   "reason": "one line",
   "evidence": ["pytest: 24 passed", "acc=0.31 in results/mmmu/latest.json, harness 0.4.12"],
-  "carry": ["one line per finding you judged non-blocking"],
+  "carry": ["one line per NEW non-blocking finding a later ticket can act on"],
+  "resolved": ["c3 (the id of each carried finding now resolved or not applicable)"],
+  "backlog": ["one line per finding no remaining Boundary can act on"],
   "escalation_kind": "result (ESCALATE on an outcome Goal.md pre-registered)"
 }
 ```
 
 `carry` is how a non-blocking finding survives you: the driver hands
-every line to each later Generator dispatch and audit, and the final
-audit must mark each resolved or not applicable. A finding about a
+every line to each later Generator dispatch and audit until a verdict
+lists its id in `resolved`. Never repeat a carried line. A finding no
+remaining ticket's Boundary covers goes in `backlog`, which the next
+loop's Ask phase reads. A finding about a
 resource a later ticket or Trial will consume — memory, disk, time, a
 missing system package, files that will enter the next commit — is not
 non-blocking: RETRY with the fix, or a `CRITERIA CONCERN:` line.

@@ -1515,10 +1515,80 @@ def plan_problems(cfg: dict, plan_text: str) -> list:
                 f"Architecture.md `## Overview` is {n} non-blank lines "
                 f"(cap {OVERVIEW_MAX_LINES}). It is the one section every "
                 f"Generator reads; mode-build sizes it at 20-30 lines. "
-                f"Move per-loop and per-component detail into the "
-                f"sections tickets name in **Architecture:**, and keep "
-                f"the Overview a standalone summary.")
+                f"Rewrite it as a standalone summary of the system as it "
+                f"is now: delete what is superseded (git keeps it), and "
+                f"leave component detail to its own section.")
+    problems += core_doc_growth()
     return problems
+
+
+# 8.2.6: word caps for the core files a Planner writes, set above the
+# largest of eleven fresh deployments on the maintainer's machine
+# (2026-12-01: Architecture 1,198-5,533 words with one build at 16,870,
+# README <= 1,083, nested CLAUDE.md <= 248). The long-running ones had
+# reached 26,334-74,068 (Architecture), 6,412 (README) and 8,992
+# (nested), growing by a section per loop.
+CORE_CAPS = {"Architecture.md": 20000, "README.md": 3000}
+NESTED_CLAUDE_CAP = 1500
+CONCEPT_CAP = 2500
+
+
+def words(text: str) -> int:
+    return len(text.split())
+
+
+def core_doc_growth() -> list:
+    """A core file over its cap may only shrink in a plan phase.
+
+    8.2.6. The Overview cap (8.1.21) held -- tauJudgeExp-loop's stayed
+    at 32-39 lines -- while the rest of Architecture.md went from 993
+    to 64,836 words in 14 days, one section per loop; PB's reached
+    2.0 MB and its nested CLAUDE.md 211 KB, loaded by every session that
+    reads its directory (journal/from-pinchbench-retro-20261201.md,
+    problem 1). "Kept short" was prose; this is the ratchet. The base is
+    HEAD: the plan phase's edits are uncommitted until its gate clears,
+    and a replan commits `wip(loop):` before planning. Nothing is
+    refused until the Planner grows a file that is already over.
+    """
+    paths = list(CORE_CAPS)
+    paths += [p for p in sh("git ls-files -co --exclude-standard -- "
+                            "'*CLAUDE.md'").stdout.split()
+              if p != "CLAUDE.md" and not p.startswith(".claude/")]
+    out = []
+    for rel in paths:
+        p = ROOT / rel
+        if not p.is_file():
+            continue
+        cap = CORE_CAPS.get(rel, NESTED_CLAUDE_CAP)
+        now = words(p.read_text(errors="ignore"))
+        if now <= cap:
+            continue
+        r = sh(f"git show HEAD:{shlex.quote(rel)}")
+        base = words(r.stdout) if r.returncode == 0 else 0
+        if now > base:
+            out.append(
+                f"{rel} is {now:,} words, over its cap of {cap:,}, and "
+                f"this plan grew it from {base:,}. A core file over its "
+                f"cap may only shrink: delete what this plan supersedes "
+                f"(git keeps it), and put what only this loop needs in "
+                f"Plan.md (mode-modify Step 2).")
+    return out
+
+
+def concept_oversize() -> str:
+    """Concept.md is written between loops (status, budgets), where no
+    plan gate sees it, so it is a warning on the gate banner, not a
+    refusal (journal/from-pinchbench-retro-20261201.md: regrown 23 % in
+    36 h after a slimming, by six `docs(Concept): status` commits)."""
+    p = ROOT / "Concept.md"
+    n = words(p.read_text(errors="ignore")) if p.is_file() else 0
+    if n <= CONCEPT_CAP:
+        return ""
+    msg = (f"Concept.md is {n:,} words (cap {CONCEPT_CAP:,}): it holds "
+           f"vision, scope and principles; status belongs in "
+           f"docs/status.md (governance.md section 5).")
+    event("core_doc_oversize", detail=msg)
+    return "\n" + msg
 
 
 # ---------- gate 5: evidence that predates the loop --------------------
@@ -1735,20 +1805,84 @@ def absorb_carry(st: dict, v: dict, source: str) -> None:
     fresh and nothing handed the line forward
     (journal/from-opd-pipe-retro-20261025.md, problem 2). The Evaluator
     saw right; the loop forgot. Memory is the driver's job.
+
+    8.2.6: the list only ever grew. Nothing removed a finding a later
+    audit had resolved, and audits re-wrote the findings they were
+    handed: 20-38 % of the carry lines in three tauJudgeExp-loop loops
+    repeated one already carried, so the cap evicted live guidance --
+    37 evictions in five ifw loops took a contract review's instructions
+    for later tickets (journal/from-ifw-retro-20261201.md, problem 2).
+    Now each item has an id; a verdict's `resolved` ids leave the list
+    (`carry_resolved`, so a wrong one is visible); a line that repeats a
+    carried one is dropped; `backlog` lines -- findings no remaining
+    Boundary can act on -- are kept for `close` (journal/backlog.md)
+    instead of riding every dispatch, and so is anything evicted.
     """
-    lines = [str(x).strip() for x in (v.get("carry") or [])
-             if str(x).strip()]
-    if not lines:
-        return
     items = list(st.get("carry") or [])
-    items += [{"from": source, "line": l[:300]} for l in lines[:CARRY_MAX]]
+    seq = st.get("carry_seq", 0)
+    for i in items:                          # a state from before 8.2.6
+        if "id" not in i:
+            seq += 1
+            i["id"] = f"c{seq}"
+    done = {str(x).strip() for x in (v.get("resolved") or [])}
+    closed = [i for i in items if i["id"] in done]
+    if closed:
+        items = [i for i in items if i["id"] not in done]
+        event("carry_resolved", detail=f"{source}: " + " | ".join(
+            f"[{i['id']}] {i['line']}" for i in closed))
+    seen = {carry_norm(i["line"]) for i in items}
+    lines, repeats = [], 0
+    for x in v.get("carry") or []:
+        line = str(x).strip()[:300]
+        if not line:
+            continue
+        if carry_norm(line) in seen:
+            repeats += 1
+            continue
+        seen.add(carry_norm(line))
+        lines.append(line)
+    for line in lines:     # past the cap, the oldest go to the backlog
+        seq += 1
+        items.append({"id": f"c{seq}", "from": source, "line": line})
+    st["carry_seq"] = seq
     st["carry"] = items[-CARRY_MAX:]
-    event("carry", detail=f"{source}: " + " | ".join(lines))
+    if lines or repeats:
+        event("carry", detail=f"{source}: " + " | ".join(lines)
+              + (f" ({repeats} repeat(s) of a carried finding dropped)"
+                 if repeats else ""))
     gone = items[:-CARRY_MAX]
     if gone:                 # 8.2.2: the oldest used to fall off silently
         event("carry_evicted", detail=f"{len(gone)} oldest finding(s) "
-              f"dropped at the cap of {CARRY_MAX}: "
+              f"moved to the backlog at the cap of {CARRY_MAX}: "
               + " | ".join(i.get("line", "") for i in gone))
+    for i in gone:
+        add_backlog(st, [i["line"]], i["from"])
+    add_backlog(st, [str(x).strip()[:300] for x in v.get("backlog") or []
+                     if str(x).strip()], source, announce=True)
+
+
+def carry_norm(line: str) -> str:
+    return " ".join(line.lower().split())
+
+
+def add_backlog(st: dict, lines: list, source: str,
+                announce: bool = False) -> None:
+    have = {carry_norm(b["line"]) for b in st.get("backlog") or []}
+    new = [l for l in lines if carry_norm(l) not in have]
+    if not new:
+        return
+    st.setdefault("backlog", []).extend(
+        {"from": source, "line": l} for l in new)
+    if announce:
+        event("backlog", detail=f"{source}: " + " | ".join(new))
+
+
+def open_findings(st: dict) -> list:
+    """What this loop leaves for a later one: its backlog, and every
+    carried finding no verdict resolved."""
+    return ([f"{b['line']} ({b['from']})" for b in st.get("backlog") or []]
+            + [f"{c['line']} ({c['from']}; carried, never resolved)"
+               for c in st.get("carry") or []])
 
 
 def carry_text(st: dict, audit: bool = False) -> str:
@@ -1758,13 +1892,17 @@ def carry_text(st: dict, audit: bool = False) -> str:
     head = ("\n\nCarried findings -- judged non-blocking by an earlier "
             "audit and handed forward so they are not forgotten. "
             + ("For each one, state resolved / does not apply here, with "
-               "evidence; a resource finding (memory, disk, time, a "
+               "evidence, and list the id of each one that is in "
+               "verdict.json `resolved`; never repeat a carried line in "
+               "`carry`. A resource finding (memory, disk, time, a "
                "missing system package) that a later Trial will meet is "
                "not non-blocking."
                if audit else
                "Check each against THIS ticket; if one bites here, fix it "
                "inside your Boundary or stop and report it.") + "\n")
-    return head + "".join(f"  - [{i['from']}] {i['line']}\n" for i in items)
+    return head + "".join(
+        f"  - [{i.get('id', '?')}] [{i['from']}] {i['line']}\n"
+        for i in items)
 
 
 def gpu_count(body: str) -> int:
@@ -3318,7 +3456,7 @@ def phase_iterate(cfg: dict, st: dict) -> None:
             phase_plan(cfg, st, v.get("reason", ""))
             phase_contract_review(cfg, st)
             wait_approval(st, "replan", f"Replan #{st['replans']}: "
-                          + str(v.get("reason", "")))
+                          + str(v.get("reason", "")) + concept_oversize())
             gate_cleared(cfg, st, f"replan #{st['replans']} approved")
             st["phase"] = "iterate"
             save(STATE, st)
@@ -3357,6 +3495,7 @@ def phase_final(cfg: dict, st: dict) -> None:
            + carry_text(st, audit=True)
            + " Write Evaluation.md and verdict.json.")
     v = load(VERDICT, {})
+    absorb_carry(st, v, "final audit")          # 8.2.6: resolved, backlog
     if v.get("verdict") == "PASS":
         event("goal_reached", detail=v.get("reason", ""),
               evidence=v.get("evidence", []))
@@ -3373,6 +3512,7 @@ def phase_final(cfg: dict, st: dict) -> None:
 FEEDBACK_BLOCK = """## Feedback (filled by user)
 - Rating: [good | ok | bad]
 - Filled by: [user | operator under delegation]
+- User's words (verbatim + date, or "none given"):
 - What went well:
 - Instruction(s) not followed:
 - Notes:
@@ -3475,7 +3615,9 @@ def write_journal(cfg: dict, st: dict) -> Path:
                "preflight_skipped", "paused", "verdict_missing",
                "deadline_exceeded", "template_drift",
                # 8.1.21
-               "approval_needs_human", "carry", "pause_requested")
+               "approval_needs_human", "carry", "pause_requested",
+               # 8.2.6
+               "carry_resolved", "backlog", "core_doc_oversize")
     evs = []
     # v8.1.18: a STREAK of `session_died` is one line with a count and a
     # time window. A 37-minute DNS outage wrote 50 identical lines into
@@ -3584,6 +3726,10 @@ def write_journal(cfg: dict, st: dict) -> Path:
             for r in rows] + [""]
     if evs:
         out += ["## Notable events"] + evs + [""]
+    left = open_findings(st)                       # 8.2.6
+    if left:
+        out += ["## Backlog (appended to journal/backlog.md at close)"] \
+            + [f"- {l}" for l in left] + [""]
     out += ["## Full trace",
             "journal/traces/ — auto-archived by the SessionEnd hook "
             "(Claude Code only).", "", feedback.rstrip() + "\n"]
@@ -3592,6 +3738,28 @@ def write_journal(cfg: dict, st: dict) -> Path:
 
 
 # ---------- close: the loop is not over until it is closed -------------
+
+USER_WORDS_BLANK = re.compile(r"^- User's words[^\n:]*:[ \t]*$", re.M)
+BACKLOG_FILE = "journal/backlog.md"
+BACKLOG_HEAD = """# Backlog
+
+Findings a loop could not act on: an audit's `backlog` lines and the
+carried findings no verdict resolved. The driver appends at `close`.
+The `[loop]` Ask phase reads this file and asks the user about every
+line (into this Goal / drop / keep); delete a line once it is in a Goal
+or dropped. `[retro]` adds the recommendations that have not landed.
+"""
+
+
+def add_to_backlog_file(record: str, goal: str, lines: list) -> None:
+    p = ROOT / BACKLOG_FILE
+    p.parent.mkdir(parents=True, exist_ok=True)
+    text = p.read_text() if p.exists() else BACKLOG_HEAD
+    text = text.rstrip("\n") + "\n\n" + f"## {record} — {goal[:80]}\n" \
+        + "".join(f"- {l}\n" for l in lines)
+    p.write_text(text)
+    print(f"  backlog   {len(lines)} open finding(s) -> {BACKLOG_FILE}")
+
 
 EPHEMERAL = ("Plan.md", "Triage.md", "Evaluation.md", "verdict.json",
              "goal.json", "Goal.md", "ledger.jsonl", "loop-state.json",
@@ -3638,6 +3806,23 @@ def phase_close(cfg: dict, st: dict, force: bool) -> None:
             + FEEDBACK_BLOCK +
             "\n  Fill it in (one line in your own words is enough --\n"
             "  [retro] reads it), then run close again; or close --force.")
+    # 8.2.6: the user's own words, or an explicit "none given". 73 of 73
+    # delegated records in two deployments carried none, and three that
+    # promised "Mark's own words to be added" never got them
+    # (journal/from-pinchbench-retro-20261201.md, problem 3; maintainer
+    # probe of tauJudgeExp-loop, 2026-12-01). The operator can quote what
+    # the user already said to it; a blank line is the only refusal, so
+    # delegation is never blocked -- the absence just becomes countable.
+    if USER_WORDS_BLANK.search(feedback_block(rec.read_text())) \
+            and not force:
+        die(f"The Feedback block's `User's words` line is blank:\n"
+            f"  {rec.relative_to(ROOT)}\n\n"
+            "  Quote the user verbatim with the date -- something they\n"
+            "  said about this loop, to you or in a note -- or write\n"
+            "  `none given`. Then run close again; or close --force.")
+    left = open_findings(st)
+    if left:
+        add_to_backlog_file(rec.stem, cfg.get("goal", ""), left)
     ok, crit = check_criteria(cfg)
     branch = sh("git rev-parse --abbrev-ref HEAD").stdout.strip()
     print(f"\nclosing: {cfg.get('goal', '(no goal)')}")
@@ -4281,7 +4466,8 @@ def main() -> None:
             wait_approval(st, "plan",
                           "Plan.md ready. Contract review: "
                           + st.get("contract", "not recorded")
-                          + ".\nReview it, then approve.")
+                          + ".\nReview it, then approve."
+                          + concept_oversize())
             gate_cleared(cfg, st, "plan approved")
             st["phase"] = "iterate"
             save(STATE, st)

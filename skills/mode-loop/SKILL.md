@@ -2,7 +2,7 @@
 name: mode-loop
 description: The Goal Setter + loop launcher. Verifies the loop machinery is installed, interrogates the user into a measurable Goal.md (human-readable source of truth) plus a derived goal.json machine mirror, declares the loop's preconditions, and hands off to the deterministic driver. The only "do" command.
 author: framework
-version: 8.2.4
+version: 8.2.6
 ---
 
 # Mode: Loop — `[loop] <goal>`
@@ -32,10 +32,10 @@ Check that ALL of these exist:
 **If anything is missing, STOP and say so loudly.** Do not run the Ask
 phase, do not write Goal.md, and do NOT fall back to a manual
 Planner → Generator relay — a silently degraded loop produces a false
-record of how the work was done. Name the absent files and point at
-the framework README § Setup or `MAINTENANCE.md` § Upgrading; the fix
-is to re-copy `CLAUDE.md`, `.claude/` and `skills/`. The driver repeats
-this check on startup; you are the earlier, cheaper copy.
+record of how the work was done. Name the absent files; the fix is to
+re-copy `CLAUDE.md`, `.claude/` and `skills/` (README § Setup). The
+driver repeats this check on startup; you are the earlier, cheaper
+copy.
 
 ### 1. Classify the goal type
 
@@ -55,6 +55,10 @@ identifier or the feature's name. If absent, stop: the user updates
 Concept via `[discuss]`, then the loop starts. A Planner sees one loop's
 Goal and cannot notice that the project's stated question changed four
 experiments ago.
+
+**Read `journal/backlog.md` when it exists** (findings earlier loops
+left open, retro recommendations not yet landed). Ask about each line
+— into this Goal, drop, or keep — and delete those taken or dropped.
 
 ### 2. Interrogate until the goal is measurable
 
@@ -380,8 +384,9 @@ tower:
 - `close` → when the loop has finished: `python3 .claude/driver/loop.py
   close`. It writes the journal record, deletes the ephemeral artifacts
   and commits; it never merges. Remind them to fill `## Feedback`
-  first; under delegation you fill it and set `Filled by: operator
-  under delegation`, copying the final audit's carried caveats into
+  first; under delegation you fill it, set `Filled by: operator under
+  delegation`, quote the user verbatim with the date on `User's words:`
+  (or write `none given`), and copy the final audit's caveats into
   Notes before `close` deletes Evaluation.md.
 - `pause-after` → `python3 .claude/driver/loop.py pause-after "Phase N,
   Step M"` to stop cleanly after that ticket's commit; `start` resumes.
@@ -395,11 +400,8 @@ tower:
 
 Tell the user:
 
-- The driver runs five deterministic gates first — machinery,
-  goal-contract shape, worktree isolation, preflight, evidence — and a
-  plan gate once a plan exists (one owner per criterion `source`, named
-  as a file; every ticket has a Boundary; no `<placeholder>` in an
-  Output path; Overview under the cap). Nothing is spent until the
+- The driver runs five deterministic gates first and a plan gate once
+  a plan exists (`loop-protocol.md` #6). Nothing is spent until the
   five pass.
 - Then Planner → contract review → it WAITS at the human gate.
 - **An interactive session cannot wake itself.** If `start` warned that

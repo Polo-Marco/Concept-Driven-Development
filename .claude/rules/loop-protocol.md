@@ -111,10 +111,10 @@ Sessions rely on these; none of them is a session's job.
   for `Audit: deferred` and, automatically, for a Trial ticket whose
   Generator changed nothing in the tree (a harness re-run); when it
   runs, it uses `models.evaluator_audit` if the goal names one.
-- **Carry**: a verdict's `carry` lines (findings judged non-blocking)
-  are kept in `loop-state.json` and handed to every later Generator
-  dispatch, every later audit and the final audit, which must mark each
-  resolved or not applicable.
+- **Carry**: a verdict's `carry` lines reach every later dispatch and
+  audit until a verdict lists their id as `resolved`; repeats are
+  dropped. `backlog` lines, evictions and carry still open go to
+  `journal/backlog.md` at `close`.
 - **Verdict routing**: metric failures → RETRY/REPLAN; protocol
   failures (Boundary breach, worker death, missing artifact) →
   ESCALATE.

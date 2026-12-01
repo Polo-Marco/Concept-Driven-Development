@@ -88,8 +88,8 @@ commands to `logs/latest.log` is governed by
 
 | File | Lifecycle | Purpose |
 |---|---|---|
-| `Concept.md` | Persistent, evolving | Vision, scope, principles |
-| `Architecture.md` | Persistent, evolving (layered) | System design source of truth |
+| `Concept.md` | Persistent; changes with direction | Vision, scope, principles. Status goes to `docs/status.md` |
+| `Architecture.md` | Persistent; the current system (layered) | System design source of truth |
 | `README.md` | Persistent, evolving | User-facing: install, run, test, use |
 | `Plan.md` | **Ephemeral** — deleted after full loop | Task tickets |
 | `Triage.md` | **Ephemeral** — deleted after full loop | Bug hypotheses |
@@ -102,6 +102,7 @@ commands to `logs/latest.log` is governed by
 | `journal/*.md` | Persistent | Per-loop session records + user feedback (for `[retro]`) |
 | `journal/traces/*.jsonl` | Persistent, gitignored; written into the PRIMARY tree | Full raw session transcripts (Tier 2, Claude Code hook) |
 | `journal/raw/<record>/` | Persistent | `ledger.jsonl` + `events.jsonl` of a closed loop |
+| `journal/backlog.md` | Persistent; `close`/`[retro]` append, Ask prunes | Open findings |
 | `skills/` | Persistent, evolving | Execution patterns and rules |
 | `**/CLAUDE.md` (nested) | Persistent, evolving | Module-specific conventions (Planner-maintained) |
 | `docs/*.md` | Persistent, user-maintained | External reference docs (immutable to agents) |
@@ -110,9 +111,8 @@ commands to `logs/latest.log` is governed by
 | `logs/latest.log` | Ephemeral, gitignored | Most recent run's stdout/stderr |
 | `logs/denials.log` | Ephemeral, gitignored | Every PreToolUse authority denial |
 
-Only one of Plan.md or Triage.md exists at a time. When the full loop
-completes, `close` deletes the work order and any `Evaluation.md` (in
-manual mode, the user does).
+Only one of Plan.md or Triage.md exists at a time; `close` deletes it
+and any `Evaluation.md` (in manual mode, the user does).
 
 ## 6. Session Journal (development-process tracking)
 
@@ -131,11 +131,10 @@ per loop: decisions, not every tool call.
   Planner what it planned and why; the Generator what it built, commit
   SHAs, stops/retries; the Evaluator its verdict.
 - **The `## Feedback` block** is filled at loop end: `Filled by:
-  user | operator under delegation`, a rating (good / ok / bad), what
-  went well, and any *instruction that was not followed*. `loop.py
-  close` refuses a template block. Under delegation the operator fills
-  it; one line in the user's own words is still what `[retro]` cannot
-  get anywhere else.
+  user | operator under delegation`, a rating (good / ok / bad), the
+  user's own words (verbatim, dated) or `none given`, what went well,
+  and any *instruction that was not followed*. `loop.py close` refuses
+  a template block or a blank words line.
 - Keep records short and factual.
 
 **Tier 2 — full raw trace (`journal/traces/*.jsonl`, Claude Code
@@ -164,6 +163,7 @@ Suggested per-loop skeleton:
 ## Feedback
 - Filled by: [user | operator under delegation]
 - Rating: [good | ok | bad]
+- User's words (verbatim + date, or "none given"):
 - What went well:
 - Instruction(s) not followed:
 - Notes:

@@ -1,7 +1,7 @@
 ---
 name: mode-retro
 description: The Coach persona. Reads the session journal across loops, surfaces patterns in what went well and what didn't (grounded in logged feedback, not feelings), and recommends concrete framework/skill/rule improvements. Changes no code.
-version: 8.2.3
+version: 8.2.6
 ---
 
 # Mode: Retro (The Coach)
@@ -19,7 +19,7 @@ Core Principles (`.claude/rules/principles.md`), and Phase Authority
 
 | File | Retro |
 |---|---|
-| `journal/*.md` | Read / Write (retro summary only) |
+| `journal/*.md` | Read / Write (retro summary; appends to `journal/backlog.md`) |
 | everything else (`Concept`, `Architecture`, `skills`, `docs`, `src`, `tests`) | **Read only** |
 
 Retro changes nothing but the journal. It recommends; the user (via
@@ -36,10 +36,16 @@ User types `[retro]` — optionally scoped:
 ## Protocol
 
 ### Step 1: Load the Journal
+- **The previous retro first.** If a `journal/retro-*.md` exists, mark
+  each of the latest one's Recommendations *landed* or *not landed*,
+  with evidence (a commit, a `file:line`, or the loop where it showed).
+  This table opens your summary. A recommendation that did not land is
+  a finding in its own right.
 - Read the relevant `journal/*.md` **summaries** (Tier 1). Each has:
-  Request, Planner, Generator, Evaluator, a user-filled **Feedback**
-  block (rating + what went well + instruction-not-followed + notes),
-  and a **Full trace** pointer.
+  Request, Planner, Generator, Evaluator, a **Feedback** block (rating,
+  who filled it, the user's own words or `none given`, what went well,
+  instruction-not-followed, notes), a **Backlog**, and a **Full trace**
+  pointer. Count the records whose user's words are `none given`.
 - Work from the summaries first — they are the high-signal layer.
 - **Drill into Tier 2 only when needed:** for a loop the user rated
   "bad" or flagged "instruction not followed", open its
@@ -116,11 +122,21 @@ layer:
 Respect Simplicity First: prefer one sharp rule change over a new
 subsystem.
 
+**Every recommendation names where it lands**: the file and the change
+(rule, skill, driver check), or, for a habit, the question a skill will
+ask and when (e.g. the Goal Setter's Ask phase asks "what is the $20
+diagnostic version of this?"). Advice with no landing goes under *For
+the user* and binds nothing; say so.
+
 ### Step 4: Write the Retro Summary
 Append a summary to `journal/` (e.g. `journal/retro-YYYYMMDD.md`):
 
 ```markdown
 # Retro — [date] — covering [range of loops]
+
+## The previous retro's recommendations
+| recommendation | landed? | evidence |
+|---|---|---|
 
 ## What worked
 - [reinforce]
@@ -129,7 +145,7 @@ Append a summary to `journal/` (e.g. `journal/retro-YYYYMMDD.md`):
 1. [pattern] — seen in [entries] — [count/impact]
 
 ## Recommendations
-1. [smallest concrete change] → [which file/rule/skill] → [expected effect]
+1. [smallest concrete change] → [where it lands: file/rule/skill, or the question a skill asks] → [expected effect]
 
 ## Harness staleness check
 | component | assumption | fired (true / false) | verdict |
@@ -146,6 +162,9 @@ Append a summary to `journal/` (e.g. `journal/retro-YYYYMMDD.md`):
 - Summarize the top 1–3 recommendations to the user.
 - Point them to the mode that applies each: framework/doc changes via
   `[discuss]`; skill/architecture changes via a Planner mode.
+- Append each recommendation that has not landed — this retro's and the
+  previous one's — to `journal/backlog.md` as one line naming this
+  retro's file. The next `[loop]` Ask phase reads it.
 
 ## Hard Rules
 - DO ground every finding in journal entries (and git/logs) — cite them.
