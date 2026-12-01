@@ -1130,3 +1130,43 @@ changed — 173 cases, 39 of them decided differently from 8.2.1.
   `!! LOOP NOT STARTED`; `close`, `approve`, `replan`, `note`,
   `pause-after`, `status` and `manifest` now say `loop.py <cmd>:
   REFUSED`.
+
+### 8.2.8 what the second and third live runs found (toy runs 2026-12-01: 8.2.7 stopped at $5.38 after two escalations; 8.2.8 $6.93, 5/5 tickets, no RETRY, no escalation)
+
+- **An audit leaves no trace.** cdd-evaluator's planted failure ("break
+  the thing the criterion measures … then restore") went into the
+  working tree three audits out of three on 8.2.7: one `mv` the hook
+  denied, then twice a `python3 - <<EOF` edit of `counter.py` (a heredoc
+  the hook reads as data and lets through by design), whose `cp` back
+  was denied. The file stayed broken, the escalation's `wip(loop):`
+  commit recorded it, and the resumed audit did the same again; it
+  happened once on 8.2.2 too (hook_corpus `tr06`). Mode 2 step 5 now
+  plants in a `cp -r` copy under `/tmp`. Since a prompt can still be
+  ignored, `evaluator_verdict()` also records the tree as a
+  throwaway-index `git write-tree` before the session, and afterwards
+  puts back every file it changed other than `Evaluation.md`,
+  `verdict.json` and `logs/`, emitting `audit_restored`. The hook still
+  decides what one command may do; this checks what the session left
+  behind (R3 from the 2026-10-29 proposals, scoped to the Evaluator,
+  because a Monitor runs while the trial is still writing). On 8.2.8 no
+  audit planted in the tree; one tried `rm results/metrics.json`, was
+  denied, and carried the finding instead of escalating.
+- **A Test Contract that says there is none counts as none, whatever
+  the wording.** Only the exact words `none`, `n/a` and `-` did, so
+  `- No application logic … no Test Contract.` and `none — no new code,
+  nothing to TDD.` (both in one 8.2.7 plan) each asked for a red log,
+  and the first one cost a RETRY. The rule now reads the first word
+  (`none`, `n/a`, `no` or `-`), and a contract that names a case
+  (`->` or `→`) always counts as a contract.
+- **A checkbox before the ticket id parses.** `### [ ] Phase 1, Step 1:
+  Title` produced zero tickets, an escalation and a replan (the 8.2.7
+  run, and three deployments before 8.1.18 fixed the trailing form).
+  `mark_done` turns it into the trailing `[x]` form.
+- **A `backlog:` line written in `carry` is filed in the backlog.** The
+  final audit of the 8.2.8 run did this. The line reached
+  `journal/backlog.md` with its prefix still on and labelled "carried,
+  never resolved".
+- Not reproduced live: the carry move by id (8.2.7 A) and the
+  `audit_restored` path itself. The latter was exercised against the
+  8.2.8 run's real linked worktree (a tracked file edited and an
+  untracked file added, both restored, the real index left untouched).
