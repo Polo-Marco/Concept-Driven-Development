@@ -1,7 +1,7 @@
 {
-  "version": "8.2.6",
+  "version": "8.2.7",
   "files": {
-    "CLAUDE.md": "4c76616dee6b8b470876c478c9672c5d3587975b02bf0aa479c1d14f961b4b64",
+    "CLAUDE.md": "e7b1aa2c5032089cf10614fb03d26172e9c293aea2384f0b5971c9db57876fc6",
     ".claude/hooks/archive_transcript.py": "84364067656c5b4c91e1ea2ef636bfc10822ce7fba65b2462f9c44e652a9143a",
     ".claude/hooks/enforce_authority.py": "ccdd5a7a2db51f061a35bb5027dce96f2bb8839a74bcb4c234d91e35255287eb",
     ".claude/rules/generator-protocol.md": "ed39ac6d28a98c18c98f902ce6fa732c0e9d45ee948574b4ac2a2fce557ea256",
@@ -14,10 +14,10 @@
     ".claude/rules/parallel-execution.md": "651137c15eb09c478db65b4f16214978bd33ff47d55b7058f3a6ef11ac8ac76f",
     ".claude/agents/cdd-monitor.md": "15588f263e557f232726253f6472d34f962b5801de27961c4d6c3f010a43b7b8",
     ".claude/agents/cdd-planner.md": "3bef876f35341fdf38ddafd15011e72f88c44d7655cc0d25d655ba04216d6df1",
-    ".claude/agents/cdd-evaluator.md": "86ff38b9e36f95407fc3cef00830cdd655219e8afc8609ad154edb639b3a5404",
+    ".claude/agents/cdd-evaluator.md": "2e9a8f09c630080bcf9aa1a56eb3ff8fb195e5df6780970031e6244026944759",
     ".claude/agents/cdd-generator.md": "a01fdc6d1959c3c62e5bcc3b97175fc6bf6a4e3eff5015793e31a16358a7f50a",
-    ".claude/driver/loop.py": "157c96ecc5e0a5f4d4daa43ddd1fd6460d7d43032c42450b76630ab80765ad24",
-    ".claude/driver/test_loop.py": "3e402845c6cb93de1ce66e5edd35440ae85a4fa515c7724406e6c61ae3d73b55",
+    ".claude/driver/loop.py": "fa31255d6bf393d835dacc109eb5e74d72fe622b0b43a72cb221482eed69cc12",
+    ".claude/driver/test_loop.py": "1dd124fd43d4af547d56d4915e8499187de738cf6c37c1c5e9b430da96e62897",
     ".claude/driver/toy_project.sh": "d716f3c1dfb9ccb310ad23e9ee35d0f3e5368047491ffd24c539d950e07b1642",
     ".claude/driver/toy_experiment.sh": "130203d5f57e86884af70cacf41160c07794ab5b5d4b35c2b2516c9fab907605",
     ".claude/driver/hook_corpus.json": "a660c33c34b718da1087fdbb85f07e94d50b684036b7bdc4f2659be72baf0fec",
@@ -30,7 +30,7 @@
     "skills/mode-evaluate/SKILL.md": "6f6acfde0f27518c158725ff8b1f1b475c857bf87eed229a9cf4580e8096a197",
     "skills/mode-loop/SKILL.md": "7404c9311b596c629d515298cce672e5ffd3ed757c044daaca00ef9d860e4e9c",
     "skills/mode-merge/SKILL.md": "e8e2e419217106ad050098c0cb4aa58399394eb50f0f00827e3bcaf0839ad12e",
-    "skills/mode-build/SKILL.md": "d76e248c025e68594ca8b750647776cf92aabbfbcb519b4ee38ae349f2b71cbe",
+    "skills/mode-build/SKILL.md": "6f78bd65cd6b631a822963563a5492f158abc9968abf7804dd98716cb8f12414",
     "skills/skill-template/SKILL.md": "e668d9fddc88499e330facdf3551b6a9a4fb7dce5076feb85c4e206a86ec70e6"
   }
 }

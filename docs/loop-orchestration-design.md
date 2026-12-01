@@ -1106,3 +1106,27 @@ changed — 173 cases, 39 of them decided differently from 8.2.1.
 - **Caps**: `cdd-evaluator.md` 1,800 → 1,850 (the user's decision).
   `mode-loop` stayed under 3,500 by pointing its gate list at
   loop-protocol #6 instead of repeating it.
+
+### 8.2.7 what the first live run of 8.2.6 found (journal/from-toy-826-20261201.md; toy run 2026-12-01, $9.58, 5/5 tickets)
+
+- **A backlog line that opens with a carried id moves it.** The audits
+  used `backlog` unprompted, but moved carried finding c1 by re-writing
+  it (`c1: …`) and never listed it in `resolved`; c1 stayed carried and
+  every later audit filed it again, and the final audit re-filed a
+  README defect it could not see was already there — 3 findings, 7
+  backlog lines. The driver now reads a leading `cN` as the move
+  (the id is the model's statement, the move is the driver's), and an
+  audit's prompt lists the backlog so far (a Generator's does not).
+  Replayed on the 8.2.6 driver: 6 open findings and c1 still carried;
+  on 8.2.7: 3, carry empty.
+- **The Global Test Phase only reads.** mode-build requires that final
+  ticket; in a loop its Run Command re-ran the report and rewrote the
+  criterion `source`, the review asked for the file in its Boundary, and
+  plan_problems() refuses two writers. Two review rounds ran out and the
+  plan escalated; a user replan fixed it. mode-build now says the
+  ticket only reads, and cdd-evaluator's **Sourced?** names ONE owner
+  and never asks for a second writer.
+- **`die()` names the command that refused.** A refused `close` said
+  `!! LOOP NOT STARTED`; `close`, `approve`, `replan`, `note`,
+  `pause-after`, `status` and `manifest` now say `loop.py <cmd>:
+  REFUSED`.
