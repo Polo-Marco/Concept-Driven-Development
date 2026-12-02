@@ -31,6 +31,9 @@ user. This file states the rules. The incident behind each one lives in
      shell segment; anything still unresolved (`$VAR`, an interpreter
      escape such as `python3 -c`) fails OPEN by design. Real
      confinement is the VM plus the worktree, not the hook.
+   - A role on Cursor (`agent`) or Antigravity (`agy`) is held by the
+     same hook, wired fail-closed in that CLI's own file (`loop.py
+     init`); a tool the hook cannot map is denied.
    - `/tmp` is scratch for every role: the resolved path must be
      outside the repo AND under `/tmp`; a symlink is decided as its
      target. `logs/` stays writable for roles that execute a Run
@@ -165,7 +168,7 @@ and the driver's stall measurement. It returns
 with a fix for crash-class signatures (max 2 interventions) and
 escalates otherwise. Profile keys the driver reads — `stall_min`,
 `writes:`, benign noise — are the Planner's job
-(`task-ticket-format.md`). Never an opus- or fable-class Monitor model.
+(`task-ticket-format.md`).
 
 ## Human gates & remote control
 
@@ -209,17 +212,16 @@ python3 .claude/driver/loop.py close                  # --force if not done
 - `pause-after` writes `approvals/pause-after`; the driver reads it at
   the ticket boundary and stops cleanly after the named ticket PASSES
   and its commit lands (`paused`; phase stays `iterate`, `start`
-  resumes). It can be issued while the driver is running or waiting.
+  resumes).
 - `note` records a manual change under a running loop at the moment it
-  is made; it shows under the journal's Notable events. When the loop
+  is made. When the loop
   is stopped at an escalation, let the audit finish before touching
   anything it reads.
 - `close` writes the journal record, prints the criteria, copies
   `ledger.jsonl` + `events.jsonl` to `journal/raw/<record>/`, deletes
   the ephemeral loop files and approval flags, and commits. It refuses
   a template `## Feedback` block until `Rating:` is filled (`--force`
-  overrides). It never merges or deletes the branch; it prints those
-  commands.
+  overrides). It prints, never runs, the merge.
 
 ## Housekeeping (driver responsibility, not memory)
 

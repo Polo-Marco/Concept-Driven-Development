@@ -1,4 +1,4 @@
-# Concept-Driven Development (CDD) 8.2.8
+# Concept-Driven Development (CDD) 8.3.0
 
 A session-based AI development pipeline that runs itself. You state a
 goal whose success criteria a machine can check, approve one plan, and a
@@ -7,7 +7,10 @@ Monitor sessions until those criteria are met — or it escalates to you.
 Every line of code traces back to a **Concept** and an **Architecture**
 agreed before building. Git is the checkpoint system and the changelog.
 
-**Works with Claude Code and Cursor**; `[loop]` needs the Claude Code CLI.
+**Works with Claude Code and Cursor**; `[loop]` runs on the Claude Code
+CLI, and any role can run on Cursor's `agent` or Antigravity's `agy`
+instead — an Evaluator from another vendor does not share the
+Generator's blind spots.
 
 ## Why
 
@@ -64,7 +67,8 @@ an escalation, sign off. Budgets (iterations, replans, USD, GPU-hours,
 driver runtime) are circuit breakers that bite without you watching.
 Each role runs on the model and reasoning effort you name in
 `goal.json`; `status` and the journal show each role's model, effort,
-session count, minutes and spend. All timestamps are Taipei time.
+session count, minutes and spend. Timestamps are on the project's
+clock (`.claude/cdd.json`, else the system's).
 
 Full protocol: `.claude/rules/loop-protocol.md`. Authority matrix:
 `.claude/rules/phase-authority.md`. Ticket format:
@@ -81,6 +85,7 @@ mkdir my-project && cd my-project && git init
 # Copy CLAUDE.md, .claude/ and skills/ into the project root — all three
 printf 'logs/\njournal/traces/\n' >> .gitignore
 python3 .claude/driver/test_loop.py      # the driver's own suite, offline
+python3 .claude/driver/loop.py init      # this project's defaults; commit what it writes
 ```
 
 `.claude/settings.json` wires two hooks that Claude Code asks you to
@@ -88,6 +93,54 @@ approve on first run: `PreToolUse → enforce_authority.py` (the authority
 matrix, mechanically enforced — do not remove it) and
 `SessionEnd → archive_transcript.py` (optional transcript archive to
 `journal/traces/`, Claude Code only).
+
+### Project defaults: `.claude/cdd.json`
+
+`loop.py init` writes it with your system's time zone; nothing in the
+framework assumes yours. Every key is optional, `goal.json` overrides
+each one, and an upgrade never touches the file:
+
+```json
+{
+  "timezone": "Europe/Berlin",
+  "models": {"evaluator": "claude-opus-5-5", "evaluator_audit": "claude-sonnet-5-5"},
+  "effort": {"generator": "medium"},
+  "budgets": {"max_wall_hours": 24, "max_iterations": 20},
+  "gate_remind_hours": 4
+}
+```
+
+`timezone` stamps events, journal names, the denials log and traces
+(default: the system's). `models` / `effort` are what the `[loop]` Ask
+phase proposes; `budgets` fill caps `goal.json` leaves out (`max_usd`
+must still be in `goal.json`); `gate_remind_hours` paces the
+`approval_waiting` reminder. The driver refuses a file it cannot read.
+
+### Roles on Cursor or Antigravity
+
+Write a role's model as `cursor:<model>` or `agy:<model>`, exactly as
+`agent --list-models` / `agy models` print it, e.g.
+`"evaluator": "cursor:grok-4.7-high"`, `"evaluator_audit":
+"agy:gemini-4-hydrogen-high"`. Then
+`loop.py init --tools claude,cursor,agy` writes, and you commit:
+
+- `.cursor/hooks.json` — the authority hook with `"failClosed": true`.
+  Cursor also runs Claude's `.claude/settings.json` hooks but ignores
+  their `onFailure`, so a crashed hook would let a write through; that
+  call now stands aside for this one.
+- `.agents/hooks.json` — the same hook for agy, which reads its answer
+  from stdout.
+- `AGENTS.md` — a pointer to `CLAUDE.md` (appended to yours if you
+  have one).
+
+The driver checks the wiring and runs the hook as each CLI calls it
+before anything starts. What differs from a Claude role: neither CLI
+reports cost, so those sessions show `$0.00 (unmetered)` and
+`budgets.max_iterations` is required; there is no per-session spend
+cap; Cursor takes effort from the model ID (`grok-4.7-high`), agy from
+`--effort`; the Monitor runs in the CLI's read-only mode; no Tier-2
+trace is archived. `.claude/driver/cli_contract.sh cursor|agy`
+re-measures all of this after a CLI upgrade.
 
 ## Running a Loop
 
@@ -143,7 +196,7 @@ The framework repo is itself a CDD project: retros and feedback from
 real projects go into `journal/`, `[retro] all` surfaces patterns, and a
 Maintainer session applies accepted recommendations, bumps the version
 and tags a release. Deployed projects upgrade by diffing tags
-(`git diff v8.2.7..v8.2.8 -- CLAUDE.md .claude/ skills/`) and
+(`git diff v8.2.8..v8.3.0 -- CLAUDE.md .claude/ skills/`) and
 re-copying — never by patching template files in place. Git history is
 the changelog. Playbook: [`MAINTENANCE.md`](MAINTENANCE.md).
 

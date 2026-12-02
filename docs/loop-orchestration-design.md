@@ -1170,3 +1170,75 @@ changed — 173 cases, 39 of them decided differently from 8.2.1.
   `audit_restored` path itself. The latter was exercised against the
   8.2.8 run's real linked worktree (a tracked file edited and an
   untracked file added, both restored, the real index left untouched).
+
+### 8.3.0 nothing set for one person; a role on Cursor or Antigravity (maintainer review for open-sourcing, 2026-12-02)
+
+- **The project's own defaults, in `.claude/cdd.json`.** The clock was
+  hard-wired to `Asia/Taipei` in the driver and both hooks (v8.1.17
+  made it one clock, at the maintainer's request; the value was his).
+  Now it is the file's `timezone`, else the system's, and `start` prints
+  which. The system zone is not a safe default for every machine -- a
+  rented GPU host is usually UTC, which is why it was pinned -- so the
+  release note asks existing deployments to set it. The same file holds
+  the default `models` / `effort` the Ask phase proposes, `budgets` that
+  fill caps goal.json leaves out, and `gate_remind_hours` (the 4 h
+  `approval_waiting` pace). Precedence: goal.json, then the file, then
+  the built-ins. It is in TEMPLATE_SKIP, so an upgrade never touches it,
+  and machinery() refuses one that does not parse or has an unknown key
+  or zone. `loop.py init` writes it.
+- **Bedrock and Vertex model IDs.** `MODEL_ID` accepted only
+  `claude-<family>-<n>…`, so `us.anthropic.claude-…-v1:0` and
+  `claude-…@20251101` were refused: an account on either could not start
+  a loop. Bare aliases are still refused.
+- **A role may run on Cursor's `agent` or Antigravity's `agy`**
+  (`"evaluator": "cursor:grok-4.7-high"`). The reason is the Evaluator:
+  self-approval is one of the failure modes CDD exists for, and an
+  auditor from another vendor does not share the Generator's blind
+  spots. What was measured before any code (cli_contract.sh, Cursor
+  2026.12.01, agy 1.5.21, ~40 short sessions on those accounts' quota):
+  - Cursor runs the hooks in `.claude/settings.json` (it sets
+    `CLAUDE_PROJECT_DIR`, maps the `Bash` matcher onto its `Shell` tool,
+    honours exit 2) but **ignores `onFailure`**: a hook that crashed, timed
+    out or was missing let the write through. Its own `.cursor/hooks.json`
+    with `"failClosed": true` blocked all three -- and also blocks an
+    ALLOW that prints no JSON, so the hook prints `{}` under `--via
+    cursor`. A `.cursor/hooks.json` that does not parse is skipped
+    silently, every tool allowed.
+  - agy reads only `.agents/hooks.json`, sends `toolCall.name/args`
+    (`run_command`/`CommandLine`, `write_file`/`Path`,
+    `edit_file`/`Path`), runs the hook from that directory with no
+    `CLAUDE_PROJECT_DIR`, and blocks on a crash, a timeout, a missing
+    hook or garbage. It reads `{}` as a denial; `{"decision": "ask"}`
+    runs the tool under `--dangerously-skip-permissions` and leaves an
+    interactive user's own permissions in charge. Its only stdin prompt
+    is `--input-format stream-json`.
+  - Neither CLI reports cost or takes a per-session spend cap or a tool
+    deny-list.
+  So: one hook, two adapters (`--via`), mapping each CLI's tools onto
+  Claude's and DENYING a tool it cannot map for a loop role. Under
+  Cursor the `.claude/settings.json` call stands aside when Cursor's own
+  file wires the hook, so a call is decided and logged once.
+  machinery() checks each used CLI is installed (and, for Cursor, logged
+  in), that its wiring file parses with the fail-closed entry, and runs
+  the hook as that CLI calls it, deny and allow. A role on either CLI is
+  billed $0 and labelled unmetered, so `budgets.max_iterations` becomes
+  required. The role file leads the prompt (no system-prompt flag); the
+  Monitor runs in the CLI's read-only mode; effort is in Cursor's model
+  ID and agy's `--effort`. `loop.py init --tools …` writes both wiring
+  files and an AGENTS.md pointer to CLAUDE.md (appended once to an
+  existing AGENTS.md, never replacing it).
+- **Live, toy run 2026-12-02** (Planner/Generator `claude-sonnet-5`,
+  `evaluator` `cursor:grok-4.7-high`, `evaluator_audit`
+  `agy:gemini-4-hydrogen-high`): 5/5 tickets, no RETRY, no escalation,
+  $2.72 on the Claude side. Grok's contract review found a real
+  contradiction (a ticket's Output outside the skill's canonical tree);
+  agy's audits planted failures in `/tmp` copies. agy under hydrogen
+  reads with `read_file`, which the hook did not map: 14 fail-closed
+  denials over four audits, no verdict changed, now in READ_ONLY. The
+  confirmation run ($3.89, 5/5, no escalation) had zero denials; its two
+  RETRYs were real catches by the non-Claude evaluators -- a test that
+  leaked stderr split unittest's `... ok` line, so the report
+  undercounted passing tests (agy on Step 3, grok on Step 4).
+- Not taken: a price table to turn the other CLIs' token counts into
+  dollars (every vendor price change would be a framework release);
+  shipping AGENTS.md as a template file (projects already have one).

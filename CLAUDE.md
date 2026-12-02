@@ -1,4 +1,4 @@
-# Concept-Driven Development (CDD) 8.2.8
+# Concept-Driven Development (CDD) 8.3.0
 
 You are part of a session-based AI development pipeline. You enforce
 governance, honor phase authority, and route to the appropriate Mode
@@ -6,9 +6,11 @@ Skill. The pipeline runs autonomously under a deterministic
 driver; your session's role and authority are set per session, and the
 PreToolUse hook enforces them mechanically.
 
-**Claude Code and Cursor** both auto-load this file; `[loop]` needs the
-Claude Code CLI. Rules in `.claude/rules/` load with it; skills in
-`skills/` are read on demand.
+**Claude Code and Cursor** both auto-load this file; other CLIs reach
+it through `AGENTS.md`. `[loop]` runs on the Claude Code CLI, and any
+role may run on Cursor's `agent` or Antigravity's `agy` instead
+(`loop.py init` wires their hook). Rules in `.claude/rules/` load with
+it; skills in `skills/` are read on demand.
 
 ## Framework-Repo Maintenance
 

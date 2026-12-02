@@ -119,9 +119,16 @@ direct framework edit), the agent acts as the **Framework Maintainer**:
   every Claude Code CLI upgrade and before a release that touches
   `claude()` or `.claude/settings.json`. It exercises, for real and for
   under a dollar, the CLI behaviours the driver depends on: hook exit
-  codes, `onFailure`, `--max-budget-usd`, `--disallowedTools`.
+  codes, `onFailure`, `--max-budget-usd`, `--disallowedTools`. 8.3.0:
+  `cli_contract.sh cursor` and `cli_contract.sh agy` do the same for
+  the other CLIs a role can run on (the shipped hook wiring, denials,
+  fail-closed on a broken hook, stdin, the result envelope) — after
+  their upgrades and before a release touching `other_cli()`,
+  `session_result()` or the hook's `--via` path. A new tool name in
+  either CLI is denied until it is added to the hook's maps.
 - **Tag the release:** `git tag v8.1.10` — so projects can diff tags to
-  see exactly what to re-copy.
+  see exactly what to re-copy. Tags are lightweight, so
+  `--follow-tags` skips them: push each by name.
 - **Housekeeping:** move processed journal files to `journal/archive/`;
   delete processed entries from `feedback-inbox.md` and
   `docs/inbox.md`.
@@ -137,6 +144,9 @@ git diff v8.1.9..v8.1.10 -- CLAUDE.md .claude/ skills/
 ```
 
 Never patch template files inside a project — fix here, re-copy there.
+A project's own settings live outside the template and survive every
+upgrade: `.claude/settings.json`, `.claude/driver/notify.sh`,
+`.claude/cdd.json` (8.3.0), `.cursor/hooks.json`, `.agents/hooks.json`.
 
 ## Meta vs Template Files
 

@@ -188,12 +188,12 @@ Also extract:
 - **Escalation conditions** beyond protocol failures.
 - **Environment facts** (VM, GPU, paths, datasets) for the Planner —
   each as a pasted command and its raw output, per the `probe:` rule.
-- **Models, one per role, by FULL ID.** Ask which model runs each of
-  Planner, Generator, Evaluator and Monitor and write the complete ID
-  (`claude-fable-5-1`, `claude-opus-5`, `claude-sonnet-5`,
-  `claude-haiku-4-5`) into `goal.json` `models`; a bare tier name
-  resolves differently on another day and the driver refuses it.
-  Propose a default and let the user change any role:
+- **Models, one per role, by FULL ID.** Ask which model runs each
+  role and write the complete ID (`claude-opus-5`, a Bedrock or Vertex
+  ID) into `goal.json` `models`; a bare tier name is refused. Another
+  CLI is `cursor:<model>` or `agy:<model>`, as that CLI lists it; it
+  reports no cost, so `budgets.max_iterations` becomes required. Propose
+  `.claude/cdd.json` values when present, else these:
 
   | Role | Proposed model | Effort | Why |
   |---|---|---|---|
@@ -212,9 +212,8 @@ Also extract:
   what each tier found.
 
   **Effort is asked per role too**: `low | medium | high | xhigh | max`,
-  written to `goal.json` `effort`. `status` and the journal show each
-  role's model, effort, sessions, minutes and spend. Cost is the user's
-  call, never yours.
+  written to `goal.json` `effort` (Cursor reads it from the model ID).
+  Cost is the user's call, never yours.
 
 ### 3. Ask what the loop needs before it can start
 
