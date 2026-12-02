@@ -1,4 +1,4 @@
-# Concept-Driven Development (CDD) 8.3.0
+# Concept-Driven Development (CDD) 8.3.1
 
 A session-based AI development pipeline that runs itself. You state a
 goal whose success criteria a machine can check, approve one plan, and a
@@ -85,7 +85,7 @@ mkdir my-project && cd my-project && git init
 # Copy CLAUDE.md, .claude/ and skills/ into the project root — all three
 printf 'logs/\njournal/traces/\n' >> .gitignore
 python3 .claude/driver/test_loop.py      # the driver's own suite, offline
-python3 .claude/driver/loop.py init      # this project's defaults; commit what it writes
+python3 .claude/driver/loop.py init      # asks this project's defaults, checks the CLIs; commit what it writes
 ```
 
 `.claude/settings.json` wires two hooks that Claude Code asks you to
@@ -96,8 +96,18 @@ matrix, mechanically enforced — do not remove it) and
 
 ### Project defaults: `.claude/cdd.json`
 
-`loop.py init` writes it with your system's time zone; nothing in the
-framework assumes yours. Every key is optional, `goal.json` overrides
+At a terminal `loop.py init` asks for each key: time zone (default:
+the system's), the CLIs your roles run on, each role's model and
+effort, budgets, the gate reminder. Enter keeps the value shown, `-`
+clears one; an answer equal to the built-in default is not written, so
+a later release can still move it. `--yes` (or a pipe) asks nothing and
+writes the time zone. Rerunning updates the file key by key and never
+drops a key you set; `--force` only replaces a hook file or a
+`cdd.json` that does not parse. It then checks every CLI the way
+`start` will (installed, logged in, hook wired and answering) and
+exits 1 on a `NOT READY` line, so a missing CLI shows up now, not at
+the first loop. Nothing in the framework assumes your settings. Every
+key is optional, `goal.json` overrides
 each one, and an upgrade never touches the file:
 
 ```json
@@ -196,7 +206,7 @@ The framework repo is itself a CDD project: retros and feedback from
 real projects go into `journal/`, `[retro] all` surfaces patterns, and a
 Maintainer session applies accepted recommendations, bumps the version
 and tags a release. Deployed projects upgrade by diffing tags
-(`git diff v8.2.8..v8.3.0 -- CLAUDE.md .claude/ skills/`) and
+(`git diff v8.2.8..v8.3.1 -- CLAUDE.md .claude/ skills/`) and
 re-copying — never by patching template files in place. Git history is
 the changelog. Playbook: [`MAINTENANCE.md`](MAINTENANCE.md).
 

@@ -1242,3 +1242,44 @@ changed — 173 cases, 39 of them decided differently from 8.2.1.
 - Not taken: a price table to turn the other CLIs' token counts into
   dollars (every vendor price change would be a framework release);
   shipping AGENTS.md as a template file (projects already have one).
+
+### 8.3.1 `init` walked as a new user (maintainer review, 2026-12-02)
+
+Walking 8.3.0's `init` from a new user's side found three gaps; the
+maintainer asked for all three fixed.
+
+- **It asked nothing.** `init` wrote the time zone and stopped, so
+  `models`, `effort`, `budgets` and `gate_remind_hours` reached a new
+  user only through the README and a hand-edited JSON file. At a
+  terminal it now asks for each (init_interview): zone, the CLIs the
+  roles run on, model and effort per role and for `evaluator_audit`,
+  `max_iterations`, `max_wall_hours`, the gate reminder. Enter keeps the
+  value shown and `-` clears one. An answer equal to the built-in
+  default is not written, so the next release can still move that
+  default. A bad answer is asked again with the reason (the same
+  `model_problem()` the driver uses). Naming a `cursor:`/`agy:` model
+  adds that CLI to the wiring, and Cursor's effort question is skipped
+  because Cursor takes effort from the model ID. `max_iterations` is
+  explained, not forced, when a role is unmetered, since a goal.json
+  can carry it instead. `--yes` or a pipe asks nothing.
+- **`--force` deleted settings.** It rewrote `cdd.json` to the time zone
+  alone, dropping every model and budget set in it. `init` now updates
+  the file key by key: a flag or an answer changes its key, and nothing
+  else is removed. Without `--timezone`, a rerun keeps the file's zone
+  and does not reset it to the machine's. `--force` now only replaces a
+  hook wiring file, or a `cdd.json` that does not parse, which `init`
+  otherwise refuses.
+- **Problems surfaced only at `start`.** A missing `agy` or a logged-out
+  `agent` was first reported by machinery() at the first loop. `init`
+  now runs the same checks: cli_problem(), backend_problem(),
+  wiring_problem(), hook_selftest(). These were split out of
+  require_cli()/require_backend(), which still die with the same text.
+  `init` prints `ok` or `NOT READY -- <why>` per CLI, plus a note when
+  an unmetered CLI has no `max_iterations`, and exits 1 after writing
+  the files when any check fails.
+- Verified against the real CLIs in a scratch project: an interview
+  through a pty (a bad model and a bad effort were re-asked;
+  `cursor:grok-4.7-high` / `agy:gemini-4-hydrogen-high` wired both
+  CLIs), `--force --timezone UTC` keeping the models and budgets, and
+  `agy` removed from PATH giving `agy: NOT READY`, exit 1. No loop or
+  toy run was needed: nothing a loop executes changed. Tests 553 → 558.
