@@ -37,7 +37,8 @@ Usage:
     python3 .claude/driver/loop.py pause-after "<ticket>"  # stop after it
     python3 .claude/driver/loop.py note "<text>"      # record a manual change
     python3 .claude/driver/loop.py close      # close a finished loop
-    python3 .claude/driver/loop.py init       # this project's defaults (8.3.0)
+    python3 .claude/driver/loop.py init       # ask this project's defaults,
+                                              # check the CLIs (8.3.0/8.3.1)
     python3 .claude/driver/loop.py            # run in the foreground
     python3 .claude/driver/loop.py --here     # allow the primary worktree
 
@@ -611,25 +612,34 @@ def require_cli() -> None:
     change) must not block a working loop, because the sessions
     themselves remain the real gate.
     """
+    problem = cli_problem()
+    if problem:
+        die(problem)
+
+
+def cli_problem() -> str:
+    """Why the `claude` CLI cannot run a session, or "". 8.3.1: split out
+    of require_cli() so `init` can say it before any loop is started."""
     try:
         r = subprocess.run(["claude", "auth", "status"],
                            stdin=subprocess.DEVNULL, text=True,
                            capture_output=True, timeout=60)
     except FileNotFoundError:
-        die("The `claude` CLI is not on PATH. The driver spawns every "
-            "phase through it.")
+        return ("The `claude` CLI is not on PATH. The driver spawns every "
+                "phase through it.")
     except subprocess.TimeoutExpired:
-        return                      # slow, not broken -- do not block
+        return ""                   # slow, not broken -- do not block
     try:
         auth = json.loads(re.search(r"\{.*\}", r.stdout, re.S).group(0))
     except (AttributeError, TypeError, json.JSONDecodeError):
-        return                      # unreadable -- do not block
+        return ""                   # unreadable -- do not block
     if auth.get("loggedIn") is False:
-        die("The `claude` CLI is not logged in (`claude auth status` "
-            "says loggedIn: false).\n"
-            "  Every phase would return \"Not logged in\" and the loop "
-            "would escalate with a\n"
-            "  misleading reason. Run `claude auth login` first.")
+        return ("The `claude` CLI is not logged in (`claude auth status` "
+                "says loggedIn: false).\n"
+                "  Every phase would return \"Not logged in\" and the loop "
+                "would escalate with a\n"
+                "  misleading reason. Run `claude auth login` first.")
+    return ""
 
 
 MANIFEST = ROOT / ".claude" / "driver" / "manifest.json"
@@ -830,18 +840,27 @@ def wiring_problem(backend: str) -> str:
 
 def require_backend(backend: str) -> None:
     """The other CLI is installed and, where it can say, logged in."""
+    problem = backend_problem(backend)
+    if problem:
+        die(problem)
+
+
+def backend_problem(backend: str) -> str:
+    """Why `backend`'s CLI cannot run a session, or "" (8.3.1: `init`
+    asks too)."""
     exe = BACKENDS[backend][0]
     if not shutil.which(exe):
-        die(f"A role runs on {backend}, and `{exe}` is not on PATH.")
+        return f"A role runs on {backend}, and `{exe}` is not on PATH."
     if backend == "cursor":
         try:
             r = subprocess.run([exe, "status"], stdin=subprocess.DEVNULL,
                                text=True, capture_output=True, timeout=60)
         except (OSError, TimeoutExpired):
-            return                      # slow or odd -- do not block
+            return ""                   # slow or odd -- do not block
         if re.search(r"not (logged|authenticated)", r.stdout + r.stderr,
                      re.I):
-            die(f"`{exe}` is not logged in. Run `{exe} login` first.")
+            return f"`{exe}` is not logged in. Run `{exe} login` first."
+    return ""
 
 
 def machinery() -> None:
@@ -4450,39 +4469,226 @@ AGENTS_POINTER = ("This project runs Concept-Driven Development. Read "
                   "they bind every session, whichever CLI runs it.\n")
 
 
+# 8.3.1: the order `init` asks in, roles then the audit tier.
+INIT_MODEL_KEYS = ("planner", "generator", "evaluator", "evaluator_audit",
+                   "monitor")
+INIT_BUDGETS = (("max_iterations", "loop iterations"),
+                ("max_wall_hours", "hours of driver runtime"))
+
+
+def asks_allowed(argv: list) -> bool:
+    """`init` interviews only a person at a terminal (not --yes)."""
+    return "--yes" not in argv and sys.stdin.isatty()
+
+
+def ask(question: str, default: str = "") -> str:
+    """One `init` question. Enter keeps `default`; "-" answers ""."""
+    try:
+        got = input(f"  {question} [{default}]: " if default
+                    else f"  {question}: ").strip()
+    except EOFError:
+        print()
+        return default
+    return "" if got == "-" else (got or default)
+
+
+def positive_number(text: str):
+    """`text` as a number > 0 (an int when whole), or None."""
+    try:
+        v = float(text)
+    except ValueError:
+        return None
+    if not (math.isfinite(v) and v > 0):
+        return None
+    return int(v) if v == int(v) else v
+
+
+def model_backends(models) -> list:
+    """The CLIs these models (over the built-in defaults) would run on."""
+    models = models if isinstance(models, dict) else {}
+    out = []
+    for key in INIT_MODEL_KEYS:
+        role = key.split("_")[0]
+        b = split_model(models.get(key) or models.get(role)
+                        or DEFAULT_MODELS[role])[0]
+        if b not in out:
+            out.append(b)
+    return out
+
+
+def init_interview(cfg: dict, zone: str, tools: list) -> tuple:
+    """Ask for every key of `.claude/cdd.json`; return (cfg, zone, tools).
+
+    8.3.1: init wrote the time zone and nothing else, so a new user met
+    `models`, `effort` and `budgets` only by reading the README and
+    hand-editing JSON. Enter keeps what is shown. An answer equal to the
+    built-in default is not written, so a later framework release can
+    still move that default; "-" clears a value set earlier.
+    """
+    cfg = json.loads(json.dumps(cfg))
+    print("Project defaults for .claude/cdd.json. Enter keeps the value "
+          "in [brackets]; '-' clears one set earlier.")
+    while True:
+        zone = ask("time zone (IANA name: Asia/Taipei, Europe/Berlin, UTC; "
+                   "'-' = the machine's)", zone)
+        try:
+            if zone:
+                ZoneInfo(zone)
+            break
+        except Exception:
+            print(f"    {zone!r} is not an IANA zone name")
+    while True:
+        got = [t.strip() for t in ask(
+            f"CLIs your roles run on ({', '.join(BACKENDS)})",
+            ",".join(tools)).split(",") if t.strip()]
+        if got and all(t in BACKENDS for t in got):
+            tools = got
+            break
+        print(f"    name one or more of: {', '.join(BACKENDS)}")
+
+    models = dict(cfg.get("models") or {})
+    effort = dict(cfg.get("effort") or {})
+    print("  Models: a full Claude ID (claude-opus-5-5), or cursor:<model> / "
+          "agy:<model> exactly as `agent --list-models` / `agy models` "
+          "print it.")
+    for key in INIT_MODEL_KEYS:
+        role = key.split("_")[0]
+        builtin = DEFAULT_MODELS.get(key, f"same as {role}")
+        while True:
+            m = ask(f"{key} model", models.get(key, builtin))
+            if m in ("", builtin):
+                models.pop(key, None)
+                break
+            if not model_problem(m):
+                models[key] = m
+                break
+            print(f"    {model_problem(m)}")
+        backend = split_model(models.get(key) or models.get(role)
+                              or DEFAULT_MODELS[role])[0]
+        if backend not in tools:
+            tools.append(backend)
+            print(f"    (added {backend} to the CLIs)")
+        if backend == "cursor":         # Cursor's effort is in the model ID
+            effort.pop(key, None)
+            continue
+        builtin = DEFAULT_EFFORT.get(key, f"same as {role}")
+        while True:
+            e = ask(f"{key} effort ({'/'.join(EFFORT_LEVELS)})",
+                    effort.get(key, builtin))
+            if e in ("", builtin):
+                effort.pop(key, None)
+                break
+            if e in EFFORT_LEVELS:
+                effort[key] = e
+                break
+            print(f"    one of: {', '.join(EFFORT_LEVELS)}")
+
+    budgets = dict(cfg.get("budgets") or {})
+    unmetered = [b for b in model_backends(models) if b not in METERED]
+    print("  Budgets fill what a goal.json leaves out (max_usd stays in "
+          "each goal.json).")
+    for k, what in INIT_BUDGETS:
+        need = k == "max_iterations" and unmetered
+        note = (f"; {'/'.join(unmetered)} report no cost, so a loop needs "
+                f"it here or in its goal.json" if need else "")
+        while True:
+            got = ask(f"{k} -- {what}{note}", str(budgets.get(k, "")))
+            if not got:
+                budgets.pop(k, None)
+                if need:
+                    print("    left empty: every goal.json must set it")
+                break
+            v = positive_number(got)
+            if v is not None:
+                budgets[k] = v
+                break
+            print("    a number > 0")
+    while True:
+        got = ask("gate_remind_hours -- hours between reminders while a "
+                  "gate waits", str(cfg.get("gate_remind_hours", 4)))
+        remind = positive_number(got) if got else 4
+        if remind is not None:
+            break
+        print("    a number > 0")
+
+    for k, v in (("models", models), ("effort", effort),
+                 ("budgets", budgets)):
+        if v:
+            cfg[k] = v
+        else:
+            cfg.pop(k, None)
+    if remind == 4:
+        cfg.pop("gate_remind_hours", None)
+    else:
+        cfg["gate_remind_hours"] = remind
+    return cfg, zone, tools
+
+
 def phase_init(argv: list) -> None:
-    """`loop.py init [--timezone Z] [--tools claude,cursor,agy] [--force]`
+    """`loop.py init [--timezone Z] [--tools claude,cursor,agy] [--yes]
+    [--force]`
 
     Writes `.claude/cdd.json` (the project's defaults) and, for each
     non-Claude CLI named, the file that wires the authority hook into
     it, plus an AGENTS.md pointer to CLAUDE.md -- the file those CLIs
-    read. Never overwrites a file it did not write unless --force; an
-    existing AGENTS.md is appended to, once.
+    read. An existing AGENTS.md is appended to, once.
+
+    8.3.1, from walking it as a new user: at a terminal it asks for every
+    key (init_interview; --yes or a pipe skips that); it UPDATES an
+    existing cdd.json key by key -- --force had rewritten the file to the
+    time zone alone, deleting the models and budgets set in it, and now
+    only replaces a hook file or a cdd.json that does not parse; and it
+    checks each CLI the way `start` will, so a missing `agy` or a logged-
+    out `agent` shows up here, not at the first loop. A failed check
+    still writes the files and exits 1.
     """
     def opt(name, default=""):
         return argv[argv.index(name) + 1] \
             if name in argv and argv.index(name) + 1 < len(argv) else default
     force = "--force" in argv
-    zone = opt("--timezone") or system_zone()
+    cfg_path = ROOT / ".claude" / "cdd.json"
+    cur = load(cfg_path, None) if cfg_path.exists() else {}
+    if not isinstance(cur, dict):
+        if not force:
+            die(".claude/cdd.json does not parse. Fix it, or rerun with "
+                "--force to start it afresh.")
+        cur = {}
+    zone = opt("--timezone") or str(cur.get("timezone") or "") \
+        or system_zone()
     if zone:
         try:
             ZoneInfo(zone)
         except Exception:
             die(f"--timezone {zone!r} is not an IANA zone name")
-    tools = [t for t in opt("--tools", "claude").split(",") if t]
-    unknown = [t for t in tools if t not in BACKENDS]
-    if unknown:
-        die(f"--tools: unknown {', '.join(unknown)} (known: "
-            f"{', '.join(BACKENDS)})")
-    wrote = []
-    cfg_path = ROOT / ".claude" / "cdd.json"
-    if cfg_path.exists() and not force:
-        print(f"kept {cfg_path.relative_to(ROOT)} (exists; --force "
-              f"replaces it)")
+    if "--tools" in argv:
+        tools = [t for t in opt("--tools").split(",") if t]
     else:
+        tools = ["claude"] + [
+            b for b in HOOK_WIRING
+            if (ROOT / HOOK_WIRING[b][0]).exists()
+            or b in model_backends(cur.get("models"))]
+    unknown = [t for t in tools if t not in BACKENDS]
+    if unknown or not tools:
+        die(f"--tools: unknown {', '.join(unknown) or '(none named)'} "
+            f"(known: {', '.join(BACKENDS)})")
+    cfg = json.loads(json.dumps(cur))
+    if asks_allowed(argv):
+        cfg, zone, tools = init_interview(cfg, zone, tools)
+    elif "--yes" not in argv:
+        print("(not a terminal: no questions asked -- the keys are in "
+              "README, \".claude/cdd.json\")")
+    if zone:
+        cfg["timezone"] = zone
+    else:
+        cfg.pop("timezone", None)
+
+    wrote = []
+    if cfg != cur or not cfg_path.exists():
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
-        save(cfg_path, {"timezone": zone} if zone else {})
-        wrote.append(".claude/cdd.json")
+        save(cfg_path, cfg)
+        wrote.append(".claude/cdd.json" + (" (updated)" if cur else ""))
+    else:
+        print("kept .claude/cdd.json (unchanged)")
     for t in tools:
         if t == "claude":
             continue
@@ -4509,6 +4715,32 @@ def phase_init(argv: list) -> None:
     if wrote:
         print("wrote " + ", ".join(wrote) + "\nCommit them: a loop runs in "
               "a worktree made from the branch, and reads them there.")
+
+    print("checks (what `start` will check):")
+    failed = [f"cdd.json: {p}" for p in project_cfg_problems()]
+    for p in failed:
+        print(f"  {p}")
+    for t in tools:
+        if t == "claude":
+            why = cli_problem() or hook_selftest("")
+        else:
+            why = backend_problem(t) or wiring_problem(t) \
+                or hook_selftest(t)
+        print(f"  {t}: " + (f"NOT READY -- {why}" if why else "ok"))
+        if why:
+            failed.append(t)
+    unmetered = [b for b in BACKENDS if b not in METERED and (
+        b in tools or b in model_backends(cfg.get("models")))]
+    budgets = cfg.get("budgets")
+    if unmetered and not (isinstance(budgets, dict)
+                          and budgets.get("max_iterations")):
+        print(f"  note: {'/'.join(unmetered)} report no cost -- a loop with "
+              f"a role on them needs budgets.max_iterations, here or in "
+              f"its goal.json")
+    if failed:
+        print("The files are written; `start` refuses until the NOT READY "
+              "lines are fixed. Rerun `init` to check again.")
+        sys.exit(1)
 
 
 # ---------- start: worktree + tmux + go --------------------------------

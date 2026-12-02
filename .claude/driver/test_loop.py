@@ -8059,17 +8059,126 @@ class TestProjectConfig(DriverCase):
         cfg["effort"] = {"generator": "low"}          # goal.json wins
         self.assertEqual(loop.session_choice(cfg, "generator")[2], "low")
 
-    def test_init_writes_the_file_and_never_clobbers_it(self):
-        with contextlib.redirect_stdout(io.StringIO()):
-            loop.phase_init(["init", "--timezone", "Europe/Berlin"])
+
+
+class TestInit(DriverCase):
+    """8.3.1, from walking `init` as a new user: it wrote the time zone
+    only, --force wiped every other key, and a missing or logged-out CLI
+    surfaced only at the first `start`."""
+
+    def setUp(self):
+        super().setUp()
+        for n in ("cli_problem", "backend_problem", "asks_allowed", "ask"):
+            self.addCleanup(setattr, loop, n, getattr(loop, n))
+        loop.cli_problem = lambda: ""
+        loop.backend_problem = lambda b: ""
+        loop.asks_allowed = lambda argv: False
+        self.asked = []
+
+    def init(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            loop.phase_init(["init", *args])
+        return out.getvalue()
+
+    def answers(self, table):
+        """Answer `init`'s questions from {prefix: [answers...]}; anything
+        else gets Enter."""
+        loop.asks_allowed = lambda argv: "--yes" not in argv
+
+        def ask(q, default=""):
+            self.asked.append(q)
+            for prefix, queue in table.items():
+                if q.startswith(prefix) and queue:
+                    got = queue.pop(0)
+                    return "" if got == "-" else (got or default)
+            return default
+        loop.ask = ask
+
+    def cdd(self, obj):
+        (self.tmp / ".claude" / "cdd.json").write_text(json.dumps(obj))
+
+    def test_a_flag_updates_its_key_and_force_never_drops_the_rest(self):
+        self.init("--timezone", "Europe/Berlin")
         self.assertEqual(loop.project_cfg(), {"timezone": "Europe/Berlin"})
-        with contextlib.redirect_stdout(io.StringIO()):
-            loop.phase_init(["init", "--timezone", "UTC"])
+        self.cdd({"timezone": "Europe/Berlin",
+                  "models": {"evaluator": "claude-sonnet-5-5"},
+                  "budgets": {"max_iterations": 30}})
+        self.init()                                 # no flag: zone kept
         self.assertEqual(loop.project_cfg()["timezone"], "Europe/Berlin")
-        with contextlib.redirect_stdout(io.StringIO()):
-            loop.phase_init(["init", "--timezone", "UTC", "--force"])
-        self.assertEqual(loop.project_cfg()["timezone"], "UTC")
+        self.init("--timezone", "UTC", "--force")
+        self.assertEqual(loop.project_cfg(), {
+            "timezone": "UTC", "models": {"evaluator": "claude-sonnet-5-5"},
+            "budgets": {"max_iterations": 30}})
+        self.assertIn("unchanged", self.init("--timezone", "UTC"))
+
+    def test_a_file_that_does_not_parse_needs_force(self):
+        (self.tmp / ".claude" / "cdd.json").write_text("{oops")
+        with self.assertRaises(SystemExit), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.init()
+        self.init("--force", "--timezone", "UTC")
+        self.assertEqual(loop.project_cfg(), {"timezone": "UTC"})
+
+    def test_the_interview_writes_only_what_differs_from_the_builtins(self):
+        self.answers({"time zone": ["Asia/Taipei"], "CLIs": ["claude"],
+                      "evaluator model": ["cursor:grok-4.7-high"],
+                      "evaluator_audit model": ["agy:gemini-4-hydrogen-high"],
+                      "generator effort": ["high"],
+                      "planner effort": ["high"],          # = built-in
+                      "max_iterations": ["25"]})
+        out = self.init()
+        self.assertEqual(loop.project_cfg(), {
+            "timezone": "Asia/Taipei",
+            "models": {"evaluator": "cursor:grok-4.7-high",
+                       "evaluator_audit": "agy:gemini-4-hydrogen-high"},
+            "effort": {"generator": "high"},
+            "budgets": {"max_iterations": 25}})
         self.assertEqual(loop.project_cfg_problems(), [])
+        for b in ("cursor", "agy"):                 # added and wired
+            self.assertEqual(loop.wiring_problem(b), "", b)
+        self.assertNotIn("evaluator effort", " ".join(self.asked))
+        self.assertIn("agy: ok", out)
+
+    def test_bad_answers_are_asked_again_and_dash_clears(self):
+        self.cdd({"models": {"planner": "claude-sonnet-5-5"},
+                  "gate_remind_hours": 2})
+        self.answers({"time zone": ["Mars/Olympus", "UTC"],
+                      "CLIs": ["copilot", "claude"],
+                      "planner model": ["-"],
+                      "generator model": ["opus", "claude-opus-5-5"],
+                      "monitor effort": ["huge", "medium"],
+                      "max_wall_hours": ["soon", "12"],
+                      "gate_remind_hours": ["0", "4"]})
+        self.init()
+        self.assertEqual(loop.project_cfg(), {
+            "timezone": "UTC", "models": {"generator": "claude-opus-5-5"},
+            "effort": {"monitor": "medium"},
+            "budgets": {"max_wall_hours": 12}})
+
+    def test_an_unmetered_role_says_max_iterations_is_needed(self):
+        self.answers({"evaluator model": ["agy:gemini-4-hydrogen-high"],
+                      "max_iterations": ["many", ""]})
+        out = self.init()
+        self.assertNotIn("budgets", loop.project_cfg())
+        self.assertIn("every goal.json must set it", out)
+        q = [q for q in self.asked if q.startswith("max_iterations")]
+        self.assertEqual(len(q), 2)
+        self.assertIn("agy report no cost", q[0])
+
+    def test_a_cli_that_is_not_ready_is_named_and_exits_1(self):
+        loop.backend_problem = lambda b: (
+            "A role runs on agy, and `agy` is not on PATH." if b == "agy"
+            else "")
+        out = io.StringIO()
+        with self.assertRaises(SystemExit) as cm, \
+                contextlib.redirect_stdout(out):
+            loop.phase_init(["init", "--yes", "--tools", "claude,agy"])
+        self.assertEqual(cm.exception.code, 1)
+        self.assertIn("agy: NOT READY", out.getvalue())
+        self.assertIn("claude: ok", out.getvalue())
+        self.assertEqual(loop.wiring_problem("agy"), "")   # still written
+        self.assertIn("max_iterations", out.getvalue())     # the note
 
 
 class TestModelIds(DriverCase):
@@ -8333,10 +8442,15 @@ class TestOtherCliWiring(DriverCase):
         loop.machinery()
 
     def test_init_wires_each_cli_and_points_agents_md_at_claude_md(self):
+        for n in ("cli_problem", "backend_problem"):
+            self.addCleanup(setattr, loop, n, getattr(loop, n))
+        loop.cli_problem = lambda: ""
+        loop.backend_problem = lambda b: ""
         (self.tmp / "AGENTS.md").write_text("# Ours\n")
         for _ in range(2):
             with contextlib.redirect_stdout(io.StringIO()):
-                loop.phase_init(["init", "--tools", "claude,cursor,agy"])
+                loop.phase_init(["init", "--yes", "--tools",
+                                 "claude,cursor,agy"])
         for b in ("cursor", "agy"):
             self.assertEqual(loop.wiring_problem(b), "", b)
         text = (self.tmp / "AGENTS.md").read_text()
