@@ -5,6 +5,17 @@ Reads the tool call from stdin (Claude Code PreToolUse JSON), decides
 allow/deny from the session's CDD role, and exits:
   0 = allow;  2 = DENY (stderr message is shown to the agent).
 
+8.3.0: two more CLIs call it, each wired in its own file and naming
+itself with `--via`:
+  --via cursor   `.cursor/hooks.json`, `"failClosed": true`. Same input
+                 shape as Claude's; the shell tool is `Shell`. An allow
+                 must print a JSON object, or failClosed blocks it.
+  --via agy      `.agents/hooks.json`. Input is `toolCall.name/args`;
+                 the answer is `{"decision": "deny" | "ask"}` on stdout.
+                 No CLAUDE_PROJECT_DIR: the root is the payload's
+                 workspace.
+Under either, a tool the hook cannot map is DENIED for a loop role.
+
 Role is set by the loop driver via env var CDD_ROLE
 (planner | generator | evaluator | monitor). Generator dispatches also
 set CDD_BOUNDARY (comma-separated path prefixes, relative to repo
@@ -36,13 +47,27 @@ from zoneinfo import ZoneInfo
 import json
 import os
 import re
+import shlex
 import sys
-
-TZ = ZoneInfo("Asia/Taipei")  # v8.1.17: one clock everywhere
 
 # What the current call was trying to do, for the denial log. Set by
 # main() before any decision is taken.
 CALL_SUMMARY = ""
+
+# 8.3.0: which CLI called (`--via cursor|agy`); "" is Claude Code.
+VIA = ""
+
+
+def clock_tz():
+    """v8.1.17: one clock everywhere. 8.3.0: the project's own --
+    `.claude/cdd.json` "timezone", else the system's. It was hard-wired
+    to Asia/Taipei, the maintainer's zone."""
+    root = os.environ.get("CLAUDE_PROJECT_DIR", os.getcwd())
+    try:
+        with open(os.path.join(root, ".claude", "cdd.json")) as fh:
+            return ZoneInfo(json.load(fh)["timezone"])
+    except Exception:
+        return None                 # datetime.now(None).astimezone()
 
 
 def log_denial(msg: str, net: str = "-", token: str = "-") -> None:
@@ -67,7 +92,10 @@ def log_denial(msg: str, net: str = "-", token: str = "-") -> None:
             return                     # not a real tree: leave no litter
         d = os.path.join(root, "logs")
         os.makedirs(d, exist_ok=True)
-        stamp = datetime.datetime.now(TZ).isoformat(timespec="seconds")
+        tz = clock_tz()
+        stamp = (datetime.datetime.now(tz) if tz else
+                 datetime.datetime.now().astimezone()
+                 ).isoformat(timespec="seconds")
         # v8.1.16: ONE LINE PER RECORD. A multi-line Bash command put
         # its newlines into the log, and the driver's denials_seen()
         # counts lines -- so one denial of a three-line batch was
@@ -101,12 +129,85 @@ def log_denial(msg: str, net: str = "-", token: str = "-") -> None:
 
 def deny(msg: str, net: str = "-", token: str = "-") -> None:
     log_denial(msg, net, token)
-    print(f"CDD authority: DENIED. {msg} "
-          f"(role={os.environ.get('CDD_ROLE')}; see "
-          f".claude/rules/phase-authority.md). If this blocks your "
-          f"ticket, STOP and report — do not work around it.",
-          file=sys.stderr)
+    text = (f"CDD authority: DENIED. {msg} "
+            f"(role={os.environ.get('CDD_ROLE')}; see "
+            f".claude/rules/phase-authority.md). If this blocks your "
+            f"ticket, STOP and report — do not work around it.")
+    if VIA == "agy":
+        # agy reads its answer from stdout; a non-zero exit is "the hook
+        # failed" -- blocked too, but the agent would not see why.
+        print(json.dumps({"decision": "deny", "reason": text}))
+        sys.exit(3)                     # run() turns this into exit 0
+    print(text, file=sys.stderr)
     sys.exit(2)
+
+
+# 8.3.0: other CLIs' tools, in Claude's terms. A name in READ_ONLY is
+# allowed; one mapped here is decided as the Claude tool it names; any
+# other name is denied to a loop role (fail closed: a tool nobody has
+# looked at may write). Names measured with cli_contract.sh, Cursor
+# 2026.12.01 and agy 1.5.21.
+SHELL_TOOLS = {"Shell": ("command", "cwd"),
+               "run_command": ("CommandLine", "Cwd")}
+WRITE_TOOLS = {
+    # Cursor writes edits through `Write` and deletes through `Delete`.
+    "StrReplace": "Edit", "Delete": "Write", "EditNotebook": "NotebookEdit",
+    "write_file": "Write", "write_to_file": "Write", "edit_file": "Edit",
+    "replace_file_content": "Edit", "multi_replace_file_content": "Edit",
+    "sed_file": "Edit", "notebook_edit": "NotebookEdit",
+    "delete_file": "Write",
+}
+PATH_KEYS = ("file_path", "notebook_path", "target_notebook", "path",
+             "Path", "TargetFile", "AbsolutePath", "FilePath", "File",
+             "NotebookPath")
+READ_ONLY = {
+    # Cursor
+    "Read", "Grep", "Glob", "LS", "ListDir", "ReadLints", "SemanticSearch",
+    "CodebaseSearch", "FileSearch", "WebSearch", "WebFetch", "Fetch",
+    "TodoWrite", "ReadFile",
+    # agy
+    "view_file", "view_file_outline", "view_code_item", "list_dir",
+    "grep_search", "find_by_name", "codebase_search", "command_status",
+    "read_terminal", "read_url_content", "search_web", "read_resource",
+    "list_resources", "wait", "wait_5_seconds", "finish", "ask_question",
+    "list_permissions",
+    # agy under gemini-4-hydrogen reads with `read_file` (14 denials in
+    # the 8.3.0 toy run's four audits, every one a read)
+    "read_file", "list_directory",
+}
+CLAUDE_TOOLS = ("Bash", "Write", "Edit", "MultiEdit", "NotebookEdit")
+
+
+def as_claude_call(call):
+    """(tool_name, tool_input) in Claude's terms, from any caller's
+    payload; ("", {}) for a read-only tool; (None, name) for a tool the
+    hook does not know."""
+    if VIA == "agy" and isinstance(call, dict) and "toolCall" in call:
+        tc = call.get("toolCall") or {}
+        name, args = tc.get("name", ""), tc.get("args") or {}
+        root = (call.get("workspacePaths") or [None])[0] or call.get("cwd")
+        if isinstance(root, str) and root:
+            os.environ["CLAUDE_PROJECT_DIR"] = root
+    else:
+        name, args = call.get("tool_name", ""), call.get("tool_input")
+    if not isinstance(args, dict):
+        return name, args               # malformed: main() denies it
+    if name in SHELL_TOOLS:
+        key, cwd_key = SHELL_TOOLS[name]
+        cmd, cwd = args.get(key, ""), args.get(cwd_key) or ""
+        if isinstance(cwd, str) and cwd and isinstance(cmd, str):
+            cmd = f"cd {shlex.quote(cwd)} && {cmd}"   # follow_cd() reads it
+        return "Bash", {"command": cmd}
+    if name in WRITE_TOOLS:
+        path = next((args[k] for k in PATH_KEYS if k in args), None)
+        if path is None:
+            return None, name
+        return WRITE_TOOLS[name], {"file_path": path}
+    if name in CLAUDE_TOOLS or VIA == "":
+        return name, args
+    if name in READ_ONLY:
+        return "", {}
+    return None, name
 
 
 # Files no agent session may ever write (user- or driver-owned).
@@ -754,7 +855,17 @@ def main() -> None:
     except Exception:
         CALL_SUMMARY = "(unreadable hook input)"
         deny("The hook could not read this tool call.", net="input")
-    tin = call.get("tool_input") if isinstance(call, dict) else None
+    if not isinstance(call, dict):
+        CALL_SUMMARY = "(malformed hook input) " + raw_in[:200]
+        deny("The hook could not read this tool call.", net="input")
+    tool, tin = as_claude_call(call)                       # 8.3.0
+    if tool is None:
+        CALL_SUMMARY = f"{tin}: (unmapped tool) " + raw_in[:200]
+        deny(f"Tool '{tin}' is not one the CDD hook knows; a loop role "
+             f"may not use it under {VIA or 'this CLI'}.",
+             net="tool", token=str(tin))
+    if tool == "":
+        sys.exit(0)                     # a read-only tool
     tin = {} if tin is None else tin
     path_arg = tin.get("file_path", tin.get("notebook_path", "")) \
         if isinstance(tin, dict) else None
@@ -763,7 +874,6 @@ def main() -> None:
             or not isinstance(path_arg, str):
         CALL_SUMMARY = "(malformed hook input) " + raw_in[:200]
         deny("The hook could not read this tool call.", net="input")
-    tool = call.get("tool_name", "")
     CALL_SUMMARY = (f"{tool}: " + str(tin.get("command")
                                       or tin.get("file_path")
                                       or tin.get("notebook_path") or ""))
@@ -907,5 +1017,46 @@ def main() -> None:
     sys.exit(0)
 
 
+def run(argv: list) -> None:
+    """Entry point. 8.3.0: `--via cursor|agy` names the calling CLI.
+
+    Every allow under `--via` prints a JSON object, the CLI's "no
+    opinion", so an interactive session keeps its own permission rules:
+    `{}` to Cursor (whose failClosed blocks an allow that prints
+    nothing), `{"decision": "ask"}` to agy (which reads `{}` as a
+    denial; `ask` runs the tool under --dangerously-skip-permissions).
+    Under Cursor the hook is also reached through `.claude/settings.json`
+    (Cursor loads Claude's hooks, but ignores `onFailure`); that call
+    stands aside when `.cursor/hooks.json` wires the hook, so a call is
+    decided -- and a denial logged -- once.
+    """
+    global VIA
+    if "--via" in argv:
+        i = argv.index("--via")
+        VIA = argv[i + 1] if i + 1 < len(argv) else ""
+        # agy runs a hook in the directory holding hooks.json
+        if VIA == "agy" and "CLAUDE_PROJECT_DIR" not in os.environ \
+                and os.path.basename(os.getcwd()) == ".agents":
+            os.environ["CLAUDE_PROJECT_DIR"] = os.path.dirname(os.getcwd())
+    elif os.environ.get("CURSOR_VERSION"):
+        root = os.environ.get("CLAUDE_PROJECT_DIR", os.getcwd())
+        try:
+            with open(os.path.join(root, ".cursor", "hooks.json")) as fh:
+                if "enforce_authority.py" in fh.read():
+                    sys.exit(0)
+        except OSError:
+            pass
+    try:
+        main()
+    except SystemExit as done:
+        if done.code == 3:                  # agy denial, already printed
+            sys.exit(0)
+        if done.code in (0, None) and VIA == "cursor":
+            print("{}")
+        elif done.code in (0, None) and VIA == "agy":
+            print(json.dumps({"decision": "ask"}))
+        raise
+
+
 if __name__ == "__main__":
-    main()
+    run(sys.argv[1:])

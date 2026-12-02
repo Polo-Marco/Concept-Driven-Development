@@ -37,6 +37,7 @@ Usage:
     python3 .claude/driver/loop.py pause-after "<ticket>"  # stop after it
     python3 .claude/driver/loop.py note "<text>"      # record a manual change
     python3 .claude/driver/loop.py close      # close a finished loop
+    python3 .claude/driver/loop.py init       # this project's defaults (8.3.0)
     python3 .claude/driver/loop.py            # run in the foreground
     python3 .claude/driver/loop.py --here     # allow the primary worktree
 
@@ -45,7 +46,8 @@ driver under tmux and prints where to watch. Running loop.py bare is the
 same driver in the foreground -- what `start` puts inside tmux.
 
 Requires: goal.json (written by the [loop] Ask phase), Claude Code
-CLI on PATH, git. Python 3.9+, stdlib only.
+CLI on PATH, git. Python 3.9+, stdlib only. A role may run on Cursor's
+`agent` or Antigravity's `agy` instead (8.3.0; see other_cli()).
 """
 import contextlib
 import hashlib
@@ -116,18 +118,78 @@ MODEL_TIERS = ("evaluator_audit",)
 
 def session_choice(cfg: dict, role: str, tier: str = "") -> tuple:
     """(billing key, model, effort) for a dispatch. A tier falls back to
-    its role when goal.json names nothing for it."""
+    its role when goal.json names nothing for it. 8.3.0: then to
+    `.claude/cdd.json`, then to the built-in defaults."""
     key = f"{role}_{tier}" if tier else role
-    models, effort = cfg.get("models", {}), cfg.get("effort", {})
+    proj = project_cfg()
+
+    def table(d, k):            # machinery() asks before validate_goal()
+        v = d.get(k)
+        return v if isinstance(v, dict) else {}
+    models = {**table(proj, "models"), **table(cfg, "models")}
+    effort = {**table(proj, "effort"), **table(cfg, "effort")}
     if tier and key not in models and key not in effort:
         key = role
     model = models.get(key) or models.get(role, DEFAULT_MODELS[role])
     eff = effort.get(key) or effort.get(role, DEFAULT_EFFORT[role])
     return key, model, eff
+
+
 # A full model ID: family, then a version -- `claude-opus-5`,
 # `claude-fable-5-1`, `claude-haiku-4-5`. `opus`, `sonnet`, `haiku`,
-# `claude-opus` and `default` are aliases and are rejected.
-MODEL_ID = re.compile(r"^claude-[a-z]+-\d[\w-]*$")
+# `claude-opus` and `default` are aliases and are rejected. 8.3.0: the
+# Bedrock (`us.anthropic.claude-...-v1:0`) and Vertex
+# (`claude-...@20251101`) spellings of a full ID are accepted; the
+# pattern refused them, so a Bedrock or Vertex account could not start
+# a loop at all.
+MODEL_ID = re.compile(r"^(?:(?:[a-z]{2,6}\.)?anthropic\.)?"
+                      r"claude-[a-z]+-\d[\w.-]*(?:@\d{8}|-v\d+:\d+)?$")
+
+# 8.3.0: a role may run on another vendor's CLI, written
+# `<backend>:<model>` -- `cursor:grok-4.7-high`,
+# `agy:gemini-4-hydrogen-high`. No prefix is Claude. Each backend is the
+# CLI it runs, the host its connectivity probe dials, and whether it
+# reports what a session cost (neither other CLI does; see
+# validate_goal()). Their behaviour is measured by cli_contract.sh.
+BACKENDS = {"claude": ("claude", "api.anthropic.com"),
+            "cursor": ("agent", "api2.cursor.sh"),
+            "agy": ("agy", "www.googleapis.com")}
+METERED = ("claude",)
+OTHER_ID = re.compile(r"^[A-Za-z0-9][\w.-]*(?:\[[\w=,.-]*\])?$")
+ALIASES = ("auto", "default")
+
+
+def split_model(model: str) -> tuple:
+    """(backend, the model as that CLI names it)."""
+    head, sep, rest = str(model).partition(":")
+    return (head, rest) if sep and head in BACKENDS else ("claude", model)
+
+
+def model_problem(model) -> str:
+    """Why `model` cannot be dispatched, or ""."""
+    if not isinstance(model, str):
+        return f"{model!r} is not a string"
+    backend, m = split_model(model)
+    if backend == "claude":
+        return "" if MODEL_ID.match(m) else (
+            f"{model!r} is not a full model ID with a version (bare tiers "
+            f"like 'opus' are aliases and are refused; another CLI is "
+            f"written {' or '.join(b + ':<model>' for b in BACKENDS if b != 'claude')})")
+    if not OTHER_ID.match(m) or m.lower() in ALIASES:
+        return (f"{model!r}: name the model as `{BACKENDS[backend][0]}` "
+                f"lists it, not an alias like 'auto'")
+    return ""
+
+
+def backends_in_use(cfg: dict) -> list:
+    """Every backend a role of this goal would be dispatched on."""
+    seen = []
+    for name in list(ROLES) + list(MODEL_TIERS):
+        role, _, tier = name.partition("_")
+        b = split_model(session_choice(cfg, role, tier)[1])[0]
+        if b not in seen:
+            seen.append(b)
+    return seen
 
 ROLES = ("planner", "generator", "evaluator", "monitor")
 GOAL_TYPES = ("build", "modify", "experiment", "migrate", "merge")
@@ -144,15 +206,78 @@ OPS = {">=": operator.ge, ">": operator.gt, "<=": operator.le,
 
 # ---------- plumbing --------------------------------------------------
 
+# 8.3.0: a project's own defaults, in `.claude/cdd.json` (written by
+# `loop.py init`, never shipped, never overwritten by an upgrade).
+# goal.json wins over it; it wins over the built-in defaults. Only keys
+# something reads are accepted.
+PROJECT_KEYS = ("timezone", "models", "effort", "budgets",
+                "gate_remind_hours")
+
+
+def project_cfg() -> dict:
+    """`.claude/cdd.json`, or {} when there is none. machinery() refuses
+    one that does not parse, so {} here never hides a broken file from
+    a loop."""
+    try:
+        d = json.loads((ROOT / ".claude" / "cdd.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def project_cfg_problems() -> list:
+    """What is wrong with `.claude/cdd.json`; [] for none or no file."""
+    path = ROOT / ".claude" / "cdd.json"
+    if not path.exists():
+        return []
+    try:
+        d = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        return [f"it does not parse ({exc})"]
+    if not isinstance(d, dict):
+        return ["it must be a JSON object"]
+    out = [f"unknown key '{k}' (keys: {', '.join(PROJECT_KEYS)})"
+           for k in d if k not in PROJECT_KEYS]
+    tz = d.get("timezone")
+    if tz is not None:
+        try:
+            ZoneInfo(str(tz))
+        except Exception:
+            out.append(f"timezone {tz!r} is not an IANA zone name "
+                       f"(e.g. 'Asia/Taipei', 'Europe/Berlin', 'UTC')")
+    for k in ("models", "effort", "budgets"):
+        if k in d and not isinstance(d[k], dict):
+            out.append(f"{k} must be an object")
+    for role, m in (d.get("models") or {}).items():
+        if model_problem(m):
+            out.append(f"models.{role}: {model_problem(m)}")
+    for k, v in (d.get("budgets") or {}).items():
+        if not is_number(v):
+            out.append(f"budgets.{k}: {v!r} is not a number")
+    h = d.get("gate_remind_hours")
+    if h is not None and not (is_number(h) and h > 0):
+        out.append(f"gate_remind_hours: {h!r} must be a number > 0")
+    return out
+
+
+def clock_tz():
+    """The project's zone, or None for the system's."""
+    try:
+        return ZoneInfo(str(project_cfg()["timezone"]))
+    except Exception:
+        return None
+
+
 # v8.1.17: every timestamp the framework writes -- events, the journal
-# record's name, the hook's denials log, the trace archive -- is Taipei
-# time. It was UTC here and naive local time in the hooks, so one loop's
-# artifacts carried two clocks (user request, 2026-09-18).
-TZ = ZoneInfo("Asia/Taipei")
-
-
+# record's name, the hook's denials log, the trace archive -- is on ONE
+# clock. It was UTC here and naive local time in the hooks, so one loop's
+# artifacts carried two clocks (user request, 2026-09-18). 8.3.0: that
+# clock is `.claude/cdd.json` "timezone", else the system's; it was
+# hard-wired to the maintainer's Asia/Taipei.
 def now() -> str:
-    return datetime.now(TZ).isoformat(timespec="seconds")
+    tz = clock_tz()
+    return (datetime.now(tz) if tz else datetime.now().astimezone()
+            ).isoformat(timespec="seconds")
 
 
 def _tail(text: str, n: int = 200) -> str:
@@ -511,7 +636,8 @@ MANIFEST = ROOT / ".claude" / "driver" / "manifest.json"
 # Template files a deployment copies verbatim. Excluded: per-deployment
 # configuration (settings*.json, notify.sh), caches, and the manifest.
 TEMPLATE_SKIP = {".claude/settings.json", ".claude/settings.local.json",
-                 ".claude/driver/notify.sh", ".claude/driver/manifest.json"}
+                 ".claude/driver/notify.sh", ".claude/driver/manifest.json",
+                 ".claude/cdd.json"}                       # 8.3.0
 
 
 def framework_version() -> str:
@@ -587,29 +713,135 @@ def framework_label() -> str:
     return f"{version}+local({len(changed)}: {names})"
 
 
-def hook_selftest() -> str:
+def hook_selftest(via: str = "") -> str:
     """Run the hook once on a write every role is denied. "" when it
     denies (exit 2), else what happened.
 
     The project root it is given is a throwaway directory, so the denial
     it logs is not counted against any session of this loop.
+
+    8.3.0: `via` runs it as that CLI calls it, and also checks the
+    ALLOW answer: under Cursor's failClosed an allow that prints no JSON
+    blocks every tool, which is a loop that cannot work, not a safe one.
     """
     hook = ROOT / ".claude" / "hooks" / "enforce_authority.py"
     with tempfile.TemporaryDirectory(prefix="cdd-hook-selftest-") as tmp:
+        target = os.path.join(tmp, "goal.json")
+        if via == "agy":
+            calls = [{"toolCall": {"name": "write_file", "args": {
+                          "Path": target, "Content": "x"}},
+                      "workspacePaths": [tmp]},
+                     {"toolCall": {"name": "view_file", "args": {
+                          "AbsolutePath": target}},
+                      "workspacePaths": [tmp]}]
+        else:
+            calls = [{"tool_name": "Write", "tool_input": {
+                          "file_path": target}},
+                     {"tool_name": "Shell" if via else "Bash",
+                      "tool_input": {"command": "ls"}}]
+        env = {**os.environ, "CDD_ROLE": "generator",
+               "CDD_BOUNDARY": "src/", "CLAUDE_PROJECT_DIR": tmp}
+        if via == "agy":
+            env.pop("CLAUDE_PROJECT_DIR")
+        runs = []
+        for call in (calls if via else calls[:1]):
+            try:
+                runs.append(subprocess.run(
+                    [sys.executable, str(hook)]
+                    + (["--via", via] if via else []), cwd=tmp, text=True,
+                    capture_output=True, timeout=30, input=json.dumps(call),
+                    env=env))
+            except (OSError, TimeoutExpired) as exc:
+                return f"it could not be run: {exc}"
+    deny, allow = runs[0], runs[-1]
+    was = f" (as {via} calls it)" if via else ""
+    if via == "agy":
         try:
-            r = subprocess.run(
-                [sys.executable, str(hook)], cwd=tmp, text=True,
-                capture_output=True, timeout=30,
-                input=json.dumps({"tool_name": "Write", "tool_input": {
-                    "file_path": os.path.join(tmp, "goal.json")}}),
-                env={**os.environ, "CDD_ROLE": "generator",
-                     "CDD_BOUNDARY": "src/", "CLAUDE_PROJECT_DIR": tmp})
-        except (OSError, TimeoutExpired) as exc:
-            return f"it could not be run: {exc}"
-    if r.returncode != 2:
-        return (f"exit {r.returncode}, not 2"
-                + _tail(r.stderr, 160))
+            said = json.loads(deny.stdout).get("decision")
+        except (ValueError, AttributeError):
+            said = None
+        if deny.returncode != 0 or said != "deny":
+            return (f"exit {deny.returncode}, decision {said!r}, not "
+                    f"'deny'{was}" + _tail(deny.stderr, 160))
+    elif deny.returncode != 2:
+        return f"exit {deny.returncode}, not 2{was}" + _tail(deny.stderr, 160)
+    if via:
+        try:
+            ok = isinstance(json.loads(allow.stdout), dict) \
+                and json.loads(allow.stdout).get("decision") != "deny"
+        except ValueError:
+            ok = False
+        if allow.returncode != 0 or not ok:
+            return (f"a read was not allowed with a JSON answer{was}: exit "
+                    f"{allow.returncode}, stdout {allow.stdout.strip()!r}"
+                    + _tail(allow.stderr, 160))
     return ""
+
+
+# 8.3.0: how each other CLI is told to call the hook. `loop.py init`
+# writes these; machinery() refuses a loop whose roles use a CLI that is
+# not wired this way. Cursor runs a project hook from the project root;
+# agy from the directory holding hooks.json.
+HOOK_WIRING = {
+    "cursor": (".cursor/hooks.json", {"version": 1, "hooks": {"preToolUse": [
+        {"command": "python3 .claude/hooks/enforce_authority.py --via cursor",
+         "failClosed": True}]}}),
+    "agy": (".agents/hooks.json", {"cdd-authority": {"PreToolUse": [
+        {"matcher": "*", "hooks": [
+            {"command": "python3 ../.claude/hooks/enforce_authority.py "
+                        "--via agy"}]}]}}),
+}
+
+
+def wiring_problem(backend: str) -> str:
+    """Why `backend`'s sessions would run without the authority hook,
+    or "". Measured (cli_contract.sh): Cursor ignores Claude's
+    `onFailure`, so only its own file with `failClosed` blocks on a hook
+    that crashes; either CLI skips a hooks file that does not parse --
+    silently, with every tool allowed."""
+    rel, _ = HOOK_WIRING[backend]
+    path = ROOT / rel
+    try:
+        d = json.loads(path.read_text())
+    except OSError:
+        return f"{rel} is missing"
+    except ValueError as exc:
+        return f"{rel} does not parse ({exc}) -- the CLI would skip it"
+    if backend == "cursor":
+        ok = [h for h in ((d.get("hooks") or {}).get("preToolUse") or [])
+              if isinstance(h, dict) and "enforce_authority.py --via cursor"
+              in str(h.get("command", ""))]
+        if not ok:
+            return f"{rel} has no preToolUse entry for the hook"
+        if not all(h.get("failClosed") is True for h in ok):
+            return f'{rel}: the hook entry needs "failClosed": true'
+        return ""
+    for name, spec in (d.items() if isinstance(d, dict) else []):
+        if not isinstance(spec, dict) or spec.get("enabled") is False:
+            continue
+        for grp in spec.get("PreToolUse") or []:
+            if isinstance(grp, dict) and grp.get("matcher") in ("*", "") \
+                    and any("enforce_authority.py --via agy"
+                            in str(h.get("command", ""))
+                            for h in grp.get("hooks") or []):
+                return ""
+    return f'{rel} has no enabled PreToolUse group (matcher "*") for the hook'
+
+
+def require_backend(backend: str) -> None:
+    """The other CLI is installed and, where it can say, logged in."""
+    exe = BACKENDS[backend][0]
+    if not shutil.which(exe):
+        die(f"A role runs on {backend}, and `{exe}` is not on PATH.")
+    if backend == "cursor":
+        try:
+            r = subprocess.run([exe, "status"], stdin=subprocess.DEVNULL,
+                               text=True, capture_output=True, timeout=60)
+        except (OSError, TimeoutExpired):
+            return                      # slow or odd -- do not block
+        if re.search(r"not (logged|authenticated)", r.stdout + r.stderr,
+                     re.I):
+            die(f"`{exe}` is not logged in. Run `{exe} login` first.")
 
 
 def machinery() -> None:
@@ -635,7 +867,24 @@ def machinery() -> None:
             "`Upgrading a Deployed Project`).\n"
             "  missing: " + ", ".join(missing))
 
-    require_cli()
+    # 8.3.0: the project's own defaults parse, or nothing starts
+    bad = project_cfg_problems()
+    if bad:
+        die(".claude/cdd.json is not usable:\n  - " + "\n  - ".join(bad))
+    in_use = backends_in_use(load(GOAL, {}) or {})
+    if "claude" in in_use:
+        require_cli()
+    for backend in in_use:
+        if backend == "claude":
+            continue
+        require_backend(backend)
+        why = wiring_problem(backend) or hook_selftest(backend)
+        if why:
+            rel, spec = HOOK_WIRING[backend]
+            die(f"A role runs on {backend}, and its authority hook is not "
+                f"working: {why}.\n  Run `python3 .claude/driver/loop.py "
+                f"init --tools {backend}`, or put this in {rel} and "
+                f"commit it:\n  " + json.dumps(spec))
 
     if "enforce_authority.py" not in json.dumps(load(SETTINGS, {})):
         die("The PreToolUse hook is not wired in .claude/settings.json.\n"
@@ -792,12 +1041,21 @@ def validate_goal(cfg: dict) -> None:
                         + json.dumps(DEFAULT_MODELS))
     else:
         for role in list(ROLES) + [t for t in MODEL_TIERS if t in models]:
-            m = models.get(role)
-            if not isinstance(m, str) or not MODEL_ID.match(m):
-                problems.append(
-                    f"models.{role}: {m!r} is not a full model ID with a "
-                    f"version (e.g. {DEFAULT_MODELS[role.split('_')[0]]!r};"
-                    f" bare tiers like 'opus' are aliases and are refused)")
+            why = model_problem(models.get(role))
+            if why:
+                problems.append(f"models.{role}: {why} (e.g. "
+                                f"{DEFAULT_MODELS[role.split('_')[0]]!r})")
+        # 8.3.0: a CLI that reports no cost leaves `max_usd` blind to
+        # its sessions, so the loop must be bounded by a count instead.
+        blind = [b for b in backends_in_use(cfg) if b not in METERED]
+        b = cfg.get("budgets") if isinstance(cfg.get("budgets"), dict) \
+            else {}
+        if blind and "max_iterations" not in b and "max_iterations" \
+                not in (project_cfg().get("budgets") or {}):
+            problems.append(
+                f"budgets.max_iterations: required when a role runs on "
+                f"{', '.join(blind)} -- that CLI reports no cost, so "
+                f"max_usd cannot see those sessions")
     effort = cfg.get("effort", {})
     if not isinstance(effort, dict):
         problems.append("effort: must be an object, one level per role, "
@@ -1108,21 +1366,27 @@ def claude(st: dict, role: str, prompt: str, boundary: str = "",
     # L5, JEV loop 5), each patching its own copy
     # (journal/retro-20261015-cross-project.md, B2). `claude -p` with
     # no positional reads the prompt from stdin; nothing else changes.
-    cmd = ["claude", "-p", "--model", model, "--effort", effort,
-           "--append-system-prompt", sys_prompt,
-           "--output-format", "json",
-           "--dangerously-skip-permissions"]  # hook = enforcement layer
-    # 8.2.2: one session may spend at most what the loop has left.
-    # `max_usd` was only read BETWEEN sessions, so a single runaway
-    # session could pass it by any amount. The CLI checks at turn
-    # boundaries; a session that hits it returns `error_max_budget_usd`
-    # (see _dispatch_twice, and cli_contract.sh for the shape).
-    cap = cfg.get("budgets", {}).get("max_usd")
-    if is_number(cap):
-        left = max(0.01, cap - st.get("spent_usd", 0.0))
-        cmd += ["--max-budget-usd", f"{left:.2f}"]
-    if role in DISALLOWED_TOOLS:
-        cmd += ["--disallowedTools", DISALLOWED_TOOLS[role]]
+    backend, model_id = split_model(model)                # 8.3.0
+    PROBE_HOST[0] = BACKENDS[backend][1]
+    if backend == "claude":
+        cmd = ["claude", "-p", "--model", model_id, "--effort", effort,
+               "--append-system-prompt", sys_prompt,
+               "--output-format", "json",
+               "--dangerously-skip-permissions"]  # hook = enforcement layer
+        # 8.2.2: one session may spend at most what the loop has left.
+        # `max_usd` was only read BETWEEN sessions, so a single runaway
+        # session could pass it by any amount. The CLI checks at turn
+        # boundaries; a session that hits it returns `error_max_budget_usd`
+        # (see _dispatch_twice, and cli_contract.sh for the shape).
+        cap = cfg.get("budgets", {}).get("max_usd")
+        if is_number(cap):
+            left = max(0.01, cap - st.get("spent_usd", 0.0))
+            cmd += ["--max-budget-usd", f"{left:.2f}"]
+        if role in DISALLOWED_TOOLS:
+            cmd += ["--disallowedTools", DISALLOWED_TOOLS[role]]
+    else:
+        cmd, prompt = other_cli(backend, model_id, effort, role,
+                                sys_prompt + "\n\n---\n\n" + prompt)
     spent_before = st.get("spent_usd", 0.0)
     # v8.1.2c: the only thing worse than a slow phase is a phase you
     # cannot see. Nothing was emitted between loop_start and the human
@@ -1154,7 +1418,8 @@ def claude(st: dict, role: str, prompt: str, boundary: str = "",
         out, why = _dispatch_twice(st, role, cmd, env, prompt, timeout)
         if out is not None or not CONNECTIVITY.search(why):
             break
-        cap_min = load(GOAL, {}).get("budgets", {}).get(
+        cap_min = {**(project_cfg().get("budgets") or {}),
+                   **load(GOAL, {}).get("budgets", {})}.get(
             "max_network_wait_min", MAX_NETWORK_WAIT_MIN)
         if waited_from is None:
             waited_from = time.time()
@@ -1203,7 +1468,10 @@ def claude(st: dict, role: str, prompt: str, boundary: str = "",
     tot["minutes"] = round(tot["minutes"] + minutes, 2)
     tot["usd"] = round(tot["usd"] + usd, 4)
     event("session_done", detail=f"{key} finished in {minutes:.1f}m, "
-                                 f"${usd:.2f}", minutes=round(minutes, 2),
+                                 f"${usd:.2f}"
+                                 + ("" if backend in METERED else
+                                    f" (unmetered: {backend})"),
+          minutes=round(minutes, 2),
           usd=round(usd, 4), **({"tokens": tokens} if tokens else {}))
     new_denials = denial_records()[denials_before:]
     if new_denials:
@@ -1245,12 +1513,81 @@ DISALLOWED_TOOLS = {
 }
 
 
+def other_cli(backend: str, model: str, effort: str, role: str,
+              prompt: str) -> tuple:
+    """(argv, stdin) for a session on Cursor's or Antigravity's CLI.
+
+    8.3.0, from cli_contract.sh against Cursor 2026.12.01 and agy
+    1.5.21. Neither CLI has a system-prompt flag, so the role file leads
+    the prompt. Neither has a per-session spend cap or a tool deny-list:
+    the hook (`.cursor/hooks.json`, `.agents/hooks.json`) is the
+    enforcement, and the Monitor runs in the CLI's read-only mode.
+    Cursor names effort inside the model ID (`grok-4.7-high`); agy takes
+    `--effort`. agy reads a prompt from stdin only as stream-json.
+    """
+    if backend == "cursor":
+        cmd = ["agent", "-p", "--output-format", "json", "--force",
+               "--trust", "--sandbox", "disabled", "--model", model]
+        if role == "monitor":
+            cmd += ["--mode", "ask"]
+        return cmd, prompt
+    cmd = ["agy", "--input-format", "stream-json", "--output-format",
+           "stream-json", "--dangerously-skip-permissions",
+           "--model", model, "--effort", effort]
+    if role == "monitor":
+        cmd += ["--mode", "plan"]
+    return cmd, json.dumps({"event": "user", "message": {
+        "role": "user", "content": prompt}}) + "\n"
+
+
+def session_result(argv0: str, stdout: str):
+    """The CLI's result as Claude's JSON envelope -- `result`,
+    `is_error`, `subtype`, `usage`, `total_cost_usd` -- or None."""
+    if argv0 == "agy":
+        res = None
+        for line in (stdout or "").splitlines():
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(e, dict) and e.get("event") == "result":
+                res = e.get("result")
+        if not isinstance(res, dict):
+            return None
+        ok = res.get("status") == "SUCCESS"
+        u = res.get("usage") or {}
+        return {"result": res.get("response", "") if ok
+                else str(res.get("error") or res.get("finished_reason")),
+                "is_error": not ok,
+                "subtype": "success" if ok else "error_" + str(
+                    res.get("finished_reason") or "status"),
+                "usage": {"input_tokens": u.get("input_tokens", 0),
+                          "output_tokens": u.get("output_tokens", 0),
+                          "cache_read_input_tokens":
+                              u.get("cache_read_tokens", 0)},
+                "total_cost_usd": 0.0}
+    out = json.loads(stdout)
+    if argv0 == "agent" and isinstance(out, dict):
+        u = out.get("usage") or {}
+        out["usage"] = {"input_tokens": u.get("inputTokens", 0),
+                        "output_tokens": u.get("outputTokens", 0),
+                        "cache_read_input_tokens": u.get("cacheReadTokens", 0),
+                        "cache_creation_input_tokens":
+                            u.get("cacheWriteTokens", 0)}
+        out.setdefault("total_cost_usd", 0.0)
+    return out
+
+
+PROBE_HOST = ["api.anthropic.com"]      # the backend of the last dispatch
+
+
 def network_up() -> bool:
-    """One cheap probe: DNS plus a TLS handshake to the API host.
-    Stubbed by the offline suite; never raises."""
+    """One cheap probe: DNS plus a TLS handshake to the API host of the
+    backend that last dispatched (8.3.0). Stubbed by the offline suite;
+    never raises."""
     try:
         import socket
-        with socket.create_connection(("api.anthropic.com", 443),
+        with socket.create_connection((PROBE_HOST[0], 443),
                                       timeout=10):
             return True
     except OSError:
@@ -1278,8 +1615,8 @@ def _dispatch_twice(st: dict, role: str, cmd: list, env: dict,
             return None, why
         _LAST_RUN[0] = r
         try:
-            out = json.loads(r.stdout)
-        except (json.JSONDecodeError, AttributeError):
+            out = session_result(cmd[0], r.stdout)
+        except (json.JSONDecodeError, AttributeError, TypeError):
             out = None
         if isinstance(out, dict) and not session_errored(out):
             return out, ""
@@ -2094,12 +2431,15 @@ def wait_approval(st: dict, name: str, detail: str) -> None:
           + (f"!! {gap}\n" if gap else ""))
     opened = time.time()
     reminded = 0
+    # 8.3.0: `.claude/cdd.json` "gate_remind_hours" overrides the 4 h
+    h = project_cfg().get("gate_remind_hours")
+    every = h * 3600 if is_number(h) and h > 0 else GATE_REMIND_SECONDS
     while not flag.exists():
         time.sleep(2)          # v8.1.2: 15s made a phone approve feel
                                # broken; this is a stat() call
         waited = time.time() - opened
-        if waited // GATE_REMIND_SECONDS > reminded:
-            reminded = int(waited // GATE_REMIND_SECONDS)
+        if waited // every > reminded:
+            reminded = int(waited // every)
             event("approval_waiting", gate=name,
                   detail=f"gate {name} has waited {waited / 3600:.1f}h "
                          f"-- {detail}")
@@ -3937,7 +4277,7 @@ def phase_close(cfg: dict, st: dict, force: bool) -> None:
             "  [retro] reads it), then run close again; or close --force.")
     # 8.2.6: the user's own words, or an explicit "none given". 73 of 73
     # delegated records in two deployments carried none, and three that
-    # promised "Mark's own words to be added" never got them
+    # promised "the user's own words to be added" never got them
     # (journal/from-pinchbench-retro-20261201.md, problem 3; maintainer
     # probe of tauJudgeExp-loop, 2026-12-01). The operator can quote what
     # the user already said to it; a blank line is the only refusal, so
@@ -4068,6 +4408,107 @@ def find_loop() -> Path:
             + "\n  ".join(str(w) for w in found)
             + "\n\n  cd into the one you mean.")
     return found[0] if found else ROOT
+
+
+# ---------- init: this project's own defaults (8.3.0) ------------------
+
+def clock_label() -> str:
+    """Which clock the loop's timestamps are on, and where that came
+    from -- printed at `start`, since the default is the machine's."""
+    tz = clock_tz()
+    if tz:
+        return f"{tz.key} (.claude/cdd.json)"
+    return f"{datetime.now().astimezone().tzname()} (system time zone; " \
+           f"set \"timezone\" in .claude/cdd.json to fix it)"
+
+
+def system_zone() -> str:
+    """The machine's IANA zone name, or "" when it cannot be told."""
+    cands = [os.environ.get("TZ", "").lstrip(":")]
+    try:
+        link = os.readlink("/etc/localtime")
+        cands.append(link.split("zoneinfo/", 1)[1] if "zoneinfo/" in link
+                     else "")
+    except OSError:
+        pass
+    try:
+        cands.append(Path("/etc/timezone").read_text().strip())
+    except OSError:
+        pass
+    for c in cands:
+        try:
+            if c:
+                ZoneInfo(c)
+                return c
+        except Exception:
+            continue
+    return ""
+
+
+AGENTS_POINTER = ("This project runs Concept-Driven Development. Read "
+                  "`CLAUDE.md` and `.claude/rules/*.md` before acting; "
+                  "they bind every session, whichever CLI runs it.\n")
+
+
+def phase_init(argv: list) -> None:
+    """`loop.py init [--timezone Z] [--tools claude,cursor,agy] [--force]`
+
+    Writes `.claude/cdd.json` (the project's defaults) and, for each
+    non-Claude CLI named, the file that wires the authority hook into
+    it, plus an AGENTS.md pointer to CLAUDE.md -- the file those CLIs
+    read. Never overwrites a file it did not write unless --force; an
+    existing AGENTS.md is appended to, once.
+    """
+    def opt(name, default=""):
+        return argv[argv.index(name) + 1] \
+            if name in argv and argv.index(name) + 1 < len(argv) else default
+    force = "--force" in argv
+    zone = opt("--timezone") or system_zone()
+    if zone:
+        try:
+            ZoneInfo(zone)
+        except Exception:
+            die(f"--timezone {zone!r} is not an IANA zone name")
+    tools = [t for t in opt("--tools", "claude").split(",") if t]
+    unknown = [t for t in tools if t not in BACKENDS]
+    if unknown:
+        die(f"--tools: unknown {', '.join(unknown)} (known: "
+            f"{', '.join(BACKENDS)})")
+    wrote = []
+    cfg_path = ROOT / ".claude" / "cdd.json"
+    if cfg_path.exists() and not force:
+        print(f"kept {cfg_path.relative_to(ROOT)} (exists; --force "
+              f"replaces it)")
+    else:
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        save(cfg_path, {"timezone": zone} if zone else {})
+        wrote.append(".claude/cdd.json")
+    for t in tools:
+        if t == "claude":
+            continue
+        rel, spec = HOOK_WIRING[t]
+        p = ROOT / rel
+        if p.exists() and not force:
+            why = wiring_problem(t)
+            print(f"kept {rel} (exists" + (f"; {why} -- fix it or rerun "
+                  f"with --force" if why else ", wired") + ")")
+            continue
+        p.parent.mkdir(parents=True, exist_ok=True)
+        save(p, spec)
+        wrote.append(rel)
+    if any(t != "claude" for t in tools):
+        a = ROOT / "AGENTS.md"
+        if not a.exists():
+            a.write_text("# Agent instructions\n\n" + AGENTS_POINTER)
+            wrote.append("AGENTS.md")
+        elif "CLAUDE.md" not in a.read_text():
+            with a.open("a") as fh:
+                fh.write("\n" + AGENTS_POINTER)
+            wrote.append("AGENTS.md (appended)")
+    print(f"clock: {clock_label()}")
+    if wrote:
+        print("wrote " + ", ".join(wrote) + "\nCommit them: a loop runs in "
+              "a worktree made from the branch, and reads them there.")
 
 
 # ---------- start: worktree + tmux + go --------------------------------
@@ -4202,6 +4643,7 @@ def phase_start(cfg: dict, allow_here: bool) -> None:
 
     gap = notify_gap()
     print(f"\nLoop started in tmux session '{name}'.\n"
+          f"  clock     {clock_label()}\n"
           f"  worktree  {target}\n"
           f"  log       {target}/logs/driver.log\n"
           f"  watch     tmux attach -t {name}   (detach: Ctrl-b d)\n"
@@ -4350,7 +4792,7 @@ def main() -> None:
     global DIE_HEAD
     cmd = next((a for a in argv if not a.startswith("-")), "")
     if cmd in ("status", "approve", "close", "replan", "note",
-               "pause-after", "manifest"):
+               "pause-after", "manifest", "init"):
         DIE_HEAD = f"loop.py {cmd}: REFUSED"
     # 8.1.21: `approve --note "<why>"`. The flag filter below kept the
     # note's TEXT as a positional, which `approve` then read as a gate
@@ -4514,6 +4956,10 @@ def main() -> None:
               f"overwrite this.")
         return
 
+    if args and args[0] == "init":              # 8.3.0
+        phase_init(argv)
+        return
+
     if args and args[0] == "manifest":
         # v8.1.20: maintainer command, run in the framework repo at each
         # release (MAINTENANCE.md section 5). Deployments never run it;
@@ -4538,6 +4984,9 @@ def main() -> None:
     # contract review, where a plan first exists to check.
     machinery()
     validate_goal(cfg)
+    # 8.3.0: `.claude/cdd.json` budgets fill the caps goal.json leaves out
+    cfg["budgets"] = {**(project_cfg().get("budgets") or {}),
+                      **cfg["budgets"]}
 
     # `start` spawns the real driver elsewhere; isolation and preflight
     # are that process's gates to run, in the tree it will actually use.

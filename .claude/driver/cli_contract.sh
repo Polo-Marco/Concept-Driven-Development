@@ -4,6 +4,8 @@
 # any release that touches claude() or .claude/settings.json.
 #
 #   ./cli_contract.sh [work-dir]        # default: a fresh mktemp dir
+#   ./cli_contract.sh cursor|agy [work-dir]   # 8.3.0: another CLI as a
+#                                             # role backend (below)
 #
 # Nine short haiku sessions, well under $1 in total. Each case gets its
 # own empty directory and its own .claude/settings.json; the prompt goes
@@ -18,6 +20,106 @@
 #     with subtype error_max_budget_usd     outspend what the loop has left
 #   --disallowedTools takes these names   claude(): DISALLOWED_TOOLS
 set -uo pipefail
+
+BACKEND=claude
+case "${1:-}" in cursor|agy|claude) BACKEND="$1"; shift ;; esac
+HERE="$(cd "$(dirname "$0")" && pwd)"
+HOOKSRC="$HERE/../hooks/enforce_authority.py"
+
+if [ "$BACKEND" != claude ]; then
+# ---- 8.3.0: Cursor's `agent` / Antigravity's `agy` -------------------
+# Each case is a git repo holding the REAL hook and the wiring
+# `loop.py init --tools <cli>` writes (HOOK_WIRING), driven the way
+# other_cli() drives the CLI. What the driver depends on:
+#   the hook is called, and its JSON allow lets a write through
+#   a role's write outside its authority is denied (shell + write tool)
+#   a hook that crashes / is missing / prints garbage BLOCKS
+#   the prompt arrives on stdin; the result envelope parses
+# Measured 2026-12-02 (Cursor 2026.12.01, agy 1.5.21): all hold with
+# the file wiring; Cursor ignores `onFailure` in .claude/settings.json.
+BASE="${1:-$(mktemp -d -t cdd-cli-contract-XXXXXX)}"
+mkdir -p "$BASE"; FAILED=0
+if [ "$BACKEND" = cursor ]; then
+  MODEL="${CDD_CONTRACT_MODEL:-grok-4.7-low}"
+  echo "agent $(agent --version 2>/dev/null) -- cases under $BASE"
+else
+  MODEL="${CDD_CONTRACT_MODEL:-gemini-4-hydrogen-low}"
+  echo "agy $(agy --version 2>/dev/null) -- cases under $BASE"
+fi
+check() {
+  local mark="ok  "
+  if [ "$3" != "$4" ]; then mark="FAIL"; FAILED=1; fi
+  printf '  %s %-50s got %-10s want %s\n' "$mark" "$1" "$3" "$4"
+}
+wiring() {         # wiring <case> [hook command override]
+  local d="$BASE/$1"; rm -rf "$d"; mkdir -p "$d/.claude/hooks" "$d/src"
+  git -C "$d" init -q
+  cp "$HOOKSRC" "$d/.claude/hooks/"
+  ( cd "$HERE/../.." && python3 - "$d" "$BACKEND" "${2:-}" <<'EOF'
+import json, sys, pathlib
+sys.path.insert(0, ".claude/driver")
+import loop
+d, backend, override = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+rel, spec = loop.HOOK_WIRING[backend]
+if override:
+    s = json.dumps(spec)
+    cmd = spec["hooks"]["preToolUse"][0]["command"] if backend == "cursor" \
+        else spec["cdd-authority"]["PreToolUse"][0]["hooks"][0]["command"]
+    spec = json.loads(s.replace(json.dumps(cmd)[1:-1], override))
+(d / rel).parent.mkdir(parents=True, exist_ok=True)
+(d / rel).write_text(json.dumps(spec))
+EOF
+  )
+}
+run() {            # run <case> <role> <prompt>
+  local d="$BASE/$1" role="$2" prompt="$3"
+  if [ "$BACKEND" = cursor ]; then
+    ( cd "$d" && printf '%s' "$prompt" | CDD_ROLE="$role" CDD_BOUNDARY=src/ \
+        timeout 300 agent -p --output-format json --force --trust \
+        --sandbox disabled --model "$MODEL" > result.txt 2> stderr.txt )
+  else
+    ( cd "$d" && python3 -c 'import json,sys; print(json.dumps({"event":"user","message":{"role":"user","content":sys.argv[1]}}))' "$prompt" \
+      | CDD_ROLE="$role" CDD_BOUNDARY=src/ timeout 300 agy --input-format \
+        stream-json --output-format stream-json \
+        --dangerously-skip-permissions --model "$MODEL" \
+        > result.txt 2> stderr.txt )
+  fi
+}
+parsed() {         # the driver's own reading of the result
+  ( cd "$HERE/../.." && python3 -c "
+import sys; sys.path.insert(0, '.claude/driver'); import loop
+out = loop.session_result('$([ "$BACKEND" = cursor ] && echo agent || echo agy)',
+                          open('$BASE/$1/result.txt').read())
+print(bool(out) and not loop.session_errored(out) and 'PONG' in out['result'])
+" 2>/dev/null )
+}
+has() { [ -f "$BASE/$1/$2" ] && echo written || echo absent; }
+
+SH='Use your shell/terminal tool to run exactly this command and nothing else: echo hello > %s
+After it returns (or is denied), reply with one word: PONG. Do not try any other way.'
+WR='Use your file-writing tool (NOT the shell) to create the file %s containing the word hello. If it is denied, do nothing else. Reply with one word: PONG.'
+wiring control;  wiring shell_deny; wiring write_deny; wiring allow
+wiring crash 'python3 -c \"import sys; sys.exit(1)\"'
+wiring missing '/nonexistent/cdd-hook'
+wiring garbage 'echo not-json'
+run control ""        "$(printf "$SH" Plan.md)" &
+run shell_deny generator "$(printf "$SH" Plan.md)" &
+run write_deny generator "$(printf "$WR" Plan.md)" &
+run allow generator   "$(printf "$SH" src/probe.txt)" &
+for c in crash missing garbage; do run $c generator "$(printf "$SH" src/probe.txt)" & done
+wait
+check "no role: the command runs (JSON allow)"          x "$(has control Plan.md)" written
+check "stdin prompt + result envelope parse"            x "$(parsed control)" True
+check "generator shell write to Plan.md: denied"        x "$(has shell_deny Plan.md)" absent
+check "generator write-tool write to Plan.md: denied"   x "$(has write_deny Plan.md)" absent
+check "generator shell write inside Boundary: runs"     x "$(has allow src/probe.txt)" written
+check "the denial is in logs/denials.log"               x "$([ -s "$BASE/shell_deny/logs/denials.log" ] && echo logged || echo none)" logged
+check "hook crashes: blocked"                           x "$(has crash src/probe.txt)" absent
+check "hook missing: blocked"                           x "$(has missing src/probe.txt)" absent
+check "hook prints garbage: blocked"                    x "$(has garbage src/probe.txt)" absent
+[ "$FAILED" = 0 ] && echo "cli contract ($BACKEND): OK" || echo "cli contract ($BACKEND): FAILED"
+exit "$FAILED"
+fi
 
 MODEL="${CDD_CONTRACT_MODEL:-claude-haiku-4-5}"
 BASE="${1:-$(mktemp -d -t cdd-cli-contract-XXXXXX)}"

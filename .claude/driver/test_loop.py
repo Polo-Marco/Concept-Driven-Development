@@ -134,6 +134,7 @@ import sys
 import tempfile
 import types
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -4799,12 +4800,13 @@ class TestEffortAndRoleClocks(DriverCase):
         text = loop.write_journal(cfg, st).read_text()
         self.assertRegex(text, r"evaluator\s+claude-opus-5-5\s+high\s+3\s+1h15m\s+\$2\.50")
 
-    def test_timestamps_are_taipei_time(self):
-        self.assertTrue(loop.now().endswith("+08:00"), loop.now())
+    def test_timestamps_are_on_the_project_clock(self):
+        """8.3.0: was hard-wired Asia/Taipei; now .claude/cdd.json."""
+        (self.tmp / ".claude" / "cdd.json").write_text(
+            json.dumps({"timezone": "Asia/Kolkata"}))
+        self.assertTrue(loop.now().endswith("+05:30"), loop.now())
         loop.event("x")
-        self.assertTrue(self.events()[-1]["ts"].endswith("+08:00"))
-        hook = load_hook()
-        self.assertEqual(str(hook.TZ), "Asia/Taipei")
+        self.assertTrue(self.events()[-1]["ts"].endswith("+05:30"))
 
 # ---------- v8.1.20: a ticket may defer its own audit (R3) ---------------
 
@@ -8008,6 +8010,338 @@ class TestBacklogLineInTheCarryField(DriverCase):
         self.assertEqual([b["line"] for b in st["backlog"]],
                          ["the default -n is never tested"])
         self.assertIn("backlog", [e["event"] for e in self.events()])
+
+
+# ---------- 8.3.0: a project's own defaults, and other CLIs ------------
+
+class TestProjectConfig(DriverCase):
+    """8.3.0: what was set for the maintainer -- the Taipei clock, the
+    4-hour gate reminder, the default models -- is a project's choice,
+    in `.claude/cdd.json`."""
+
+    def cdd(self, obj):
+        p = self.tmp / ".claude" / "cdd.json"
+        p.write_text(obj if isinstance(obj, str) else json.dumps(obj))
+
+    def test_no_file_means_the_system_clock(self):
+        want = datetime.now().astimezone().utcoffset()
+        got = datetime.fromisoformat(loop.now()).utcoffset()
+        self.assertEqual(got, want)
+
+    def test_the_hook_logs_on_the_same_clock(self):
+        self.cdd({"timezone": "Asia/Kolkata"})
+        env = {**os.environ, "CDD_ROLE": "generator", "CDD_BOUNDARY": "src/",
+               "CLAUDE_PROJECT_DIR": str(self.tmp)}
+        subprocess.run([sys.executable, str(HOOK)], env=env, text=True,
+                       capture_output=True, input=json.dumps(
+                           {"tool_name": "Write", "tool_input": {
+                               "file_path": str(self.tmp / "goal.json")}}))
+        line = (self.tmp / "logs" / "denials.log").read_text()
+        self.assertRegex(line.split("\t")[0], r"\+05:30$")
+
+    def test_a_broken_file_stops_the_loop_before_anything_runs(self):
+        for bad in ("{not json", {"timezone": "Mars/Olympus"},
+                    {"timzone": "UTC"}, {"budgets": {"max_usd": "ten"}},
+                    {"models": {"planner": "opus"}},
+                    {"gate_remind_hours": 0}):
+            self.cdd(bad)
+            self.write_goal()
+            with self.assertRaises(SystemExit, msg=str(bad)):
+                loop.machinery()
+
+    def test_models_and_effort_fall_back_to_it_before_the_builtins(self):
+        self.cdd({"models": {"evaluator_audit": "claude-sonnet-5-5"},
+                  "effort": {"generator": "high"}})
+        cfg = self.write_goal()
+        self.assertEqual(loop.session_choice(cfg, "evaluator", "audit"),
+                         ("evaluator_audit", "claude-sonnet-5-5", "high"))
+        self.assertEqual(loop.session_choice(cfg, "generator")[2], "high")
+        cfg["effort"] = {"generator": "low"}          # goal.json wins
+        self.assertEqual(loop.session_choice(cfg, "generator")[2], "low")
+
+    def test_init_writes_the_file_and_never_clobbers_it(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            loop.phase_init(["init", "--timezone", "Europe/Berlin"])
+        self.assertEqual(loop.project_cfg(), {"timezone": "Europe/Berlin"})
+        with contextlib.redirect_stdout(io.StringIO()):
+            loop.phase_init(["init", "--timezone", "UTC"])
+        self.assertEqual(loop.project_cfg()["timezone"], "Europe/Berlin")
+        with contextlib.redirect_stdout(io.StringIO()):
+            loop.phase_init(["init", "--timezone", "UTC", "--force"])
+        self.assertEqual(loop.project_cfg()["timezone"], "UTC")
+        self.assertEqual(loop.project_cfg_problems(), [])
+
+
+class TestModelIds(DriverCase):
+    """8.3.0: Bedrock and Vertex spell a full Claude ID differently, and
+    other CLIs' models are `<backend>:<model>`."""
+
+    def test_accepted(self):
+        for m in ("claude-opus-5-5", "claude-haiku-4-5-20251001",
+                  "us.anthropic.claude-opus-4-5-20251101-v1:0",
+                  "anthropic.claude-sonnet-4-5-20250929-v1:0",
+                  "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                  "claude-opus-4-5@20251101",
+                  "cursor:grok-4.7-high", "agy:gemini-4-hydrogen-high",
+                  "cursor:claude-opus-5-5-high"):
+            self.assertEqual(loop.model_problem(m), "", m)
+
+    def test_refused(self):
+        for m in ("opus", "claude-opus", "default", "sonnet-5", "",
+                  "cursor:auto", "agy:", "cursor:grok 4.7", None,
+                  "gpt:gpt-5"):
+            self.assertNotEqual(loop.model_problem(m), "", m)
+
+    def test_a_bedrock_colon_is_not_a_backend(self):
+        self.assertEqual(
+            loop.split_model("us.anthropic.claude-opus-4-5-v1:0"),
+            ("claude", "us.anthropic.claude-opus-4-5-v1:0"))
+        self.assertEqual(loop.split_model("cursor:grok-4.7-high"),
+                         ("cursor", "grok-4.7-high"))
+
+    def test_an_unmetered_role_needs_an_iteration_cap(self):
+        models = dict(loop.DEFAULT_MODELS, evaluator="cursor:grok-4.7-high")
+        cfg = self.write_goal(models=models, budgets={"max_usd": 10})
+        with self.assertRaises(SystemExit):
+            loop.validate_goal(cfg)
+        cfg = self.write_goal(models=models,
+                              budgets={"max_usd": 10, "max_iterations": 9})
+        loop.validate_goal(cfg)
+        self.assertEqual(loop.backends_in_use(cfg), ["claude", "cursor"])
+
+
+class TestOtherCliDispatch(DriverCase):
+    """8.3.0: the envelope each CLI really printed (cli_contract.sh,
+    Cursor 2026.12.01, agy 1.5.21), read as Claude's."""
+
+    CURSOR = json.dumps({"type": "result", "subtype": "success",
+                         "is_error": False, "result": "DONE",
+                         "usage": {"inputTokens": 14460, "outputTokens": 182,
+                                   "cacheReadTokens": 13952,
+                                   "cacheWriteTokens": 0}})
+    AGY = "\n".join(json.dumps(e) for e in (
+        {"event": "init", "init": {"model": "gemini-4-hydrogen-low"}},
+        {"event": "step_update", "step_update": {"state": "DONE"}},
+        {"event": "result", "result": {"status": "SUCCESS",
+                                       "response": "DONE\n",
+                                       "usage": {"input_tokens": 10170,
+                                                 "output_tokens": 26,
+                                                 "cache_read_tokens": 5}}}))
+
+    def stub(self, stdout, seen):
+        real = loop.subprocess
+        loop.subprocess = types.SimpleNamespace(
+            run=lambda cmd, **k: (seen.append((cmd, k.get("input"))) or
+                                  types.SimpleNamespace(stdout=stdout,
+                                                        stderr="",
+                                                        returncode=0)),
+            Popen=real.Popen, STDOUT=real.STDOUT)
+        self.addCleanup(lambda: setattr(loop, "subprocess", real))
+
+    def test_results_read_as_claude_envelopes(self):
+        out = loop.session_result("agent", self.CURSOR)
+        self.assertEqual((out["result"], out["is_error"],
+                          out["usage"]["input_tokens"],
+                          out["total_cost_usd"]), ("DONE", False, 14460, 0.0))
+        out = loop.session_result("agy", self.AGY)
+        self.assertEqual((out["result"], out["is_error"],
+                          out["usage"]["output_tokens"]),
+                         ("DONE\n", False, 26))
+        bad = json.dumps({"event": "result", "result": {
+            "status": "ERROR", "error": "empty prompt",
+            "finished_reason": "error"}})
+        out = loop.session_result("agy", bad)
+        self.assertTrue(loop.session_errored(out))
+        self.assertIn("empty prompt", out["result"])
+        self.assertIsNone(loop.session_result("agy", "garbage"))
+
+    def test_cursor_session(self):
+        seen = []
+        self.stub(self.CURSOR, seen)
+        self.write_goal(models=dict(loop.DEFAULT_MODELS,
+                                    evaluator="cursor:grok-4.7-high"))
+        st = {"spent_usd": 1.0}
+        self.assertEqual(loop.claude(st, "evaluator", "audit this"), "DONE")
+        cmd, stdin = seen[0]
+        self.assertEqual(cmd[:2], ["agent", "-p"])
+        self.assertEqual(cmd[cmd.index("--model") + 1], "grok-4.7-high")
+        self.assertNotIn("--max-budget-usd", cmd)
+        self.assertTrue(stdin.startswith("# evaluator"))  # role file leads
+        self.assertTrue(stdin.endswith("audit this"))
+        self.assertEqual(st["spent_usd"], 1.0)
+        done = [e for e in self.events() if e["event"] == "session_done"]
+        self.assertIn("unmetered: cursor", done[-1]["detail"])
+
+    def test_agy_session_and_a_read_only_monitor(self):
+        seen = []
+        self.stub(self.AGY, seen)
+        self.write_goal(models=dict(loop.DEFAULT_MODELS,
+                                    monitor="agy:gemini-4-hydrogen-low"))
+        self.assertEqual(loop.claude({}, "monitor", "tail"), "DONE\n")
+        cmd, stdin = seen[0]
+        self.assertEqual(cmd[0], "agy")
+        self.assertEqual(cmd[cmd.index("--mode") + 1], "plan")
+        msg = json.loads(stdin)
+        self.assertEqual(msg["event"], "user")
+        self.assertTrue(msg["message"]["content"].endswith("tail"))
+
+
+class TestHookUnderOtherClis(unittest.TestCase):
+    """8.3.0: the one hook, called the way Cursor and agy call it."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="cdd-via-")).resolve()
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+
+    def run_hook(self, payload, role="generator", via=None, cwd=None,
+                 extra_env=None):
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("CLAUDE_PROJECT_DIR", "CURSOR_VERSION")}
+        env.update({"CDD_ROLE": role, "CDD_BOUNDARY": "src/"})
+        if via != "agy":
+            env["CLAUDE_PROJECT_DIR"] = str(self.root)
+        env.update(extra_env or {})
+        return subprocess.run(
+            [sys.executable, str(HOOK)] + (["--via", via] if via else []),
+            env=env, text=True, capture_output=True, cwd=cwd or self.root,
+            input=json.dumps(payload))
+
+    def cursor(self, tool, **tin):
+        return {"tool_name": tool, "tool_input": tin}
+
+    def agy(self, tool, **args):
+        return {"toolCall": {"name": tool, "args": args},
+                "workspacePaths": [str(self.root)]}
+
+    def test_cursor(self):
+        r = self.run_hook(self.cursor("Shell", command="echo x > Plan.md",
+                                      cwd=""), via="cursor")
+        self.assertEqual(r.returncode, 2)
+        r = self.run_hook(self.cursor("Delete", file_path=str(
+            self.root / "goal.json")), via="cursor")
+        self.assertEqual(r.returncode, 2)
+        r = self.run_hook(self.cursor("Write", file_path=str(
+            self.root / "src" / "a.py"), content="x"), via="cursor")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "{}"))
+        r = self.run_hook(self.cursor("Read", file_path="x"), via="cursor")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "{}"))
+        r = self.run_hook(self.cursor("RecordScreen"), via="cursor")
+        self.assertEqual(r.returncode, 2)
+        r = self.run_hook(self.cursor("Write", file_path="Plan.md"),
+                          role="", via="cursor")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "{}"))
+
+    def test_cursor_reaching_claudes_settings_stands_aside(self):
+        """Cursor runs `.claude/settings.json` hooks too, without their
+        onFailure; when its own file wires the hook, that call decides."""
+        call = self.cursor("Shell", command="echo x > Plan.md")
+        env = {"CURSOR_VERSION": "2026.12.01"}
+        self.assertEqual(self.run_hook(call, extra_env=env).returncode, 2)
+        (self.root / ".cursor").mkdir()
+        (self.root / ".cursor" / "hooks.json").write_text(
+            json.dumps(loop.HOOK_WIRING["cursor"][1]))
+        self.assertEqual(self.run_hook(call, extra_env=env).returncode, 0)
+
+    def test_agy(self):
+        def said(r):
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return json.loads(r.stdout).get("decision")
+        self.assertEqual(said(self.run_hook(self.agy(
+            "run_command", CommandLine="echo x > Architecture.md"),
+            via="agy")), "deny")
+        self.assertEqual(said(self.run_hook(self.agy(
+            "run_command", CommandLine="git commit -m x"), via="agy")),
+            "deny")
+        # a relative target under its Cwd is decided there
+        self.assertEqual("ask", said(self.run_hook(self.agy(
+            "run_command", CommandLine="echo x > notes.txt",
+            Cwd="/tmp/cdd-x"), via="agy")))
+        self.assertEqual(said(self.run_hook(self.agy(
+            "write_file", Path=str(self.root / "Plan.md"), Content="x"),
+            via="agy")), "deny")
+        self.assertEqual("ask", said(self.run_hook(self.agy(
+            "edit_file", Path=str(self.root / "src" / "a.py"),
+            Target="a", Replacement="b"), via="agy")))
+        self.assertEqual("ask", said(self.run_hook(self.agy(
+            "view_file", AbsolutePath="/etc/hostname"), via="agy")))
+        # the toy run on 8.3.0: hydrogen reads with `read_file`
+        self.assertEqual(said(self.run_hook(self.agy(
+            "read_file", path=str(self.root / "Plan.md")), via="agy")),
+            "ask")
+        self.assertEqual(said(self.run_hook(self.agy(
+            "delete_file", path=str(self.root / "goal.json")), via="agy")),
+            "deny")
+        self.assertEqual(said(self.run_hook(self.agy(
+            "browser_click_element"), via="agy")), "deny")
+        self.assertEqual(said(self.run_hook(self.agy(
+            "write_file", Content="no path"), via="agy")), "deny")
+        self.assertEqual("ask", said(self.run_hook(self.agy(
+            "write_file", Path=str(self.root / "Plan.md")), role="",
+            via="agy")))
+        log = (self.root / "logs" / "denials.log").read_text()
+        self.assertIn("Architecture.md", log)
+
+    def test_agy_runs_it_from_the_agents_directory(self):
+        (self.root / ".agents").mkdir()
+        payload = {"toolCall": {"name": "write_file", "args": {
+            "Path": "Plan.md"}}}                     # no workspacePaths
+        r = self.run_hook(payload, via="agy", cwd=self.root / ".agents")
+        self.assertEqual(json.loads(r.stdout)["decision"], "deny")
+        self.assertTrue((self.root / "logs" / "denials.log").exists())
+
+
+class TestOtherCliWiring(DriverCase):
+    """8.3.0, measured: Cursor ignores `onFailure` in Claude's settings
+    (a crashed hook let the write through), and either CLI silently
+    skips a hooks file that does not parse."""
+
+    def wire(self, backend, content):
+        rel = loop.HOOK_WIRING[backend][0]
+        (self.tmp / rel).parent.mkdir(parents=True, exist_ok=True)
+        (self.tmp / rel).write_text(content if isinstance(content, str)
+                                    else json.dumps(content))
+
+    def test_wiring_problems(self):
+        for b in ("cursor", "agy"):
+            self.assertIn("missing", loop.wiring_problem(b))
+            self.wire(b, "{oops")
+            self.assertIn("does not parse", loop.wiring_problem(b))
+            self.wire(b, loop.HOOK_WIRING[b][1])
+            self.assertEqual(loop.wiring_problem(b), "")
+        spec = json.loads(json.dumps(loop.HOOK_WIRING["cursor"][1]))
+        del spec["hooks"]["preToolUse"][0]["failClosed"]
+        self.wire("cursor", spec)
+        self.assertIn("failClosed", loop.wiring_problem("cursor"))
+        spec = json.loads(json.dumps(loop.HOOK_WIRING["agy"][1]))
+        spec["cdd-authority"]["enabled"] = False
+        self.wire("agy", spec)
+        self.assertIn("no enabled", loop.wiring_problem("agy"))
+
+    def test_the_selftest_passes_as_each_cli_calls_the_hook(self):
+        for via in ("", "cursor", "agy"):
+            self.assertEqual(loop.hook_selftest(via), "", via)
+
+    def test_machinery_refuses_an_unwired_cli(self):
+        self.addCleanup(setattr, loop, "require_backend",
+                        loop.require_backend)
+        loop.require_backend = lambda b: None
+        self.write_goal(models=dict(loop.DEFAULT_MODELS,
+                                    evaluator="cursor:grok-4.7-high"))
+        with self.assertRaises(SystemExit):
+            loop.machinery()
+        self.wire("cursor", loop.HOOK_WIRING["cursor"][1])
+        loop.machinery()
+
+    def test_init_wires_each_cli_and_points_agents_md_at_claude_md(self):
+        (self.tmp / "AGENTS.md").write_text("# Ours\n")
+        for _ in range(2):
+            with contextlib.redirect_stdout(io.StringIO()):
+                loop.phase_init(["init", "--tools", "claude,cursor,agy"])
+        for b in ("cursor", "agy"):
+            self.assertEqual(loop.wiring_problem(b), "", b)
+        text = (self.tmp / "AGENTS.md").read_text()
+        self.assertTrue(text.startswith("# Ours"))
+        self.assertEqual(text.count("CLAUDE.md"), 1)
 
 
 if __name__ == "__main__":

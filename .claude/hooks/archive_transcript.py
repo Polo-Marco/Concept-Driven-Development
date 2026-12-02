@@ -21,7 +21,15 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
 
-TZ = ZoneInfo("Asia/Taipei")  # v8.1.17: one clock everywhere
+
+def clock_tz(project: Path):
+    """v8.1.17: one clock everywhere. 8.3.0: `.claude/cdd.json`
+    "timezone", else the system's (was hard-wired to Asia/Taipei)."""
+    try:
+        cfg = json.loads((project / ".claude" / "cdd.json").read_text())
+        return ZoneInfo(cfg["timezone"])
+    except Exception:
+        return None
 
 
 def primary_tree(cwd: Path) -> Path:
@@ -68,7 +76,9 @@ def main() -> int:
     dest_dir = primary_tree(project) / "journal" / "traces"
     try:
         dest_dir.mkdir(parents=True, exist_ok=True)
-        ts = datetime.now(TZ).strftime("%Y%m%d-%H%M%S")
+        tz = clock_tz(project)
+        ts = (datetime.now(tz) if tz else datetime.now()
+              ).strftime("%Y%m%d-%H%M%S")
         session = payload.get("session_id", "session")
         shutil.copy(src, dest_dir / f"{ts}-{session}.jsonl")
     except Exception:
