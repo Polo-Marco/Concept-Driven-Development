@@ -1,4 +1,4 @@
-# Concept-Driven Development (CDD) 8.3.1
+# Concept-Driven Development (CDD) 8.3.2
 
 A session-based AI development pipeline that runs itself. You state a
 goal whose success criteria a machine can check, approve one plan, and a
@@ -67,7 +67,12 @@ an escalation, sign off. Budgets (iterations, replans, USD, GPU-hours,
 driver runtime) are circuit breakers that bite without you watching.
 Each role runs on the model and reasoning effort you name in
 `goal.json`; `status` and the journal show each role's model, effort,
-session count, minutes and spend. Timestamps are on the project's
+session count, minutes and spend; the journal also says where the
+time went: hours the trials held the GPU against driver runtime, each
+role's hours outside trials, gate waits, driver downtime, and the GPU's
+mean utilisation during trials (`nvidia-smi`, about once a minute;
+machine-wide, so other processes on the same GPU count too).
+Timestamps are on the project's
 clock (`.claude/cdd.json`, else the system's).
 
 Full protocol: `.claude/rules/loop-protocol.md`. Authority matrix:
@@ -206,7 +211,7 @@ The framework repo is itself a CDD project: retros and feedback from
 real projects go into `journal/`, `[retro] all` surfaces patterns, and a
 Maintainer session applies accepted recommendations, bumps the version
 and tags a release. Deployed projects upgrade by diffing tags
-(`git diff v8.2.8..v8.3.1 -- CLAUDE.md .claude/ skills/`) and
+(`git diff v8.2.8..v8.3.2 -- CLAUDE.md .claude/ skills/`) and
 re-copying — never by patching template files in place. Git history is
 the changelog. Playbook: [`MAINTENANCE.md`](MAINTENANCE.md).
 

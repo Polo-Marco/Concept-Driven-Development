@@ -1283,3 +1283,50 @@ maintainer asked for all three fixed.
   CLIs), `--force --timezone UTC` keeping the models and budgets, and
   `agy` removed from PATH giving `agy: NOT READY`, exit 1. No loop or
   toy run was needed: nothing a loop executes changed. Tests 553 → 558.
+
+### 8.3.2 where the time went (maintainer discussion on idle GPU, 2026-12-03)
+
+The maintainer asked how to cut idle CPU/GPU time or run loops in
+parallel. The only measurement on file was one hand count (opd-pipe,
+20 loops: trials 68.5 h of 126.4 h driver runtime, so ~46 % GPU idle),
+and nothing measured how hard a trial used the GPU. Measure before
+choosing a structural fix (docs/inbox.md 2026-10-25, options 1 and 2,
+still under discussion):
+
+- **GPU utilisation during trials.** gpu_util() reads `nvidia-smi
+  --query-gpu=utilization.gpu`, mean over every listed GPU, skips
+  `[N/A]`, and returns None on a CPU-only host. run_trial() samples it
+  once per wake (about a minute) while the trial is alive. Sampling
+  after the trial had exited read 0 % and pulled a real 77 % mean down
+  to 52 % on the first live check. The mean goes into `trial_done`
+  (detail and a `gpu_util` field), and the loop total into
+  `st["gpu_util"]`. It is the machine's utilisation, not the trial's:
+  another tenant's job or a resident vLLM on the same GPU counts too.
+  This host had 93 GB of its memory held by other work when this was
+  measured. Per-process attribution (`nvidia-smi
+  --query-compute-apps`) was not taken: it reports memory, not
+  utilisation, per process.
+- **Trial hours** (`st["trial_hours"]`, unweighted by `GPUs:`) beside
+  gpu-hours. bill() now writes launch totals plus elapsed time.
+  Rounding every once-a-minute increment to 3 decimals had drifted
+  gpu-hours by ~0.02 h per 100 polls; the new test billed 4,100 times
+  and showed a 4 h gap.
+- **Gate wait** (`st["gate_hours"]`, and "after X h" on `approved`).
+  The record's "waiting on a human" was calendar minus runtime, which
+  lumped gates together with a driver that was simply down.
+- The journal's Outcome adds `time_lines()`:
+  - trials' hours and their share of runtime;
+  - each role's hours outside trials (the Monitor runs inside a trial
+    and is not counted twice), plus unaccounted driver time;
+  - gates against driver downtime;
+  - mean GPU utilisation.
+- Verified on the GB10. A compiled CUDA busy-loop read 69–78 % on
+  direct samples, and through run_trial() with the real clock and
+  `nvidia-smi`, "GPU util mean 77 % over 2 sample(s)". Tests
+  558 → 563.
+- Seen, not changed: the trial loop wakes every ≤60 s, so a trial's
+  recorded wall time and gpu-hours run up to a minute long (a 130 s
+  trial recorded 3 min), and the next step starts up to a minute late.
+  Fixing it means proc.wait(timeout) in place of the fake-clock sleep
+  the trial tests are built on, so it waits for the parallel-loops
+  work.
