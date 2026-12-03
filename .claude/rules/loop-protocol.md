@@ -13,10 +13,14 @@ states the rules. The incident behind each one lives in
 At the **front** — `[init]` sets the direction (`Concept.md`), the
 `[loop]` Ask phase writes the goal with the user (`Goal.md`) — and at
 the **end**, the final evaluation of a reached or impossible goal.
-Nowhere in between: no gate waits for a person. The one exception is
-a machine that cannot continue (a dead host, a lapsed login, a full
-disk, an outage past its wait): the driver alerts and stops; `start`
-resumes where it stopped.
+Nowhere in between: no gate waits for a person — unless `Goal.md`
+asks for one (`"human_gate": "first-plan"`: the first experiment's plan
+waits for `approve` / `reject`), because a constraint protects
+something no close-out can undo. `start` refuses a goal whose current
+text was not reviewed (`review-goal`, Mode 0). The other exception is a
+machine that cannot continue (a dead host, a lapsed login, a full disk,
+an outage past its wait): the driver alerts and stops; `start` resumes
+where it stopped.
 
 ## Control principles
 
@@ -45,6 +49,12 @@ resumes where it stopped.
      same hook, wired fail-closed in that CLI's own file (`loop.py
      init`); a tool the hook cannot map is denied.
    - `/tmp` is scratch for every role; `logs/` is writable by every role.
+   - `Goal.md`'s `forbid_read` (reading a path, by any tool or a
+     reader command — running it stays allowed), `forbid_write` (a
+     path no role may write, through any tool) and `forbid_text` (any
+     call containing the string) are denied to every role. Read and
+     Grep reach the hook only if `.claude/settings.json`'s matcher names
+     them; `machinery()` refuses a goal with `forbid_read` otherwise.
    - Denials go to `logs/denials.log` and surface as `hook_denials`.
      Denying a command that merely NAMES a protected file is a hook
      defect: report it, do not route around it.
@@ -89,7 +99,8 @@ Goal.md (frozen) + Findings.md
     into Findings.md, archives the record, commits `exp(loop):`, pushes
     a digest
   → Goal.md `reached` criteria green, a confirmed declaration, or the
-    goal budget spent → final evaluation → the user signs off
+    goal budget spent ("unreached", not "impossible") → final evaluation
+    → the user signs off
 ```
 
 An experiment ends **done** (criteria met, audit PASS), **answered**
@@ -152,7 +163,9 @@ stops the driver.
 ## User commands
 
 ```bash
+python3 .claude/driver/loop.py review-goal    # Mode 0, with the user
 python3 .claude/driver/loop.py start          # or resume
+python3 .claude/driver/loop.py approve | reject "<why>"   # a human_gate
 python3 .claude/driver/loop.py status
 python3 .claude/driver/loop.py findings       # what is new since the last sign-off
 python3 .claude/driver/loop.py pause-after "Phase N, Step M"

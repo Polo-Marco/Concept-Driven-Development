@@ -1544,3 +1544,132 @@ on the Claude side against the agreed cap of 60):
   - The `[loop]` Ask phase checks for an unmerged goal branch.
   - A truncated "why" ends on a word.
   - Tests: 548 → 551.
+
+### 8.4.0-preview.2 what the live runs asked for (the user's review of preview.1, 2026-12-03)
+
+The user reviewed the problems the three live runs exposed and chose:
+1 = (a) + (b); 2, 3 and 4 as proposed.
+
+- **1a. Constraints the hook holds.** `Goal.md`'s Contract takes
+  `forbid_read` and `forbid_text`, checked by forbid_problem() before
+  any other decision, for every role and every CLI.
+  - `forbid_read` is a list of paths, globs allowed. Reading is denied:
+    a content-read tool (including a Grep on a containing directory), a
+    reader command in the shell (`cat`, `head`, `grep -r <dir>`,
+    `git show <rev>:<path>`, `cp`, …), or a glob that matches.
+  - Running the path stays allowed. A grep PATTERN naming the path is
+    not a read.
+  - `forbid_text` is a list of strings; any call whose input contains
+    one is denied.
+
+  Why: T2's one constraint, "never read the harness's source", was
+  broken three times with nobody between the goal and its end. Best
+  effort, like the rest of the hook: `python3 -c "open(...)"` is not
+  seen.
+- **1b. A human gate when a constraint protects something no close-out
+  can undo.** With `"human_gate": "first-plan"`, the first experiment's
+  plan stops the driver (`human_gate`, pushed). The user answers with
+  `loop.py approve` or `reject "<why>"`, then `start`. A rejected plan
+  ends that experiment and the reason is filed. human_gate_holds().
+- **2. The goal review (Mode 0).** `loop.py review-goal` runs an
+  Evaluator over Goal.md with the user still present: loopholes,
+  ambiguous terms, unprobed numbers, constraints the forbid lists do not
+  mechanise. `start` refuses a fresh goal whose current text has no OK
+  review, or an accepted one (`--accept "<why>"`). The record is
+  `goal-review.json`, hashed on Goal.md. A resume is not re-checked:
+  budgets may be raised. Why: T1's reached bar was met by a weaker
+  property, and T2's "some learning rate" allowed a negative one,
+  chased for $11.
+- **3. The Strategist is told what an experiment costs.** Each prompt
+  carries the measured average spend per experiment, mostly fixed:
+  "when runs are cheap, cover the whole range in ONE experiment", and
+  `final-pass` for a measurement on a proven harness. Why: T2's
+  Evaluator took 61 % of spend over 18 sessions; one 200-second run
+  cost $2.41 as an experiment; four experiments swept 3, 4, 6 and 1
+  values.
+- **4. Smaller items.**
+  - The packet shows Findings as counts plus up to 8 Known / Ruled out
+    lines of at most 200 characters; T2's was 2,092 words.
+  - A Findings entry is cut at 400 characters (`FINDING_MAX`) and
+    Mode 4 is asked for at most 300.
+  - A `core_doc_oversize` warning fires past 3,000 words. This is the
+    A2 size warning, agreed and missed in preview.1.
+  - `[init]` carries Principles verbatim and greps code that quotes a
+    core document by line.
+  - `GPUs: 0` bills a CPU trial no GPU-hours.
+  - **Fixed while testing:** a close-out lost its own events. The
+    archive copy was taken before the close-out Evaluator ran.
+- Tests: 551 → 559.
+- **From the first live goal review** (T2 re-run, $0.44, verdict
+  REVISE with nine issues). The first issue was the unbounded learning
+  rate: the goal review caught, before any spend, the hole preview.1's
+  chain found after $11. Three issues were defects in this release,
+  fixed:
+  1. The shipped PreToolUse matcher was `Bash|Write|Edit|…`, so Read
+     and Grep never reached the hook and `forbid_read` held only
+     against the shell. The template now includes them, and machinery()
+     refuses a goal with `forbid_read` whose settings do not. An
+     upgraded deployment keeps its own settings.json.
+  2. A goal-level `max_wall_hours` was documented and never read; it
+     now ends the goal.
+  3. "Never modify X" had no mechanism once shell writes are only
+     logged. `forbid_write` denies a listed path to every role through
+     any tool.
+
+  Accepted as limits rather than fixed: `git show <commit>` without a
+  path, `git log -p`, and `python3 -c "open(...)"` read without the
+  hook seeing it. Tests 559 → 563.
+- **A spent budget is "unreached", not "impossible".** The T2 conclusion
+  audit and the T1' goal review each read "impossible" on a spent
+  budget as a finding, which it is not. The decision is now
+  `unreached`, and the packet says "not reached within the budget — not
+  a finding that it cannot be". `impossible` is reserved for a
+  declaration an Evaluator confirmed.
+- **A whole-tree search reads a forbidden file.** A Grep with no path,
+  and `grep -r … .`, are denied while `forbid_read` is set; the second
+  goal review found the hole.
+- **The reviewed Goal.md was not the one that ran (found by T1').**
+  - What happened: the toy committed its Goal.md, the worktree checked
+    out that copy, and seed_goal_files() never overwrites, a rule meant
+    for budget raises on a resume. The goal the user had revised and
+    reviewed in the primary tree was ignored with one printed note, and
+    so was its `human_gate`. The review gate checked one file and the
+    driver ran another.
+  - Fix 1: on a FRESH goal (no goal-state.json in the worktree), the
+    user's copy wins. The worktree's copy wins only on a resume.
+  - Fix 2: the driver re-checks the review against the Goal.md it will
+    actually run.
+  - Fix 3: the toys no longer commit Goal.md.
+  - Tests 563 → 564.
+- **The first live `forbid_read` denial was a false positive (T2').**
+  - An audit checked the harness was untouched with `git diff --stat
+    HEAD -- bench configs tests`, and the hook read `git diff <dir>` as
+    reading the forbidden file. A summary flag (`--stat`,
+    `--name-only`, `--quiet`, …) is not a read, and `git log` reads
+    content only with `-p`/`--patch`/`-L`.
+  - The denial record kept the first 300 characters of the whole tool
+    envelope, session ids included, so the command itself was lost and
+    had to be recovered from the transcript. A forbid denial now logs
+    the command or path.
+  - Tests unchanged at 564; four corpus-style cases were added to
+    TestPreview2Forbid.
+
+**Live, preview.2.** Measured on the Claude side; the toy-only sessions
+are counted in the run they belong to.
+
+| Run | What it showed | Spend |
+|---|---|---|
+| T1' | The `human_gate` stopped the first plan; `approve` + `start` resumed; reached in one experiment. Packet 422 words. | $2.92 + one goal review |
+| T2' | Two experiments where preview.1 needed four: a log-spaced sweep, then the gaps and the ends. The cost guidance held. | $8.16 + three goal reviews ($1.32) |
+
+More from T2':
+
+- The Strategist's declaration was confirmed with qualifications: only
+  lr = −0.01 meets the literal bar.
+- The conclusion audit found the Goal.md mismatch on its own. It
+  compared goal-review.json's hash with the worktree's Goal.md, named
+  seed_goal_files() as the likely cause, and recommended "reject". This
+  is the defect T1' had found and preview.2 fixed; a framework defect
+  still surfaced in front of the user.
+- One `forbid_read` denial, a false positive, now fixed (above).
+- Packet: 917 words.

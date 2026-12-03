@@ -109,6 +109,19 @@ get there are the Strategist's, later. Ask, until each is answered:
 - **Environment facts** the Strategist will need, each a pasted command
   and its raw output (`probe: <command> → <output>`), never a remembered
   value.
+- **Constraints the hook can hold.** Nobody watches between the goal
+  and its end, so every constraint that can be stated as a path or a
+  string is also written into the Contract: `forbid_read` (paths, globs
+  allowed — reading them is denied to every role, running them is not),
+  `forbid_write` (paths no role may change, e.g. a shipped harness), and
+  `forbid_text` (a host, a dataset path, `curl` — any tool call
+  containing it is denied). Say what the hook cannot see: `python3 -c
+  "open(...)"`, `git show <commit>` without a path, an import.
+- **A human gate, when a constraint protects something no close-out can
+  undo** — data leaving the machine, money, a production system:
+  `"human_gate": "first-plan"`. The driver then stops at the first
+  experiment's plan for the user (`loop.py approve` / `reject "<why>"`,
+  then `start`).
 
 ### 4. Goal.md
 
@@ -141,6 +154,7 @@ get there are the Strategist's, later. Ask, until each is answered:
   "reached": [{"metric": "delta", "op": ">=", "value": 0.02,
                "source": "results/best.json"}],
   "human_effort": "inspect 3 transcripts the audit picks",
+  "forbid_read": ["data/private/*"], "forbid_text": ["api.openai.com"],
   "models": {"strategist": "claude-opus-5-5", "planner": "claude-opus-5-5",
              "generator": "claude-sonnet-5-5", "evaluator": "claude-opus-5-5"},
   "effort": {"strategist": "high", "planner": "high",
@@ -152,9 +166,17 @@ get there are the Strategist's, later. Ask, until each is answered:
 The prose is the source of truth; the Contract block mirrors it. Read
 the contract back by the JSON's semantics and end with: *"The goal is
 reached when `delta` in `results/best.json` is `>= 0.02`, or when the
-Strategist declares it and an Evaluator confirms; it stops as
-impossible at $400 or 10 experiments. At the end I will ask you to
+Strategist declares it and an Evaluator confirms; it stops, NOT
+reached (which is not "impossible"), at $400 or 10 experiments. At the end I will ask you to
 inspect 3 transcripts. **Nothing else decides it.** Correct?"*
+
+**Then review it, with the user still here**: `python3
+.claude/driver/loop.py review-goal`. An Evaluator looks for what would
+let the chain end on a wrong "reached" or chase a loophole (an
+unbounded parameter, a bar a weaker property meets, an unprobed
+number). Walk the user through every issue; revise and review again,
+or `review-goal --accept "<why the issues stand>"`. `start` refuses a
+goal whose current text was not reviewed.
 
 After confirmation `Goal.md` is frozen — the hook denies every loop
 session's edit, and you do not edit it either. The user may raise a

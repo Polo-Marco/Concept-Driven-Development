@@ -110,7 +110,7 @@ to, e.g. results/<loop>/gate1.json]
 **Monitor Profile:** [`kill_on: <log text that means the run is dead>[, …]`;
 `stall_min: N`; `writes: <path>[, …]`; the run's benign noise]
 **Deadline:** [optional: `K × measured min/iteration × 1.5 = N min`]
-**GPUs:** [N — the driver bills GPU-hours as wall time × N; default 1]
+**GPUs:** [N — GPU-hours are wall time × N; default 1; 0 for a CPU trial]
 **Disk:** [bytes written per iteration/step, and what the trial deletes
 as it goes]
 

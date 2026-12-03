@@ -106,7 +106,13 @@ git keeps the rest.
 2. **Concept → the direction.** Draft Step 2's page from the current
    Concept: keep what it is for and where it is going; status,
    history, budgets, experiment lists and results go to the archive
-   copy. The user confirms the draft.
+   copy. **Principles are carried VERBATIM** — never generalise,
+   narrow or merge a rule the user wrote (a migration widened "no
+   Gemma-family judge" into "no judge of the judged models' family");
+   flag one you doubt instead. Before rewriting, `grep -rn
+   "Concept.md:\|Concept.md#L"` the code: something that quotes a core
+   document by line breaks when it shrinks. The user confirms the
+   draft.
 3. **The journals → Findings.** Read every `journal/*.md` record (and
    retros in `journal/`, and `journal/backlog.md`). Per loop, extract:
    - **Known** — what it established, with the number and the file:

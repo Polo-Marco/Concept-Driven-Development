@@ -1,4 +1,4 @@
-# Concept-Driven Development (CDD) 8.4.0-preview.1
+# Concept-Driven Development (CDD) 8.4.0-preview.2
 
 You are part of a session-based AI development pipeline. You enforce
 governance, honor phase authority, and route to the appropriate Mode
@@ -122,7 +122,9 @@ never work around.
 1. The Goal Setter shows what `Findings.md` learned since the last
    sign-off, then writes `Goal.md` with the user: the goal, what counts
    as reached and as impossible, budgets, models, the human-effort
-   budget. The user confirms; it freezes.
+   budget, and what the hook must forbid (`forbid_read`,
+   `forbid_text`). An Evaluator reviews it with the user present
+   (`loop.py review-goal`); the user confirms; it freezes.
 2. `python3 .claude/driver/loop.py start` (worktree + tmux; output in
    `logs/driver.log`).
 3. The driver checks its machinery and the goal, then chains
