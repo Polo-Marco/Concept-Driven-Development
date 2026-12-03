@@ -2,7 +2,6 @@
   "version": "8.4.0-preview.2",
   "files": {
     "CLAUDE.md": "f024c0b60bb12b2aa6c5f61a433191c3a221ff0885ff28ccdf9058f588a6d966",
-    ".claude/scheduled_tasks.lock": "55fdc32b15ad0a12096db47b6259961fb48fc81ef1dc7572ad8a2acbd2d6109a",
     ".claude/hooks/archive_transcript.py": "afe968df3ceed1d79c18260afa6beeb32f2591bb6911cd0cb5ca7b8c15935568",
     ".claude/hooks/enforce_authority.py": "f373d13531c0ab6446b45eec268a2ae7b6556e6b767632b29216ae6f0b202aa7",
     ".claude/rules/generator-protocol.md": "ed39ac6d28a98c18c98f902ce6fa732c0e9d45ee948574b4ac2a2fce557ea256",
@@ -17,8 +16,8 @@
     ".claude/agents/cdd-planner.md": "f6c72ab2256e66a2e852431af68c1e97562783e9122e863710e6c8b89fac6b80",
     ".claude/agents/cdd-evaluator.md": "2ed98510e95216da075a44dc0d8783639c6b79e5f189d6ea66b955aa0d29451a",
     ".claude/agents/cdd-generator.md": "d04ec532e0a406a41c12de323fae1ebd45af2b72ff6805a787d00318ca9d984b",
-    ".claude/driver/loop.py": "6c1591d39bb3b583cadad6eee41037fdea151180120e31641b6aa18dde271e70",
-    ".claude/driver/test_loop.py": "22d6c56e2a837a970aa3bc87eef14b68dd4c2cc6a4a2eb2a3bbbebbb8f2ce2e8",
+    ".claude/driver/loop.py": "b712bc3c5f3d2b2307172d9b7e250f55783b6bd2d46987399668d3d9915ed136",
+    ".claude/driver/test_loop.py": "04d7ced8a3d1eb40b96f69d1ae05390152c3a1c217c5bc2a2548f728b1ecc8f8",
     ".claude/driver/toy_project.sh": "f94f15cef2f95c5a6f8cfaea66d207726f71e275e219501772be44db0ac0cfe2",
     ".claude/driver/toy_experiment.sh": "2f00914fbbc3a1d0e7d44a8dfe32b4dd64b7c853b77de29be41fc1de9bd7ba3f",
     ".claude/driver/hook_corpus.json": "272f74bea60122b3f7183ef4c0447886a37a30e991990f12cfafefb5d6520162",

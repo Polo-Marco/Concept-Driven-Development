@@ -759,8 +759,17 @@ def write_manifest() -> Path:
     """Maintainer command (`loop.py manifest`): record what this release
     ships, so a deployment can tell whether its copy is the release."""
     MANIFEST.parent.mkdir(parents=True, exist_ok=True)
-    save(MANIFEST, {"version": framework_version(),
-                    "files": template_files()})
+    files = template_files()
+    # Only what the release TRACKS. A file the CLI left under .claude/
+    # (scheduled_tasks.lock, git-ignored) went into the 8.3.2-8.4.0
+    # manifests, so every deployment of them reported
+    # `+local(1: scheduled_tasks.lock)` for a file that is not the
+    # framework's (found installing preview.2 into a fresh project).
+    r = sh("git ls-files -- CLAUDE.md .claude skills")
+    if r.returncode == 0 and r.stdout.strip():
+        tracked = set(r.stdout.split())
+        files = {k: v for k, v in files.items() if k in tracked}
+    save(MANIFEST, {"version": framework_version(), "files": files})
     return MANIFEST
 
 

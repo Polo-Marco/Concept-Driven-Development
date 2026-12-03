@@ -8620,6 +8620,20 @@ class TestPreview2ForbidWrite(HookCaller, unittest.TestCase):
         self.assertEqual(decide("Write", {"file_path": f"{root}/src/a.py"}),
                          self.ALLOW)
 
+
+class TestManifestShipsWhatIsTracked(DriverCase):
+    """A git-ignored file the CLI leaves under .claude/ is not a template."""
+
+    def test_an_untracked_file_is_not_in_the_manifest(self):
+        loop.sh("git init -q . && git config user.email t@t && "
+                "git config user.name t")
+        (self.tmp / "CLAUDE.md").write_text("# CDD 9.9\n")
+        loop.sh("git add CLAUDE.md .claude && git commit -qm x")
+        (self.tmp / ".claude" / "scheduled_tasks.lock").write_text("{}")
+        m = loop.load(loop.write_manifest(), {})
+        self.assertIn(".claude/hooks/enforce_authority.py", m["files"])
+        self.assertNotIn(".claude/scheduled_tasks.lock", m["files"])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2 if "-v" in sys.argv else 1,
                   argv=[a for a in sys.argv if a != "-v"])
