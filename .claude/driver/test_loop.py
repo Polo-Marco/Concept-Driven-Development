@@ -6622,7 +6622,10 @@ class TestDocsTruth(unittest.TestCase):
         out = []
         for entry in self.PROSE:
             path = self.REPO / entry
-            out += sorted(path.rglob("*.md")) if path.is_dir() else [path]
+            if path.is_dir():
+                out += sorted(path.rglob("*.md"))
+            elif path.exists():       # a fresh deployment has no README
+                out.append(path)
         return out
 
     def test_protocol_names_existing_functions(self):
