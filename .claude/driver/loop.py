@@ -51,6 +51,7 @@ CLI on PATH, git. Python 3.9+, stdlib only. A role may run on Cursor's
 `agent` or Antigravity's `agy` instead (8.3.0; see other_cli()).
 """
 import contextlib
+import fcntl
 import hashlib
 import json
 import math
@@ -1288,6 +1289,60 @@ def notify_gap() -> str:
 
 
 # ---------- isolation --------------------------------------------------
+
+# 8.3.3: one driver per tree. `start` for goal B while goal A's loop held
+# the `<repo>-loop` worktree kept A's goal.json (seed_goal_files never
+# overwrites), found no tmux session under B's name, and launched a
+# second driver on A's loop-state.json -- two processes saving one state
+# file. Found while designing parallel loops (2026-12-03). The lock is a
+# flock on a file in the tree's own git dir: never tracked, never in a
+# .gitignore, and released by the kernel when the driver dies.
+_DRIVER_LOCK = []                   # the held descriptor, kept open
+
+
+def driver_lock_path(root: Path = None) -> Path:
+    root = root or ROOT
+    r = subprocess.run(["git", "-C", str(root), "rev-parse",
+                        "--absolute-git-dir"], text=True,
+                       capture_output=True)
+    gd = Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() \
+        else root / "logs"
+    gd.mkdir(parents=True, exist_ok=True)
+    return gd / "cdd-driver.lock"
+
+
+def driver_running(root: Path = None) -> str:
+    """Who holds `root`'s driver lock ("pid N since T"), or ""."""
+    path = driver_lock_path(root)
+    if not path.exists():
+        return ""
+    fd = os.open(path, os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return path.read_text().strip() or "a driver"
+    finally:
+        os.close(fd)                # closing drops a lock we just took
+    return ""
+
+
+def hold_driver_lock() -> None:
+    """Take this tree's driver lock for the life of the process, or die."""
+    path = driver_lock_path()
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        die(f"Another driver is already running in this tree "
+            f"({path.read_text().strip() or 'holder unknown'}).\n"
+            f"  Two drivers on one loop-state.json overwrite each other's "
+            f"state. Stop it first\n  (tmux ls; loop.py status) if you "
+            f"mean to restart.")
+    os.ftruncate(fd, 0)
+    os.write(fd, f"pid {os.getpid()} since {now()}".encode())
+    _DRIVER_LOCK.append(fd)
+
 
 def in_linked_worktree() -> bool:
     """True when this tree is a linked worktree rather than the primary
@@ -4823,6 +4878,18 @@ def phase_init(argv: list) -> None:
 
 # ---------- start: worktree + tmux + go --------------------------------
 
+def unfinished_other_goal(target: Path, cfg: dict) -> str:
+    """The goal of an unclosed loop in `target` that is not `cfg`'s, or
+    "". A closed loop leaves no loop-state.json, and the same goal with
+    edited budgets has the same text, so neither is refused."""
+    st, theirs = target / "loop-state.json", load(target / "goal.json", None)
+    if not st.exists() or not isinstance(theirs, dict):
+        return ""
+    if slug(theirs) == slug(cfg):
+        return ""
+    return str(theirs.get("goal", "?"))
+
+
 def seed_goal_files(src_root: Path, target: Path) -> None:
     """Copy the user-owned goal files into the worktree ONCE.
 
@@ -4903,6 +4970,13 @@ def phase_start(cfg: dict, allow_here: bool) -> None:
         else:
             target = ROOT.parent / f"{ROOT.name}-loop"
             branch = f"loop/{slug(cfg)}"
+            other = unfinished_other_goal(target, cfg)        # 8.3.3
+            if other:
+                die(f"{target} holds an unfinished loop for another goal:"
+                    f"\n  '{other}'\n  This start would have resumed "
+                    f"THAT loop under this goal's name. Finish it\n  "
+                    f"(cd {target} && python3 .claude/driver/loop.py "
+                    f"close), or remove that worktree, first.")
             if not target.exists():
                 r = sh(f"git worktree add {shlex.quote(str(target))} "
                        f"-b {shlex.quote(branch)}")
@@ -4912,6 +4986,10 @@ def phase_start(cfg: dict, allow_here: bool) -> None:
                 event("worktree_created", detail=f"{target} on {branch}")
             seed_goal_files(ROOT, target)
 
+    holder = driver_running(target)                       # 8.3.3
+    if holder:
+        die(f"A driver is already running in {target} ({holder}).\n"
+            f"  status:  python3 .claude/driver/loop.py status")
     if not (target / ".claude" / "driver" / "loop.py").exists():
         die(f"{target} has no .claude/driver/loop.py -- the branch it "
             f"checked out predates the loop machinery. Commit .claude/ "
@@ -5328,6 +5406,7 @@ def main() -> None:
         return
 
     require_isolation(cfg, allow_here)
+    hold_driver_lock()                         # 8.3.3
     preflight(cfg, resume=STATE.exists())
     ensure_gitignore()
 

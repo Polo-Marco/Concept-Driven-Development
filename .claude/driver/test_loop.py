@@ -223,6 +223,11 @@ class FakeClock:
 WORDS = "- User's words (verbatim + date, or \"none given\"):"
 
 class DriverCase(unittest.TestCase):
+    @staticmethod
+    def _drop_driver_locks():
+        while loop._DRIVER_LOCK:
+            os.close(loop._DRIVER_LOCK.pop())
+
     def setUp(self):
         # .resolve() restores the invariant loop.py:44 gives ROOT in
         # production. git reports worktree paths as realpaths, so an
@@ -252,6 +257,8 @@ class DriverCase(unittest.TestCase):
         # only the ones about it, because any stub that returns
         # unparseable output now costs that pause twice.
         loop.SESSION_RETRY_SECONDS = 0
+        # 8.3.3: a driver lock taken in a test is released with it.
+        self.addCleanup(self._drop_driver_locks)
         # 8.3.2: the suite never reads the host's GPU.
         loop.gpu_util = lambda: None
         # v8.1.19: the suite is offline, so the connectivity wait is
@@ -1961,6 +1968,70 @@ class TestStart(DriverCase):
         with self.assertRaises(SystemExit):
             with contextlib.redirect_stdout(io.StringIO()):
                 loop.phase_start({"goal": "toy goal"}, allow_here=True)
+
+    # 8.3.3: one driver per tree
+    def test_a_second_driver_in_the_same_tree_dies(self):
+        loop.hold_driver_lock()
+        self.assertRegex(loop.driver_running(), r"^pid \d+ since ")
+        with self.assertRaises(SystemExit), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            loop.hold_driver_lock()
+        self.assertIn("already running in this tree", err.getvalue())
+        self._drop_driver_locks()
+        self.assertEqual(loop.driver_running(), "")
+        loop.hold_driver_lock()                 # free again once released
+
+    def test_the_lock_is_released_when_the_driver_process_dies(self):
+        code = ("import sys; sys.argv=['x']; sys.path.insert(0, %r); "
+                "import loop; loop.ROOT=loop.Path(%r); loop.hold_driver_lock()"
+                % (str(HERE), str(self.tmp)))
+        r = subprocess.run([sys.executable, "-c", code], text=True,
+                           capture_output=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(loop.driver_running(), "")
+
+    def test_start_refuses_a_tree_whose_driver_is_running(self):
+        self.fake_sh()
+        seen = self.capture_tmux()
+        loop.hold_driver_lock()
+        with self.assertRaises(SystemExit), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            loop.phase_start({"goal": "toy goal"}, allow_here=True)
+        self.assertIn("already running", err.getvalue())
+        self.assertNotIn("cmd", seen, "tmux must not be reached")
+
+    def test_start_refuses_another_goals_unfinished_loop(self):
+        self.fake_sh()
+        seen = self.capture_tmux()
+        target = self.tmp.parent / f"{self.tmp.name}-loop"
+        target.mkdir()
+        self.addCleanup(shutil.rmtree, target, ignore_errors=True)
+        (target / "loop-state.json").write_text("{}")
+        (target / "goal.json").write_text(json.dumps({"goal": "goal A"}))
+        with self.assertRaises(SystemExit), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            loop.phase_start({"goal": "goal B"}, allow_here=False)
+        self.assertIn("'goal A'", err.getvalue())
+        self.assertNotIn("cmd", seen, "tmux must not be reached")
+        self.assertEqual(json.loads((target / "goal.json").read_text()),
+                         {"goal": "goal A"}, "nothing was seeded over it")
+
+    def test_same_goal_or_a_closed_loop_is_not_refused(self):
+        target = self.tmp / "wt"
+        target.mkdir()
+        (target / "goal.json").write_text(json.dumps({"goal": "goal A"}))
+        self.assertEqual(loop.unfinished_other_goal(target,
+                                                    {"goal": "goal B"}),
+                         "", "closed: no loop-state.json")
+        (target / "loop-state.json").write_text("{}")
+        self.assertEqual(loop.unfinished_other_goal(target,
+                                                    {"goal": "goal A"}),
+                         "", "same goal, e.g. budgets edited")
+        self.assertEqual(loop.unfinished_other_goal(target,
+                                                    {"goal": "goal B"}),
+                         "goal A")
 
 
 class TestStatusView(DriverCase):
