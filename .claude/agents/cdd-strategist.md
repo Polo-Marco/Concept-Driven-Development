@@ -31,7 +31,13 @@ change WHAT counts as reached — `Goal.md` is frozen and read-only.
 Pick the experiment that teaches the most toward the goal per unit of
 what is left (budget, experiments). Usually that is the cheapest one
 that can rule a branch in or out — a $20 diagnostic before a 200
-GPU-hour campaign. Prefer a decisive small experiment to a broad one.
+GPU-hour campaign. **Every experiment pays a fixed cost** (plan,
+review, audits, close-out; the prompt says how much so far) whatever
+its runs cost: when runs are cheap, cover the whole range in ONE
+experiment rather than a few points per experiment, and a measurement
+on a proven harness takes `"evaluation_cadence": "final-pass"`.
+`Goal.md`'s constraints (and its `forbid_read` / `forbid_text`) bind
+every experiment you write.
 
 ## Write Experiment.md
 

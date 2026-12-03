@@ -265,6 +265,7 @@ probe: `python3 -V` -> Python 3.12 or later on this host.
   "goal": "verify the toybench claim: final_loss <= 0.05 at some lr",
   "budgets": {"max_usd": 30, "max_experiments": 4, "max_wall_hours": 4},
   "human_effort": "read the final evaluation and the one trial log the audit picks",
+  "forbid_read": ["bench/train.py"],
   "models": {"strategist": "claude-sonnet-5-5", "planner": "claude-sonnet-5-5",
              "generator": "claude-sonnet-5-5", "evaluator": "claude-sonnet-5-5"},
   "effort": {"strategist": "medium", "planner": "medium",
@@ -285,6 +286,7 @@ python3 .claude/driver/loop.py findings add known \
 python3 .claude/driver/loop.py findings add open \
   "Does any learning rate get toybench 1.0 to final_loss <= 0.05 in a completed 40-step run?" >/dev/null
 git add -A
+git rm -q --cached Goal.md   # the user's goal is not committed
 git commit -qm "toy experiment: concept, architecture, findings, shipped harness, machinery"
 
 echo
@@ -293,10 +295,13 @@ echo
 echo "  1. verify the gates without spending anything:"
 echo "       cd $DIR && python3 .claude/driver/loop.py check"
 echo
-echo "  2. start the loop (creates ../$(basename "$DIR")-loop, runs in tmux):"
+echo "  2. review the goal (an Evaluator, ~\$0.5; start refuses without it):"
+echo "       python3 .claude/driver/loop.py review-goal"
+echo
+echo "  3. start the loop (creates ../$(basename "$DIR")-loop, runs in tmux):"
 echo "       python3 .claude/driver/loop.py start"
 echo
-echo "  3. nothing waits for you until the goal finishes; watch with:"
+echo "  4. nothing waits for you until the goal finishes; watch with:"
 echo "       python3 .claude/driver/loop.py status"
 echo "     then read journal/goal-*.md in the worktree and sign off:"
 echo "       python3 .claude/driver/loop.py signoff accept|caveats|reject \"<words>\""

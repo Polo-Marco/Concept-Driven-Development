@@ -374,7 +374,10 @@ def experiment_cfg() -> dict:
 
 
 def state_file(st: dict) -> Path:
-    """Where `st` lives: the outer driver's state, or the experiment's."""
+    """Where `st` lives: the outer driver's state, the experiment's, or
+    (preview.2) a goal review's, which runs before any goal exists."""
+    if st.get("kind") == "review":
+        return ROOT / "logs" / "goal-review-state.json"
     return GSTATE if st.get("kind") == "goal" else STATE
 
 
@@ -593,6 +596,7 @@ def restore_tree(before: str, role: str) -> list:
 DRIVER_IGNORED = ("/loop-state.json", "/loop-state.json.tmp",
                   "/goal-state.json", "/goal-state.json.tmp",
                   "/strategy.json",                   # 8.4.0-preview
+                  "/goal-review.json",                 # preview.2
                   "/events.jsonl", "journal/traces/",
                   # 8.2.4: the machine verdict is the driver's to read
                   # and delete, never history. Tracked, its deletion
@@ -1004,6 +1008,27 @@ def machinery() -> None:
             '  "onFailure": "block"\n'
             "  to its entry in .claude/settings.json: without it a hook "
             "that crashes or\n  times out lets the tool call through.")
+    # preview.2, found by the first live goal review: the shipped matcher
+    # was Bash|Write|Edit|..., so Read and Grep never reached the hook and
+    # a goal's forbid_read held only against the shell. settings.json is
+    # the deployment's own file (TEMPLATE_SKIP), so an upgraded project
+    # keeps the old matcher: say so before a goal that relies on it runs.
+    if goal_cfg().get("forbid_read"):
+        matchers = [grp.get("matcher", "") for grp in (
+            load(SETTINGS, {}).get("hooks", {}).get("PreToolUse") or [])
+            if any("enforce_authority.py" in str(h.get("command", ""))
+                   for h in grp.get("hooks") or [])]
+
+        def reaches(tool):
+            return any(m in ("", "*") or re.fullmatch(m, tool)
+                       for m in matchers if isinstance(m, str))
+        missing = [t for t in ("Read", "Grep") if not reaches(t)]
+        if missing:
+            die(f"Goal.md has forbid_read, and {', '.join(missing)} never "
+                f"reach the hook: the PreToolUse matcher in "
+                f".claude/settings.json must include them, e.g.\n  "
+                f'"matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|Read|'
+                f'Grep|NotebookRead"')
     why = hook_selftest()
     if why:
         die("The PreToolUse hook did not deny a write it must deny "
@@ -1210,6 +1235,13 @@ def goal_problems(g: dict) -> list:
                     or inside_project(c.get("source", "")) is None:
                 out.append(f"reached[{i}]: needs metric, op ({sorted(OPS)}), "
                            f"value and a source inside the project")
+    for k in ("forbid_read", "forbid_text", "forbid_write"):  # preview.2
+        v = g.get(k, [])
+        if not isinstance(v, list) or not all(
+                isinstance(x, str) and x.strip() for x in v):
+            out.append(f"{k}: a list of non-empty strings, or leave it out")
+    if g.get("human_gate") not in (None, "first-plan"):
+        out.append('human_gate: "first-plan", or leave it out')
     models = g.get("models")
     if not isinstance(models, dict):
         out.append("models: name a full model ID per role "
@@ -1278,6 +1310,11 @@ def experiment_problems(text: str, cfg: dict, f: dict) -> list:
 FINDINGS_SECTIONS = (("known", "Known", "K"), ("ruled_out", "Ruled out", "X"),
                      ("open", "Open", "U"), ("history", "History", ""))
 FINDING = re.compile(r"^- ([KXU]\d+)\b\s*(.*)$")
+# preview.2: an entry is one line; the record keeps the detail. The T2
+# toy wrote one of 1,315 characters, and four toy experiments made a
+# 1,390-word Findings.md: the ledger shape again, unless bounded.
+FINDING_MAX = 400
+FINDINGS_WARN_WORDS = 3000
 FINDINGS_HEAD = (
     "# Findings\n\n_What this project knows now, toward the direction in "
     "Concept.md. The driver writes this file from each experiment's "
@@ -1332,6 +1369,8 @@ def findings_add(d: dict, section: str, text: str, source: str) -> str:
     there, so a repeated backlog line does not become a second entry)."""
     prefix = dict((k, p) for k, _, p in FINDINGS_SECTIONS)[section]
     text = " ".join(str(text).split())
+    if len(text) > FINDING_MAX:                 # preview.2: one line
+        text = text[:FINDING_MAX - 1].rsplit(" ", 1)[0] + " …"
     if not text or any(text in rest for k, _, _ in FINDINGS_SECTIONS
                        for _, rest in d[k]):
         return ""
@@ -2737,7 +2776,9 @@ def gpu_count(body: str) -> int:
     (journal/from-opd-pipe-retro-20261025.md, problem 9).
     """
     m = re.search(r"\d+", field(body, "GPUs"))
-    return max(1, int(m.group())) if m else 1
+    # preview.2: `GPUs: 0` is a CPU-only trial and bills no GPU-hours
+    # (the T2 toy billed 0.83 GPU-h for four CPU trials).
+    return int(m.group()) if m else 1
 
 
 def gpu_util():
@@ -2772,6 +2813,32 @@ def overview_lines(arch_text: str) -> int:
     if not m:
         return 0
     return sum(1 for l in m.group(1).splitlines() if l.strip())
+
+
+def human_gate_holds(st: dict) -> bool:
+    """`"human_gate": "first-plan"` in Goal.md (preview.2): the user sees
+    the FIRST experiment's plan before anything runs. A goal whose
+    constraints protect something no close-out can undo -- data leaving
+    the machine, money, a production system -- is not run unseen. The
+    driver stops (`human_gate`, pushed); `loop.py approve` or `reject
+    "<why>"`, then `start` resumes. True while the gate holds the run."""
+    if goal_cfg().get("human_gate") != "first-plan" \
+            or len((load(GSTATE, {}) or {}).get("experiments", [])) != 1 \
+            or st.get("human_approved"):
+        return False
+    if st.get("human_rejected"):
+        event("escalate", detail="the user rejected the first plan: "
+                                 + st["human_rejected"], escalation="defect")
+        st.pop("awaiting_human", None)
+        save(STATE, st)
+        return True
+    st["awaiting_human"] = True
+    save(STATE, st)
+    event("human_gate",
+          detail=f"the first plan is ready for you, as Goal.md asks: read "
+                 f"{ROOT / 'Plan.md'} (and Evaluation.md), then `loop.py "
+                 f"approve` or `loop.py reject \"<why>\"`, and `start`")
+    return True
 
 
 def auto_gate(st: dict, name: str) -> bool:
@@ -4910,6 +4977,13 @@ def phase_init(argv: list) -> None:
 
 # ---------- start: worktree + tmux + go --------------------------------
 
+def unfinished_here() -> bool:
+    """A goal of this tree is already under way in its worktree (a resume
+    needs no fresh review)."""
+    target = ROOT.parent / f"{ROOT.name}-loop"
+    return (target / "goal-state.json").exists()
+
+
 def unfinished_other_goal(target: Path, cfg: dict) -> str:
     """The goal of an unfinished goal in `target` that is not `cfg`'s, or
     "". A signed-off goal leaves no goal-state.json, and the same goal
@@ -4942,11 +5016,18 @@ def seed_goal_files(src_root: Path, target: Path) -> None:
     the only question here is which copy of a user-owned file wins, and
     it must be the one the loop is actually reading.
     """
-    for f in ("Goal.md",):                      # 8.4.0-preview
+    # preview.2, found by the T1' run: a Goal.md the worktree's branch
+    # already carried (committed) won over the one the user had just
+    # revised and reviewed, so a goal ran that nobody reviewed. On a FRESH
+    # goal -- no goal-state.json in the worktree -- the user's copy wins;
+    # the worktree's wins only on a resume, where its budgets may have
+    # been raised.
+    fresh = not (target / "goal-state.json").exists()
+    for f in ("Goal.md", GOAL_REVIEW):          # 8.4.0-preview
         src, dst = src_root / f, target / f
         if not src.exists():
             continue
-        if not dst.exists():
+        if not dst.exists() or (fresh and dst.read_text() != src.read_text()):
             dst.write_text(src.read_text())
         elif dst.read_text() != src.read_text():
             print(f"note: {dst} differs from {src} and WINS -- the loop "
@@ -5080,7 +5161,7 @@ def phase_start(cfg: dict, allow_here: bool) -> None:
 # Events whose whole purpose is to make a human do something. These are
 # never truncated in `status` (v8.1.4).
 ACTIONABLE = ("escalate", "machine_stopped", "goal_finished",
-              "experiment_done")
+              "experiment_done", "human_gate")
 
 
 def role_table(cfg: dict, st: dict, live: bool = True) -> list:
@@ -5254,6 +5335,10 @@ def goal_out_of_budget(g: dict, gs: dict) -> str:
             and gs["gpu_hours"] >= b["max_gpu_hours"]:
         return (f"the goal's GPU budget is spent: {gs['gpu_hours']:.2f} of "
                 f"max_gpu_hours {b['max_gpu_hours']}")
+    if is_number(b.get("max_wall_hours")) \
+            and wall_hours(gs) >= b["max_wall_hours"]:      # preview.2
+        return (f"the goal's runtime is spent: {wall_hours(gs):.1f} h of "
+                f"max_wall_hours {b['max_wall_hours']}")
     if len(gs["experiments"]) >= b.get("max_experiments", 0):
         return (f"max_experiments {b.get('max_experiments')} run without "
                 f"reaching the goal")
@@ -5271,6 +5356,12 @@ def strategist_prompt(g: dict, gs: dict, objection: str) -> str:
     b = g.get("budgets") or {}
     left_usd = b.get("max_usd", 0) - gs["spent_usd"]
     left_n = b.get("max_experiments", 0) - len(gs["experiments"])
+    done = [e for e in gs["experiments"] if "spent_usd" in e]
+    cost = (f"Experiments so far cost ${sum(e['spent_usd'] for e in done) / len(done):.2f} "
+            f"each on average, most of it fixed (plan, review, audits, "
+            f"close-out) whatever the runs cost. " if done else
+            "Every experiment pays a fixed cost (plan, review, audits, "
+            "close-out) whatever its runs cost. ")
     return (
         "Choose the next step toward the goal in Goal.md. Read Concept.md "
         "(the direction), Goal.md (what counts as reached, what counts as "
@@ -5278,7 +5369,11 @@ def strategist_prompt(g: dict, gs: dict, objection: str) -> str:
         "and open), Architecture.md's Overview, and the records of the "
         f"experiments so far:\n{experiment_list(gs)}\n"
         f"Left for the whole goal: ${left_usd:.2f} and {left_n} "
-        f"experiment(s).\n\nWrite EITHER Experiment.md -- a `"
+        f"experiment(s). {cost}When runs are cheap, cover the whole range "
+        f"in ONE experiment (preview.2: the T2 toy spent four experiments "
+        f"on what one log-spaced sweep would have shown), and a "
+        f"measurement on a proven harness takes `\"evaluation_cadence\": "
+        f"\"final-pass\"`.\n\nWrite EITHER Experiment.md -- a `"
         f"{DIRECTION_HEADING}` section and a `## Contract` json block, per "
         "your instructions -- OR strategy.json {\"decision\": \"reached\" | "
         "\"impossible\", \"evidence\": \"...\"} when the evidence on disk "
@@ -5429,6 +5524,8 @@ def run_inner() -> dict:
             if st["phase"] == "contract_review":
                 phase_contract_review(cfg, st)
             if st["phase"] == "gate":
+                if human_gate_holds(st):                    # preview.2
+                    return st
                 if not auto_gate(st, "plan"):
                     return st
                 gate_cleared(cfg, st, "plan approved")
@@ -5475,6 +5572,8 @@ def classify(st: dict, ev_from: int) -> tuple:
     except OSError:
         pass
     kinds = [e.get("event") for e in evs]
+    if st.get("awaiting_human"):                            # preview.2
+        return "human", "the first plan waits for the user"
     if st.get("phase") == "done":
         r = next((e for e in reversed(evs) if e.get("event")
                   == "experiment_passed"), {})
@@ -5531,6 +5630,12 @@ def close_out(g: dict, gs: dict, outcome: str, reason: str,
             applied.append(f"+{fid}")
     findings_write(f)
     keep_raw(raw, ["Evaluation.md"], {"Evaluation.md": "closeout.md"})
+    n_words = words(FINDINGS.read_text()) if FINDINGS.exists() else 0
+    if n_words > FINDINGS_WARN_WORDS:                       # preview.2
+        event("core_doc_oversize",
+              detail=f"Findings.md is {n_words:,} words (warn at "
+                     f"{FINDINGS_WARN_WORDS:,}): the next close-outs should "
+                     f"supersede what later experiments made redundant")
     gs["spent_usd"] = round(gs["spent_usd"] + st.get("spent_usd", 0.0), 4)
     gs["gpu_hours"] = round(gs["gpu_hours"] + st.get("gpu_hours", 0.0), 3)
     summary = " ".join(str(v.get("summary", "")).split())[:300]
@@ -5539,6 +5644,9 @@ def close_out(g: dict, gs: dict, outcome: str, reason: str,
                 "findings": applied, "ended": now(),
                 "spent_usd": round(st.get("spent_usd", 0.0), 4),
                 "gpu_hours": round(st.get("gpu_hours", 0.0), 3)})
+    # preview.2: the copy made at the top missed the close-out's own
+    # events (its Evaluator session, a Findings warning); refresh it.
+    keep_raw(raw, ["events.jsonl"])
     removed = remove_ephemeral()
     gs["phase"], gs["caps"] = "strategize", {}
     save(GSTATE, gs)
@@ -5581,6 +5689,13 @@ def findings_diff(before: str) -> tuple:
     return added, moved
 
 
+PACKET_ENTRIES = 8
+DECISION_LABEL = {"reached": "reached",
+                  "impossible": "impossible (confirmed by an Evaluator)",
+                  "unreached": "not reached within the budget — not a "
+                               "finding that it cannot be"}
+
+
 def write_goal_packet(g: dict, gs: dict, v: dict) -> Path:
     """The final evaluation, one page (A7): the answer and its audit, what
     Findings learned, what to inspect within the human-effort budget, the
@@ -5598,14 +5713,31 @@ def write_goal_packet(g: dict, gs: dict, v: dict) -> Path:
            f"`python3 .claude/driver/loop.py signoff accept|caveats|reject "
            f'"<your words>"`', "",
            "## Answer",
-           f"- Decision: **{gs.get('decision')}** — "
+           f"- Decision: **{DECISION_LABEL.get(gs.get('decision'), gs.get('decision'))}** — "
            f"{' '.join(str(gs.get('decision_reason', '')).split())[:600]}",
            f"- Answer: {v.get('answer', '(the goal-level audit wrote none)')}",
            f"- Conclusion audit (Evaluator): "
            f"{v.get('conclusion_audit', '(none)')}", "",
            "## What Findings learned during this goal"]
-    out += [f"- new {i} ({sec}): {t}" for i, sec, t in added] or ["- nothing new"]
-    out += [f"- moved to History {i}: {t}" for i, t in moved]
+    # preview.2: counts, then what bears on the answer, each one line;
+    # the T2 packet listed all 22 entries in full (2,092 words).
+    by = {}
+    for _, sec, _t in added:
+        by[sec] = by.get(sec, 0) + 1
+    out.append("- " + (" · ".join(f"{dict((k, t) for k, t, _ in FINDINGS_SECTIONS)[k]} +{n}"
+                                   for k, n in by.items()) or "nothing new")
+               + (f" · {len(moved)} moved to History" if moved else "")
+               + " — the full list is in Findings.md")
+
+    def short(t):
+        t = t.split(" — source:")[0]
+        return t if len(t) <= 200 else t[:199].rsplit(" ", 1)[0] + " …"
+    key = [(i, sec, t) for i, sec, t in added
+           if sec in ("known", "ruled_out")][:PACKET_ENTRIES]
+    out += [f"- {i}: {short(t)}" for i, _sec, t in key]
+    rest = len([a for a in added if a[1] in ("known", "ruled_out")]) - len(key)
+    if rest > 0:
+        out.append(f"- … and {rest} more Known / Ruled out in Findings.md")
     out += ["", f"## For you to inspect (human-effort budget: "
                 f"{g.get('human_effort', 'not stated in Goal.md')})"]
     samples = v.get("samples") if isinstance(v.get("samples"), list) else []
@@ -5617,7 +5749,9 @@ def write_goal_packet(g: dict, gs: dict, v: dict) -> Path:
     out += [f"| {e['n']} | {e['title']} | {e['answers']} | {e['outcome']} | "
             f"{(e.get('summary') or e.get('reason', '')).replace('|', '/')[:200]} | "
             f"${e.get('spent_usd', 0.0):.2f} |" for e in gs["experiments"]]
-    out += [""] + [f"- why #{e['n']}: {e.get('why', '')}"
+    out += [""] + [f"- why #{e['n']}: "
+                   + (e.get("why", "")[:240].rsplit(" ", 1)[0] + " …"
+                      if len(e.get("why", "")) > 240 else e.get("why", ""))
                    for e in gs["experiments"]]
     if gs["declarations"]:
         out += ["", "Declarations:"] + [
@@ -5720,7 +5854,10 @@ def run_goal(g: dict, gs: dict) -> None:
                             finish_goal(g, gs, str(d.get("decision")),
                                         str(d.get("evidence", "")))
                             return
-                finish_goal(g, gs, "impossible", why)
+                # preview.2: two independent reviews (the T2 conclusion
+                # audit, the T1 goal review) read "impossible" on a spent
+                # budget as a finding; it is the absence of one.
+                finish_goal(g, gs, "unreached", why)
                 return
             got = phase_strategize(g, gs)
             if got == "declared":
@@ -5731,7 +5868,7 @@ def run_goal(g: dict, gs: dict) -> None:
                     return
                 if sum(1 for x in gs["declarations"]
                        if not x["confirmed"]) >= MAX_DECLARATIONS:
-                    finish_goal(g, gs, "impossible",
+                    finish_goal(g, gs, "unreached",
                                 f"undecided: the Strategist declared "
                                 f"{MAX_DECLARATIONS} times and the Evaluator "
                                 f"rejected each; the last: "
@@ -5747,7 +5884,7 @@ def run_goal(g: dict, gs: dict) -> None:
         LAST_DIE[0] = ""
         st = run_inner()
         outcome, reason = classify(st, ev_from)
-        if outcome == "paused":
+        if outcome in ("paused", "human"):
             return
         if outcome == "machine":
             machine_stop(gs, reason)
@@ -5759,6 +5896,111 @@ def run_goal(g: dict, gs: dict) -> None:
                             "the Goal's reached criteria read green: "
                             + "; ".join(criteria_line(r) for r in crit))
                 return
+
+
+def goal_hash() -> str:
+    return hashlib.sha256(GOAL_MD.read_bytes()).hexdigest()[:16] \
+        if GOAL_MD.exists() else ""
+
+
+GOAL_REVIEW = "goal-review.json"
+
+
+def phase_review_goal(argv: list) -> None:
+    """`loop.py review-goal [--accept "<why the issues stand>"]`
+    (preview.2): an Evaluator reviews Goal.md while the user is still in
+    the session -- the one contract nobody else reviews, and the only
+    thing the user controls once the chain starts. Both toy goals had a
+    hole the review is for: a `reached` bar a weaker property satisfied
+    (T1), and an unbounded parameter a chain of experiments chased for
+    $11 (T2: a negative learning rate)."""
+    g = read_contract(GOAL_MD)
+    if g is None:
+        die(contract_error(GOAL_MD))
+    bad = goal_problems(g)
+    if bad:
+        die("Goal.md's Contract is not usable:\n  - " + "\n  - ".join(bad))
+    rec_path = ROOT / GOAL_REVIEW
+    if "--accept" in argv:
+        i = argv.index("--accept")
+        why = argv[i + 1] if i + 1 < len(argv) else ""
+        rec = load(rec_path, {}) or {}
+        if rec.get("hash") != goal_hash() or not why.strip():
+            die('review-goal --accept "<why>" accepts the review of THIS '
+                'Goal.md; run review-goal first, and give the reason')
+        rec["accepted"] = why
+        save(rec_path, rec)
+        print("accepted: the goal starts with the review's issues standing")
+        return
+    rs = {"kind": "review", "spent_usd": 0.0}
+    (ROOT / "logs").mkdir(exist_ok=True)
+    evaluator_verdict(
+        rs, "Mode 0 -- goal review. Read Goal.md (the user's goal, about to "
+            "be frozen), Concept.md and Findings.md. The user is in the "
+            "session now; nothing runs until they confirm. Find what would "
+            "let an autonomous chain of experiments end on a wrong "
+            "'reached' or chase a loophole: a reached criterion a weaker "
+            "property satisfies; an ambiguous term (a range, a sign, a "
+            "unit, a population); a number without a probe; a constraint "
+            "the forbid lists do not mechanise; an 'impossible' that never "
+            "triggers; a budget that cannot buy one experiment. Write "
+            "Evaluation.md and verdict.json {\"verdict\": \"OK\" | "
+            "\"REVISE\", \"issues\": [\"one line each, with the "
+            "fix\"]}.")
+    v = load(VERDICT, {}) or {}
+    ev = ROOT / "Evaluation.md"
+    if ev.exists():
+        shutil.copy(ev, ROOT / "logs" / "goal-review.md")
+    for f in (ev, VERDICT):
+        f.unlink(missing_ok=True)
+    rec = {"hash": goal_hash(), "verdict": v.get("verdict", "REVISE"),
+           "issues": [str(x) for x in v.get("issues") or []],
+           "at": now(), "usd": rs.get("spent_usd", 0.0)}
+    save(rec_path, rec)
+    print(f"goal review: {rec['verdict']} (${rec['usd']:.2f}; logs/"
+          f"goal-review.md)")
+    for x in rec["issues"]:
+        print(f"  - {x}")
+    if rec["verdict"] != "OK":
+        print('Revise Goal.md and review again, or start with the issues '
+              'standing: loop.py review-goal --accept "<why>"')
+
+
+def goal_review_problem() -> str:
+    """Why `start` may not begin this goal (preview.2), or ""."""
+    rec = load(ROOT / GOAL_REVIEW, None)
+    if not isinstance(rec, dict) or rec.get("hash") != goal_hash():
+        return ("Goal.md has not been reviewed in its current form: run "
+                "`python3 .claude/driver/loop.py review-goal` with the user")
+    if rec.get("verdict") != "OK" and not rec.get("accepted"):
+        return ("the goal review said REVISE:\n  - "
+                + "\n  - ".join(rec.get("issues") or ["(see logs/"
+                                                       "goal-review.md)"])
+                + '\nRevise Goal.md and review again, or `review-goal '
+                  '--accept "<why>"`')
+    return ""
+
+
+def phase_human(args: list) -> None:
+    """`loop.py approve` / `loop.py reject "<why>"` -- the first plan of a
+    goal with `"human_gate": "first-plan"` (preview.2)."""
+    st = load(STATE, None)
+    if not isinstance(st, dict) or not st.get("awaiting_human"):
+        die("No plan is waiting for you here.")
+    if args[0] == "reject":
+        why = " ".join(args[1:]).strip()
+        if not why:
+            die('usage: loop.py reject "<why>" -- the reason is filed in '
+                'Findings for the next experiment')
+        st["human_rejected"] = why
+    else:
+        st["human_approved"] = True
+    st.pop("awaiting_human", None)
+    save(STATE, st)
+    event("note", detail=f"user {args[0]}: " + " ".join(args[1:]),
+          by="user")
+    print(f"{args[0]}d -- run `python3 .claude/driver/loop.py start` to go "
+          f"on")
 
 
 def phase_signoff(args: list) -> None:
@@ -5842,12 +6084,12 @@ def main() -> None:
     global DIE_HEAD
     cmd = next((a for a in argv if not a.startswith("-")), "")
     if cmd in ("status", "note", "pause-after", "manifest", "init",
-               "signoff", "findings"):
+               "signoff", "findings", "review-goal", "approve", "reject"):
         DIE_HEAD = f"loop.py {cmd}: REFUSED"
     args = [a for a in argv if not a.startswith("-")]
 
     if args and args[0] in ("status", "note", "pause-after", "signoff",
-                            "findings"):
+                            "findings", "approve", "reject"):
         elsewhere = find_loop()
         if elsewhere != ROOT:
             print(f"(the goal is in {elsewhere})")
@@ -5892,6 +6134,12 @@ def main() -> None:
     if args and args[0] == "signoff":
         phase_signoff(args)
         return
+    if args and args[0] in ("approve", "reject"):           # preview.2
+        phase_human(args)
+        return
+    if args and args[0] == "review-goal":                   # preview.2
+        phase_review_goal(argv)
+        return
     if args and args[0] == "findings":
         src = "discussion"
         if "--source" in argv:                 # [init]: the record it came from
@@ -5922,6 +6170,10 @@ def main() -> None:
     g["budgets"] = {**(project_cfg().get("budgets") or {}), **g["budgets"]}
 
     if args and args[0] == "start":
+        if not GSTATE.exists() and not unfinished_here():   # preview.2
+            why = goal_review_problem()
+            if why:
+                die(why)
         phase_start(g, allow_here)
         return
     if args and args[0] == "check":
@@ -5939,6 +6191,11 @@ def main() -> None:
 
     require_isolation(g, allow_here)
     hold_driver_lock()                         # 8.3.3
+    if not GSTATE.exists():                    # preview.2: what it RUNS
+        why = goal_review_problem()
+        if why:
+            die("the Goal.md this driver would run is not the reviewed "
+                "one: " + why)
     ensure_gitignore()
     gs = load_gstate(g)
     clock_start(gs)

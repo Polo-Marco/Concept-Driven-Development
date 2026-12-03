@@ -141,6 +141,7 @@ python3 .claude/driver/loop.py findings init >/dev/null
 python3 .claude/driver/loop.py findings add open \
   "Does a stdlib-only CLI pass three named test cases and run once on a sample file?" >/dev/null
 git add -A
+git rm -q --cached Goal.md   # the user's goal is not committed
 git commit -qm "toy project: concept, architecture, findings, machinery"
 
 echo
@@ -149,10 +150,13 @@ echo
 echo "  1. verify the gates without spending anything:"
 echo "       cd $DIR && python3 .claude/driver/loop.py check"
 echo
-echo "  2. start the loop (creates ../$(basename "$DIR")-loop, runs in tmux):"
+echo "  2. review the goal (an Evaluator, ~\$0.5; start refuses without it):"
+echo "       python3 .claude/driver/loop.py review-goal"
+echo
+echo "  3. start the loop (creates ../$(basename "$DIR")-loop, runs in tmux):"
 echo "       python3 .claude/driver/loop.py start"
 echo
-echo "  3. nothing waits for you until the goal finishes; watch with:"
+echo "  4. nothing waits for you until the goal finishes; watch with:"
 echo "       python3 .claude/driver/loop.py status"
 echo "     then read journal/goal-*.md in the worktree and sign off:"
 echo "       python3 .claude/driver/loop.py signoff accept|caveats|reject \"<words>\""

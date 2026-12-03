@@ -186,6 +186,166 @@ READ_ONLY = {
 }
 CLAUDE_TOOLS = ("Bash", "Write", "Edit", "MultiEdit", "NotebookEdit")
 
+# 8.4.0-preview.2: tools that read a file's CONTENT (a listing of names is
+# not a read), and the shell commands that do. Goal.md's `forbid_read`
+# is checked against both; `forbid_text` against any tool's input.
+CONTENT_READ_TOOLS = {
+    "Read", "Grep", "NotebookRead", "ReadFile", "view_file",
+    "view_file_outline", "view_code_item", "grep_search", "read_file",
+}
+READER_CMDS = {
+    "cat", "head", "tail", "less", "more", "sed", "awk", "grep", "rg",
+    "egrep", "fgrep", "strings", "xxd", "od", "hexdump", "nl", "tac",
+    "cut", "diff", "cmp", "cp", "base64", "vim", "vi", "nano", "bat",
+}
+GIT_READERS = {"show", "diff", "log", "blame", "cat-file", "grep"}
+GIT_SUMMARY = {"--stat", "--shortstat", "--numstat", "--name-only",
+               "--name-status", "--quiet", "--exit-code", "--dirstat"}
+CONTRACT = re.compile(r"^##[ \t]+Contract[ \t]*\n(?:(?!^##[ \t]).)*?"
+                      r"^```json[ \t]*\n(.*?)^```", re.M | re.S)
+
+
+def goal_forbid(root: str, also_write: bool = False) -> tuple:
+    """(forbid_read, forbid_text[, forbid_write]) from Goal.md's
+    Contract, each [] when absent."""
+    try:
+        with open(os.path.join(root, "Goal.md")) as fh:
+            m = CONTRACT.search(fh.read())
+        d = json.loads(m.group(1)) if m else {}
+    except (OSError, ValueError):
+        d = {}
+    if not isinstance(d, dict):
+        d = {}
+
+    def strs(k):
+        v = d.get(k)
+        return [x for x in v if isinstance(x, str) and x] \
+            if isinstance(v, list) else []
+    if also_write:
+        return strs("forbid_read"), strs("forbid_text"), strs("forbid_write")
+    return strs("forbid_read"), strs("forbid_text")
+
+
+def forbid_write_problem(rel: str) -> str:
+    """Goal.md's `forbid_write` reaching `rel` (preview.2), or "". A
+    shell write outside the matrix is only LOGGED (S3); a path the user
+    listed here is denied outright, by any role, through any tool."""
+    root = os.environ.get("CLAUDE_PROJECT_DIR", os.getcwd())
+    fw = goal_forbid(root, also_write=True)[2]
+    hit = forbidden_path(rel, fw, root) if fw else ""
+    return f"Goal.md forbids writing `{hit}` (forbid_write)" if hit else ""
+
+
+def strings_in(v) -> list:
+    if isinstance(v, str):
+        return [v]
+    if isinstance(v, dict):
+        return [s_ for x in v.values() for s_ in strings_in(x)]
+    if isinstance(v, list):
+        return [s_ for x in v for s_ in strings_in(x)]
+    return []
+
+
+def forbidden_path(token: str, forbid: list, root: str,
+                   dirs: bool = False) -> str:
+    """The forbid_read entry `token` reaches, or "". A glob token
+    (`bench/*.py`) reaches what it matches; with `dirs`, a directory
+    reaches what is under it (a recursive grep)."""
+    import fnmatch
+    for part in token.split(":"):          # `git show HEAD:bench/x.py`
+        t = part.strip("'\"")
+        if not t:
+            continue
+        if t.startswith(root.rstrip("/") + "/"):
+            t = t[len(root.rstrip("/")) + 1:]
+        t = t[2:] if t.startswith("./") else t
+        if dirs and t in (".", ""):           # the whole tree holds them all
+            return forbid[0]
+        for f in forbid:
+            if t == f or fnmatch.fnmatchcase(t, f) \
+                    or fnmatch.fnmatchcase(f, t) \
+                    or (dirs and f.startswith(t.rstrip("/") + "/")):
+                return f
+    return ""
+
+
+def forbid_problem(name: str, args, root: str) -> str:
+    """Why Goal.md forbids this call, or "" (8.4.0-preview.2).
+
+    The user's constraints bind every session, and with nobody between
+    the goal and its end, a constraint stated only in prose was broken
+    three times in one toy goal (a Generator printed a source the Goal
+    forbade; two audits ran `cat bench/*.py`). This is the mechanical
+    part: `forbid_text` denies any call whose input contains the string
+    (a host, a dataset path, `curl`); `forbid_read` denies READING a
+    path -- a content-read tool, or a reader command in the shell
+    (`cat`, `head`, `grep -r` on its directory, `git show <rev>:<path>`)
+    -- while running it stays allowed. Best effort like everything here:
+    `python3 -c "open(...)"` is not seen. Real confinement is the VM.
+    """
+    fr, ft = goal_forbid(root)
+    if not fr and not ft:
+        return ""
+    texts = strings_in(args)
+    for t in ft:
+        if any(t in x for x in texts):
+            return f"Goal.md forbids `{t}` (forbid_text)"
+    if not fr:
+        return ""
+    if name in CONTENT_READ_TOOLS:
+        if name in ("Grep", "grep_search") and isinstance(args, dict) \
+                and not any(args.get(k) for k in ("path", "SearchPath",
+                                                  "SearchDirectory")):
+            return (f"Goal.md forbids reading `{fr[0]}` (forbid_read), and a "
+                    f"search with no path reads the whole tree: give a path "
+                    f"that leaves it out")
+        for x in texts:
+            hit = forbidden_path(x, fr, root, dirs=True)
+            if hit:
+                return f"Goal.md forbids reading `{hit}` (forbid_read)"
+        return ""
+    if name in ("Bash",) or name in SHELL_TOOLS:
+        cmd = " ".join(texts)
+        for seg in re.split(r"[|;&\n()]+|\$\(|`", QUOTED.sub(
+                lambda m: m.group(0).replace(" ", "\x00"), cmd)):
+            words = [w.replace("\x00", " ") for w in seg.split()]
+            while words and (words[0] in ("sudo", "env", "nohup", "time")
+                             or re.match(r"^[A-Za-z_]\w*=", words[0])):
+                words = words[1:]
+            if not words:
+                continue
+            exe = os.path.basename(words[0])
+            if exe == "git" and len(words) > 1 and words[1] in GIT_READERS:
+                # A summary is not a read (the T2' audit checked the
+                # harness was untouched with `git diff --stat -- bench`);
+                # `git log` shows content only with a patch flag.
+                opts = set(words[2:])
+                if opts & GIT_SUMMARY or (words[1] == "log" and not any(
+                        w in ("-p", "--patch", "-L") or w.startswith("-L")
+                        for w in words[2:])):
+                    continue
+                args_ = words[2:]
+            elif exe in READER_CMDS:
+                args_ = words[1:]
+            else:
+                continue
+            pattern_left = exe in ("grep", "rg", "egrep", "fgrep") \
+                and not any(w in ("-e", "-f") or w.startswith(("-e", "-f"))
+                            for w in args_)
+            for w in args_:
+                if w.startswith("-"):
+                    continue
+                if pattern_left:              # grep's first word is the
+                    pattern_left = False      # pattern, not a file
+                    continue
+                hit = forbidden_path(w, fr, root,
+                                     dirs=exe in ("grep", "rg", "egrep",
+                                                  "fgrep", "git"))
+                if hit:
+                    return (f"Goal.md forbids reading `{hit}` "
+                            f"(forbid_read; `{exe}`)")
+    return ""
+
 
 def as_claude_call(call):
     """(tool_name, tool_input) in Claude's terms, from any caller's
@@ -920,7 +1080,19 @@ def main() -> None:
     if not isinstance(call, dict):
         CALL_SUMMARY = "(malformed hook input) " + raw_in[:200]
         deny("The hook could not read this tool call.", net="input")
+    raw_name = (call.get("toolCall") or {}).get("name", "") \
+        if VIA == "agy" and "toolCall" in call else call.get("tool_name", "")
+    raw_args = (call.get("toolCall") or {}).get("args") \
+        if VIA == "agy" and "toolCall" in call else call.get("tool_input")
     tool, tin = as_claude_call(call)                       # 8.3.0
+    why = forbid_problem(raw_name, raw_args, os.environ.get(
+        "CLAUDE_PROJECT_DIR", os.getcwd()))                # preview.2
+    if why:
+        # the command or path itself (the whole envelope cut at 300
+        # characters lost the command in the first live denial)
+        CALL_SUMMARY = f"{raw_name}: " + " ".join(strings_in(raw_args))
+        deny(f"{why}. The user set it in the goal; it binds every "
+             f"session.", net="forbid", token=why)
     if tool is None:
         CALL_SUMMARY = f"{tin}: (unmapped tool) " + raw_in[:200]
         deny(f"Tool '{tin}' is not one the CDD hook knows; a loop role "
@@ -1052,6 +1224,10 @@ def main() -> None:
             if rel.startswith("logs/") or rel == "logs":
                 continue          # gitignored runtime output; the roles
                                   # that execute a Run Command tee here
+            fw = forbid_write_problem(rel)                  # preview.2
+            if fw:
+                deny(f"{fw} (shell write to '{rel}')", net="forbid",
+                     token=rel)
             msg = check_write(role, rel, boundary)
             if not msg:
                 continue
@@ -1074,6 +1250,9 @@ def main() -> None:
         # through the shell (above).
         if rel.startswith("logs/") or rel == "logs":
             sys.exit(0)
+        fw = forbid_write_problem(rel)                      # preview.2
+        if fw:
+            deny(fw, net="forbid", token=rel)
         msg = check_write(role, rel, boundary_env())
         if msg:
             deny(msg, net="write", token=rel)

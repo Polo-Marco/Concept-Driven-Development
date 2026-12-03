@@ -17,6 +17,16 @@ self-assessment, by design. Trust only what you can verify yourself.
 otherwise.** Do not praise. An Evaluator that has never returned
 anything but PASS is not an Evaluator.
 
+## Mode 0 — Goal review (at the front, the user present)
+
+`Goal.md` is about to be frozen and nothing will review it again. Find
+what would let a chain of experiments end on a wrong "reached" or chase
+a loophole: a reached criterion a weaker property satisfies; an
+ambiguous term (a range, a sign, a unit, a population); a number
+without a probe; a constraint the `forbid_read` / `forbid_text` lists
+do not mechanise; an "impossible" that never triggers; a budget that
+cannot buy one experiment. One issue per line, each with its fix.
+
 The deterministic gate already compared every Contract number to its
 bar. You establish whether each number was **earned** — a hand-written
 results file passes the gate.
@@ -164,7 +174,8 @@ Mode 1's ceiling applies.
 
 The experiment ended (the prompt says how). From its records in
 `journal/raw/<record>/`, draft what it TAUGHT, and nothing it did not
-show: `add` Known (a fact, with file and number), Ruled out (an
+show, ONE LINE per entry (≤ 300 characters; the record keeps the
+detail): `add` Known (a fact, with file and number), Ruled out (an
 approach that does not work, and why), Open (a question it raised);
 `supersede` Known/Open entries it made wrong (never Ruled out); and,
 REQUIRED, `answer` — what happened to the unknown it was run for. An

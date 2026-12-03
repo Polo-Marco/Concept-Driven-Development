@@ -570,10 +570,19 @@ class TestSeedGoalFiles(DriverCase):
         primary, wt = self.dirs()
         (primary / "Goal.md").write_text('{"max_usd": 15}')
         (wt / "Goal.md").write_text('{"max_usd": 18}')
+        (wt / "goal-state.json").write_text("{}")         # a resume
         with contextlib.redirect_stdout(io.StringIO()) as out:
             loop.seed_goal_files(primary, wt)
         self.assertEqual((wt / "Goal.md").read_text(), '{"max_usd": 18}')
         self.assertIn("WINS", out.getvalue())
+
+    def test_a_fresh_goal_runs_the_users_copy(self):
+        """preview.2, T1': a committed Goal.md won over the reviewed one."""
+        primary, wt = self.dirs()
+        (primary / "Goal.md").write_text("reviewed")
+        (wt / "Goal.md").write_text("committed, never reviewed")
+        loop.seed_goal_files(primary, wt)
+        self.assertEqual((wt / "Goal.md").read_text(), "reviewed")
 
     def test_identical_copies_say_nothing(self):
         primary, wt = self.dirs()
@@ -5584,7 +5593,7 @@ class TestGpuHoursCountGpus(DriverCase):
         self.assertEqual(loop.gpu_count("**GPUs:** 4\n**Trial:** x"), 4)
         self.assertEqual(loop.gpu_count("**GPUs:** 2 (A100)\n"), 2)
         self.assertEqual(loop.gpu_count("**Trial:** x"), 1)
-        self.assertEqual(loop.gpu_count("**GPUs:** 0"), 1)
+        self.assertEqual(loop.gpu_count("**GPUs:** 0"), 0)   # preview.2: CPU-only
 
     def test_the_bill_is_wall_hours_times_gpus(self):
         clock = FakeClock(step=1800.0)          # 30 min per poll
@@ -8043,7 +8052,7 @@ class TestPreviewGoalChain(GoalWorld):
         gs = self.run_goal()
         text = (self.tmp / gs["packet"]).read_text()
         for part in ("## Answer", "Conclusion audit (Evaluator): carried by",
-                     "## What Findings learned", "new K1",
+                     "## What Findings learned", "Known +2", "- K1: acc in",
                      "## For you to inspect (human-effort budget: inspect 2 files)",
                      "`results/e2/out.json`", "## The chain of experiments",
                      "## Spend and time", "## Sign-off (yours)"):
@@ -8087,7 +8096,7 @@ class TestPreviewEndings(GoalWorld):
                                     escalate_result]
         gs = self.run_goal()
         self.assertEqual(gs["experiments"][0]["outcome"], "answered")
-        self.assertEqual(gs["decision"], "impossible")       # budget: 1 run
+        self.assertEqual(gs["decision"], "unreached")        # budget: 1 run
         self.assertIn("max_experiments", gs["decision_reason"])
 
     def test_the_last_experiment_can_still_answer_the_goal(self):
@@ -8182,7 +8191,7 @@ class TestPreviewEndings(GoalWorld):
         loop.save(loop.GSTATE, dict(loop.load_gstate(self.goal),
                                     spent_usd=5.0))
         gs = self.run_goal()
-        self.assertEqual(gs["decision"], "impossible")
+        self.assertEqual(gs["decision"], "unreached")
         self.assertIn("max_usd", gs["decision_reason"])
         self.assertNotIn("strategist", [r for r, _ in self.prompts])
 
@@ -8425,6 +8434,188 @@ class TestPreviewHook(HookCaller, unittest.TestCase):
         self.assertEqual(self.call("monitor", "Write",
                                    {"file_path": "/repo/logs/x.log"}),
                          self.DENY)
+
+
+class TestPreview2(GoalWorld):
+    """preview.2: what the three live toy runs asked for."""
+
+    def test_1b_the_first_plan_waits_for_the_user_then_resumes(self):
+        self.goal["human_gate"] = "first-plan"
+        loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
+        gs = self.run_goal()
+        self.assertEqual(gs["phase"], "experiment")
+        self.assertIn("human_gate", self.kinds())
+        self.assertNotIn("generator", [r for r, _ in self.prompts])
+        with contextlib.redirect_stdout(io.StringIO()):
+            loop.phase_human(["approve"])
+        gs = self.run_goal()
+        self.assertEqual(gs["decision"], "reached")
+        self.assertIn("generator", [r for r, _ in self.prompts])
+
+    def test_1b_a_rejected_plan_ends_the_experiment_and_the_chain_goes_on(self):
+        self.goal["human_gate"] = "first-plan"
+        loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
+        self.run_goal()
+        with contextlib.redirect_stdout(io.StringIO()):
+            loop.phase_human(["reject", "touches", "production"])
+        gs = self.run_goal()
+        self.assertEqual(gs["experiments"][0]["outcome"], "ended")
+        self.assertIn("rejected the first plan: touches production",
+                      gs["experiments"][0]["reason"])
+        self.assertEqual(gs["decision"], "reached")     # experiment 2 got there
+
+    def test_2_start_needs_a_review_of_this_goal(self):
+        self.assertIn("not been reviewed", loop.goal_review_problem())
+
+        def review(st, prompt):
+            self.assertTrue(prompt.startswith("Mode 0"))
+            (self.tmp / "Evaluation.md").write_text("review\n")
+            loop.VERDICT.write_text(json.dumps(
+                {"verdict": "REVISE", "issues": ["lr has no sign"]}))
+            return "done"
+        self.script["evaluator"] = [review, review]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            loop.phase_review_goal(["review-goal"])
+        self.assertIn("lr has no sign", out.getvalue())
+        self.assertIn("REVISE", loop.goal_review_problem())
+        self.assertTrue((self.tmp / "logs" / "goal-review.md").exists())
+        self.assertFalse((self.tmp / "Evaluation.md").exists())
+        with contextlib.redirect_stdout(io.StringIO()):
+            loop.phase_review_goal(["review-goal", "--accept",
+                                    "a toy: negative lr is fine"])
+        self.assertEqual(loop.goal_review_problem(), "")
+        loop.GOAL_MD.write_text(loop.GOAL_MD.read_text() + "\nedited\n")
+        self.assertIn("not been reviewed", loop.goal_review_problem())
+
+    def test_3_the_strategist_is_told_what_an_experiment_costs(self):
+        self.ACC = [0.2, 0.2, 0.5]
+        self.run_goal()
+        second = [p for r, p in self.prompts if r == "strategist"][1]
+        self.assertIn("cost $", second)
+        self.assertIn("cover the whole range in ONE experiment", second)
+
+    def test_4_a_finding_is_one_line_and_a_big_file_warns(self):
+        loop.FINDINGS.write_text(FINDINGS_START)
+        f = loop.findings_read()
+        loop.findings_add(f, "known", "word " * 300, "r")
+        self.assertLessEqual(len(f["known"][0][1].split(" — source:")[0]),
+                             loop.FINDING_MAX)
+        self.addCleanup(setattr, loop, "FINDINGS_WARN_WORDS",
+                        loop.FINDINGS_WARN_WORDS)
+        loop.FINDINGS_WARN_WORDS = 10
+        self.run_goal()
+        self.assertIn("core_doc_oversize", self.kinds())
+
+    def test_the_goal_contract_checks_the_new_keys(self):
+        bad = " ".join(loop.goal_problems(dict(
+            self.goal, forbid_read="bench/train.py", human_gate="always")))
+        self.assertIn("forbid_read", bad)
+        self.assertIn("human_gate", bad)
+
+
+class TestPreview2Forbid(HookCaller, unittest.TestCase):
+    """1a: Goal.md's forbid_read / forbid_text, as the hook enforces them."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        Path(self.root, "Goal.md").write_text(md_contract("Goal", {
+            "goal": "g", "forbid_read": ["bench/train.py"],
+            "forbid_text": ["api.openai.com"]}))
+
+    def decide(self, tool, tin, role="generator"):
+        env = {**os.environ, "CDD_ROLE": role, "CDD_BOUNDARY": "src/",
+               "CLAUDE_PROJECT_DIR": self.root}
+        r = subprocess.run([sys.executable, str(HOOK)], env=env, text=True,
+                           capture_output=True, cwd=self.root,
+                           input=json.dumps({"tool_name": tool,
+                                             "tool_input": tin}))
+        return r.returncode
+
+    def test_reading_is_denied_running_is_not(self):
+        D, A = self.DENY, self.ALLOW
+        for tool, tin, want in (
+                ("Read", {"file_path": f"{self.root}/bench/train.py"}, D),
+                ("Grep", {"pattern": "loss", "path": "bench"}, D),
+                ("Glob", {"pattern": "bench/*.py"}, A),
+                ("Bash", {"command": "cat bench/*.py"}, D),
+                ("Bash", {"command": "grep -rn loss bench/"}, D),
+                ("Bash", {"command": "git show HEAD:bench/train.py"}, D),
+                ("Bash", {"command": "python3 bench/train.py --config c"}, A),
+                ("Bash", {"command": 'grep -n "bench/train.py" README.md'}, A),
+                ("Bash", {"command": "cat bench/report.py"}, A),
+                ("Bash", {"command": "curl https://api.openai.com/v1"}, D),
+                ("Grep", {"pattern": "loss"}, D),             # whole tree
+                ("Bash", {"command": "grep -rn loss ."}, D),
+                ("Grep", {"pattern": "loss", "path": "src"}, A),
+                ("Bash", {"command": "git diff --stat HEAD -- bench"}, A),
+                ("Bash", {"command": "git log --format=%h -- bench"}, A),
+                ("Bash", {"command": "git log -p -- bench"}, D),
+                ("Bash", {"command": "git diff HEAD -- bench"}, D)):
+            self.assertEqual(self.decide(tool, tin), want, f"{tool} {tin}")
+
+    def test_it_binds_every_role(self):
+        for role in ("strategist", "planner", "evaluator"):
+            self.assertEqual(self.decide("Bash", {"command": "head "
+                                                  "bench/train.py"}, role),
+                             self.DENY, role)
+
+
+class TestPreview2FromTheGoalReview(GoalWorld):
+    """What the first live goal review found in the framework itself."""
+
+    def test_read_and_grep_reach_the_hook_in_the_shipped_settings(self):
+        shipped = json.loads((HERE.parent / "settings.json").read_text())
+        m = shipped["hooks"]["PreToolUse"][0]["matcher"]
+        for tool in ("Read", "Grep", "Bash", "Write"):
+            self.assertTrue(re.fullmatch(m, tool), tool)
+
+    def test_machinery_refuses_forbid_read_the_matcher_cannot_see(self):
+        self.goal["forbid_read"] = ["bench/train.py"]
+        loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
+        s = json.loads(loop.SETTINGS.read_text())
+        s["hooks"]["PreToolUse"][0]["matcher"] = \
+            "Bash|Write|Edit|MultiEdit|NotebookEdit"      # the 8.3 matcher
+        loop.SETTINGS.write_text(json.dumps(s))
+        with self.assertRaises(SystemExit), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            loop.machinery()
+        self.assertIn("Read, Grep never reach the hook", err.getvalue())
+        s = json.loads(loop.SETTINGS.read_text())
+        s["hooks"]["PreToolUse"][0]["matcher"] = "Bash|Write|Read|Grep"
+        loop.SETTINGS.write_text(json.dumps(s))
+        with contextlib.redirect_stdout(io.StringIO()):
+            loop.machinery()
+
+    def test_the_goals_runtime_cap_ends_it(self):
+        self.goal["budgets"]["max_wall_hours"] = 1
+        gs = dict(loop.load_gstate(self.goal), run_hours=1.5, run_epoch=None)
+        self.assertIn("max_wall_hours", loop.goal_out_of_budget(self.goal, gs))
+
+
+class TestPreview2ForbidWrite(HookCaller, unittest.TestCase):
+
+    def test_a_listed_path_is_denied_not_logged(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        Path(root, "Goal.md").write_text(md_contract("Goal", {
+            "goal": "g", "forbid_write": ["bench/train.py", "configs/*"]}))
+
+        def decide(tool, tin):
+            env = {**os.environ, "CDD_ROLE": "generator",
+                   "CDD_BOUNDARY": "configs/,src/",
+                   "CLAUDE_PROJECT_DIR": root}
+            return subprocess.run(
+                [sys.executable, str(HOOK)], env=env, text=True, cwd=root,
+                capture_output=True, input=json.dumps(
+                    {"tool_name": tool, "tool_input": tin})).returncode
+        self.assertEqual(decide("Bash", {"command": "echo x >> bench/train.py"}),
+                         self.DENY)                  # was only logged (S3)
+        self.assertEqual(decide("Write", {"file_path":
+                                          f"{root}/configs/base.json"}),
+                         self.DENY)                  # inside the Boundary
+        self.assertEqual(decide("Write", {"file_path": f"{root}/src/a.py"}),
+                         self.ALLOW)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2 if "-v" in sys.argv else 1,
