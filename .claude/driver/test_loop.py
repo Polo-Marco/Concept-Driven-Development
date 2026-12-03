@@ -177,7 +177,11 @@ REAL_SH = loop.sh
 def use_root(tmp: Path) -> None:
     """Rebind the driver's module-level paths onto a throwaway root."""
     loop.ROOT = tmp
-    loop.GOAL = tmp / "goal.json"
+    loop.GOAL_MD = tmp / "Goal.md"                      # 8.4.0-preview
+    loop.EXPERIMENT = tmp / "Experiment.md"
+    loop.STRATEGY = tmp / "strategy.json"
+    loop.GSTATE = tmp / "goal-state.json"
+    loop.FINDINGS = tmp / "Findings.md"
     loop.STATE = tmp / "loop-state.json"
     loop.LEDGER = tmp / "ledger.jsonl"
     loop.EVENTS = tmp / "events.jsonl"
@@ -187,6 +191,37 @@ def use_root(tmp: Path) -> None:
     loop.SETTINGS = tmp / ".claude" / "settings.json"
     loop.NOTIFY = tmp / ".claude" / "driver" / "notify.sh"
     loop.MANIFEST = tmp / ".claude" / "driver" / "manifest.json"
+
+
+GOAL_LEVEL = ("models", "effort")        # 8.4.0-preview: the human's keys
+
+
+def md_contract(title: str, cfg: dict, prose: str = "") -> str:
+    """A Goal.md / Experiment.md with one `## Contract` json block."""
+    return (f"# {title}\n\n{prose}\n## Contract\n```json\n"
+            f"{json.dumps(cfg, indent=2)}\n```\n")
+
+
+DIRECTION = ("## From the direction to this experiment\n"
+             "Direction: the test goal. Answers: U1. If the number "
+             "reads green it is Known; if not, it is Ruled out.\n\n")
+
+
+def write_contracts(root: Path, cfg: dict) -> None:
+    """Split one old-style goal.json dict into Goal.md (models, effort,
+    goal-level budgets) and Experiment.md (everything else)."""
+    goal = {"goal": cfg.get("goal", "test goal"),
+            "budgets": {"max_usd": 100, "max_experiments": 5},
+            "models": dict(loop.DEFAULT_MODELS)}
+    exp = {"answers": "U1", "builds_on": []}
+    for k, v in cfg.items():
+        if k in GOAL_LEVEL:
+            goal[k] = v
+        else:
+            exp[k] = v
+    (root / "Goal.md").write_text(md_contract("Goal", goal))
+    (root / "Experiment.md").write_text(md_contract("Experiment", exp,
+                                                     DIRECTION))
 
 
 def install_machinery(tmp: Path, wired: bool = True) -> None:
@@ -247,7 +282,7 @@ class DriverCase(unittest.TestCase):
         # later suite silently inherited a gate that never blocks and
         # never emits -- the same leak this loop was written for.
         for _n in ("claude", "git_commit", "subprocess", "sh",
-                   "require_cli", "wait_approval", "flush_pregate",
+                   "require_cli", "flush_pregate",
                    "SESSION_RETRY_SECONDS", "NETWORK_PROBE_SECONDS",
                    "MAX_NETWORK_WAIT_MIN", "network_up", "DIE_HEAD",
                    "gpu_util"):
@@ -294,7 +329,7 @@ class DriverCase(unittest.TestCase):
                "monitor": {"interval_min": 1},
                "models": dict(loop.DEFAULT_MODELS)}
         cfg.update(over)
-        loop.GOAL.write_text(json.dumps(cfg))
+        write_contracts(self.tmp, cfg)
         return cfg
 
     def results(self, payload, path="results/out.json"):
@@ -432,7 +467,7 @@ class TestValidateGoal(DriverCase):
              "models": {"planner": "claude-fable-5-1",
                         "generator": "claude-sonnet-5",
                         "evaluator": "claude-opus-5",
-                        "monitor": "claude-haiku-4-5"}}
+                        "strategist": "claude-opus-5-5"}}
 
     def test_accepts_valid_contract(self):
         loop.validate_goal(self.VALID)
@@ -450,8 +485,8 @@ class TestValidateGoal(DriverCase):
 
     def test_every_role_must_be_named(self):
         models = {r: m for r, m in self.VALID["models"].items()
-                  if r != "monitor"}
-        self.assertDies(dict(self.VALID, models=models), "models.monitor")
+                  if r != "strategist"}
+        self.assertDies(dict(self.VALID, models=models), "models.strategist")
 
 
 # ---------- gate 3: preflight -----------------------------------------
@@ -527,27 +562,23 @@ class TestSeedGoalFiles(DriverCase):
 
     def test_seeds_a_fresh_worktree(self):
         primary, wt = self.dirs()
-        (primary / "goal.json").write_text('{"budgets": {"a": 1}}')
         (primary / "Goal.md").write_text("# Goal")
         loop.seed_goal_files(primary, wt)
-        self.assertEqual((wt / "goal.json").read_text(),
-                         '{"budgets": {"a": 1}}')
         self.assertEqual((wt / "Goal.md").read_text(), "# Goal")
 
     def test_never_overwrites_the_loops_own_copy(self):
         primary, wt = self.dirs()
-        (primary / "goal.json").write_text('{"max_iterations": 15}')
-        (wt / "goal.json").write_text('{"max_iterations": 18}')
+        (primary / "Goal.md").write_text('{"max_usd": 15}')
+        (wt / "Goal.md").write_text('{"max_usd": 18}')
         with contextlib.redirect_stdout(io.StringIO()) as out:
             loop.seed_goal_files(primary, wt)
-        self.assertEqual((wt / "goal.json").read_text(),
-                         '{"max_iterations": 18}')
+        self.assertEqual((wt / "Goal.md").read_text(), '{"max_usd": 18}')
         self.assertIn("WINS", out.getvalue())
 
     def test_identical_copies_say_nothing(self):
         primary, wt = self.dirs()
-        (primary / "goal.json").write_text("same")
-        (wt / "goal.json").write_text("same")
+        (primary / "Goal.md").write_text("same")
+        (wt / "Goal.md").write_text("same")
         with contextlib.redirect_stdout(io.StringIO()) as out:
             loop.seed_goal_files(primary, wt)
         self.assertEqual(out.getvalue(), "")
@@ -583,25 +614,13 @@ class TestRunTrial(DriverCase):
         loop.time = clock
         cfg = self.write_goal(monitor={"interval_min": 1})
         st = {"iteration": 2}
-        body = "**Trial:** sleep 30\n**Monitor Profile:** cuda_oom"
-        loop.claude = lambda *a, **k: json.dumps(
-            {"status": "INTERVENE", "signature": "cuda_oom"})
+        body = ("**Trial:** echo CUDA out of memory; sleep 30\n"
+                "**Monitor Profile:** kill_on: `CUDA out of memory`")
         self.assertFalse(loop.run_trial("T", body, st, cfg))
         self.assertTrue(any(e["event"] == "trial_killed"
                             for e in self.events()))
         self.assertGreater(st["gpu_hours"], 0.0,
                            "a killed trial must still be billed")
-
-    def test_kill_escalate_returns_false(self):
-        clock = FakeClock(step=600.0)
-        loop.time = clock
-        cfg = self.write_goal(monitor={"interval_min": 1})
-        st = {"iteration": 3}
-        body = "**Trial:** sleep 30\n**Monitor Profile:** x"
-        loop.claude = lambda *a, **k: json.dumps(
-            {"status": "KILL_ESCALATE", "evidence": "disk full"})
-        self.assertFalse(loop.run_trial("T", body, st, cfg))
-
 
 class TestWhereTheTimeWent(DriverCase):
     """8.3.2: the GPU's idle share was computed by hand once (opd-pipe:
@@ -642,20 +661,6 @@ class TestWhereTheTimeWent(DriverCase):
             self.assertEqual(real(), 40.0)
         with mock.patch.object(loop.shutil, "which", lambda _: None):
             self.assertIsNone(real())
-
-    def test_a_gate_records_its_wait(self):
-        flag = self.tmp / "approvals" / "plan.approved"
-
-        class Clock(FakeClock):
-            def sleep(self, _sec):
-                self.t += 5400                  # 1.5 h, then approve
-                flag.touch()
-        loop.time = Clock()
-        st = {}
-        loop.wait_approval(st, "plan", "review it")
-        self.assertAlmostEqual(st["gate_hours"], 1.5, places=2)
-        ok = [e for e in self.events() if e["event"] == "approved"][0]
-        self.assertIn("after 1.5h", ok["detail"])
 
     def test_the_journal_splits_runtime_and_calendar(self):
         st = {"trial_hours": 6.0, "gate_hours": 2.0,
@@ -763,7 +768,7 @@ class TestMachinery(DriverCase):
         return self.assertRaises(SystemExit)
 
     def test_missing_agent_aborts(self):
-        (self.tmp / ".claude" / "agents" / "cdd-monitor.md").unlink()
+        (self.tmp / ".claude" / "agents" / "cdd-strategist.md").unlink()
         with self.assertDies():
             with open(os.devnull, "w") as null:
                 real, sys.stderr = sys.stderr, null
@@ -923,6 +928,7 @@ class HookCaller:
     twice by the subclasses below."""
 
     ALLOW, DENY = 0, 2
+    LOGGED = "logged"    # 8.4.0-preview S3: allowed, recorded, not denied
 
     def call(self, role, tool, tool_input, boundary=""):
         env = {**os.environ, "CDD_ROLE": role, "CDD_BOUNDARY": boundary,
@@ -931,6 +937,8 @@ class HookCaller:
                            input=json.dumps({"tool_name": tool,
                                              "tool_input": tool_input}),
                            capture_output=True)
+        if r.returncode == 0 and "CDD authority: LOGGED" in r.stderr:
+            return self.LOGGED
         return r.returncode
 
 
@@ -945,7 +953,7 @@ class TestHook(HookCaller, unittest.TestCase):
                          self.ALLOW)
 
     def test_git_writes_denied_for_every_role(self):
-        for role in ("planner", "generator", "evaluator", "monitor"):
+        for role in ("strategist", "planner", "generator", "evaluator"):
             for cmd in ("git commit -m x", "git add -A", "git push",
                         "git worktree add ../x", "git reset --hard"):
                 self.assertEqual(self.call(role, "Bash", {"command": cmd}),
@@ -1065,12 +1073,13 @@ class TestHookBashWrites(HookCaller, unittest.TestCase):
                                    "mv src/foo/a.py src/foo/b.py",
                                    boundary="src/foo/"), self.ALLOW)
 
-    def test_shell_write_outside_boundary_denied(self):
+    def test_shell_write_outside_boundary_is_logged(self):
+        # 8.4.0-preview S3: was DENY; the parse is unchanged.
         self.assertEqual(self.bash("generator", "echo x > src/bar/a.py",
-                                   boundary="src/foo/"), self.DENY)
+                                   boundary="src/foo/"), self.LOGGED)
         self.assertEqual(self.bash("generator",
                                    "sed -i 's/a/b/' src/bar/a.py",
-                                   boundary="src/foo/"), self.DENY)
+                                   boundary="src/foo/"), self.LOGGED)
 
     # ---- logs/ must stay writable for every role --------------------
 
@@ -1091,15 +1100,15 @@ class TestHookBashWrites(HookCaller, unittest.TestCase):
 
     # ---- role parity with the Write branch --------------------------
 
-    def test_evaluator_shell_write_denied(self):
+    def test_evaluator_shell_write_is_logged(self):
         self.assertEqual(self.bash("evaluator", "echo hello > notes.txt"),
-                         self.DENY)
+                         self.LOGGED)
         self.assertEqual(self.bash("evaluator", "echo x > Evaluation.md"),
                          self.ALLOW)
 
-    def test_planner_shell_write_to_src_denied(self):
+    def test_planner_shell_write_to_src_is_logged(self):
         self.assertEqual(self.bash("planner", "echo x > src/a.py"),
-                         self.DENY)
+                         self.LOGGED)
         self.assertEqual(self.bash("planner", "echo x > docs/api.md"),
                          self.DENY)
         self.assertEqual(self.bash("planner",
@@ -1160,8 +1169,12 @@ class TestHookBashWrites(HookCaller, unittest.TestCase):
                     "tee goal.json < a", "cp a goal.json",
                     "mv a Goal.md", "rm -f loop-state.json",
                     "sed -i s/a/b/ ledger.jsonl",
-                    "cp goal.json{,.bak}"):   # expansion: the loose net
+                    "echo x > Findings.md", "echo x > journal/a.md",
+                    "echo x > Experiment.md"):
             self.assertEqual(self.bash("generator", cmd), self.DENY, cmd)
+        # brace expansion writes goal.json.bak, not goal.json: logged
+        self.assertEqual(self.bash("generator", "cp goal.json{,.bak}"),
+                         self.LOGGED)
 
     def test_denial_is_logged_where_the_driver_can_see_it(self):
         """v8.1.9: a denial used to exist only on the agent's stderr, so
@@ -1284,7 +1297,7 @@ class TestHookMarkdownBoundaryEndToEnd(HookCaller, unittest.TestCase):
         self.assertEqual(
             self.call("generator", "Bash",
                       {"command": "echo x > src/other/thing.py"},
-                      boundary=self.MD), self.DENY)
+                      boundary=self.MD), self.LOGGED)
 
 
 # ---------- v8.1.1: fixes traced to the 2026-07-30 retro ---------------
@@ -1451,56 +1464,6 @@ class TestFieldParsing(DriverCase):
                          "uv run pytest 2>&1 | tee logs/latest.log")
 
 
-class TestApproveGate(DriverCase):
-    """8.1 touched BOTH gate flags, and wait_approval() deletes any
-    pre-existing flag on entry -- so approving before the driver reached
-    the gate silently did nothing."""
-
-    def approve(self, *extra):
-        return subprocess.run(
-            [sys.executable, str(HERE / "loop.py"), "approve", *extra],
-            env={**os.environ, "CLAUDE_PROJECT_DIR": str(self.tmp)},
-            capture_output=True, text=True)
-
-    def test_premature_approve_is_refused_loudly(self):
-        loop.save(loop.STATE, {"phase": "plan"})
-        r = self.approve()
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("No gate is pending", r.stderr)
-        self.assertFalse((self.tmp / "approvals" / "plan.approved")
-                         .exists())
-
-    def test_approve_targets_only_the_pending_gate(self):
-        loop.save(loop.STATE, {"phase": "gate", "pending_gate": "plan"})
-        self.assertEqual(self.approve().returncode, 0)
-        self.assertTrue((self.tmp / "approvals" / "plan.approved")
-                        .exists())
-        self.assertFalse((self.tmp / "approvals" / "replan.approved")
-                         .exists())
-
-    def test_explicit_gate_name_is_honoured(self):
-        loop.save(loop.STATE, {"phase": "iterate"})
-        self.assertEqual(self.approve("replan").returncode, 0)
-        self.assertTrue((self.tmp / "approvals" / "replan.approved")
-                        .exists())
-
-    def test_pending_gate_is_published_then_cleared(self):
-        flag = self.tmp / "approvals" / "plan.approved"
-        seen = {}
-
-        class Clock(FakeClock):
-            def sleep(self, _sec):
-                seen["gate"] = loop.load(loop.STATE, {}).get("pending_gate")
-                flag.touch()                # unblock the next check
-        loop.time = Clock()
-        st = {}
-        loop.wait_approval(st, "plan", "review it")
-        self.assertEqual(seen["gate"], "plan",
-                         "the waiting gate must be visible on disk")
-        self.assertIsNone(st["pending_gate"])
-        self.assertIsNone(loop.load(loop.STATE, {})["pending_gate"])
-
-
 class TestHookPlannerNestedClaudeMd(HookCaller, unittest.TestCase):
     """phase-authority.md grants the Planner Read/Write/CREATE on nested
     CLAUDE.md, but the blanket src//tests/ denial made it unreachable --
@@ -1535,7 +1498,7 @@ class TestHookPlannerNestedClaudeMd(HookCaller, unittest.TestCase):
         self.assertEqual(
             self.call("planner", "Bash",
                       {"command": "echo x > src/eval/api.py"}),
-            self.DENY)
+            self.LOGGED)
 
 
 class TestTicketMarking(DriverCase):
@@ -1719,22 +1682,6 @@ class TestUnparseablePlan(DriverCase):
 class TestHumanFacingOutput(DriverCase):
     """journal/feedback-inbox.md 2026-07-30, items 4 and 5: a message
     that exists to make a human act was formatted as a log line."""
-
-    def test_the_gate_prints_where_the_plan_is(self):
-        """The loop runs in a worktree, so Plan.md is NOT in the tree
-        where the user typed `start`. The banner said "Review it, then
-        approve" and never said where."""
-        (self.tmp / "Plan.md").write_text(PLAN)
-        flag = self.tmp / "approvals" / "plan.approved"
-        flag.parent.mkdir(exist_ok=True)
-        loop.time = types.SimpleNamespace(
-            sleep=lambda _s: flag.touch(), time=lambda: 1_000_000.0)
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            loop.wait_approval({}, "plan", "Plan.md ready.")
-        self.assertIn(str(self.tmp / "Plan.md"), buf.getvalue(),
-                      "print the absolute path -- a relative one is "
-                      "wrong from the tree the human is standing in")
 
     def test_an_escalation_is_not_truncated_in_status(self):
         long = ("generator stopped: " + "x" * 300 + " END")
@@ -2007,25 +1954,27 @@ class TestStart(DriverCase):
         target = self.tmp.parent / f"{self.tmp.name}-loop"
         target.mkdir()
         self.addCleanup(shutil.rmtree, target, ignore_errors=True)
-        (target / "loop-state.json").write_text("{}")
-        (target / "goal.json").write_text(json.dumps({"goal": "goal A"}))
+        (target / "goal-state.json").write_text("{}")
+        goal_a = md_contract("Goal", {"goal": "goal A"})
+        (target / "Goal.md").write_text(goal_a)
         with self.assertRaises(SystemExit), \
                 contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()) as err:
             loop.phase_start({"goal": "goal B"}, allow_here=False)
         self.assertIn("'goal A'", err.getvalue())
         self.assertNotIn("cmd", seen, "tmux must not be reached")
-        self.assertEqual(json.loads((target / "goal.json").read_text()),
-                         {"goal": "goal A"}, "nothing was seeded over it")
+        self.assertEqual((target / "Goal.md").read_text(), goal_a,
+                         "nothing was seeded over it")
 
     def test_same_goal_or_a_closed_loop_is_not_refused(self):
         target = self.tmp / "wt"
         target.mkdir()
-        (target / "goal.json").write_text(json.dumps({"goal": "goal A"}))
+        (target / "Goal.md").write_text(md_contract("Goal",
+                                                    {"goal": "goal A"}))
         self.assertEqual(loop.unfinished_other_goal(target,
                                                     {"goal": "goal B"}),
-                         "", "closed: no loop-state.json")
-        (target / "loop-state.json").write_text("{}")
+                         "", "signed off: no goal-state.json")
+        (target / "goal-state.json").write_text("{}")
         self.assertEqual(loop.unfinished_other_goal(target,
                                                     {"goal": "goal A"}),
                          "", "same goal, e.g. budgets edited")
@@ -2055,7 +2004,7 @@ class TestStatusView(DriverCase):
         self.results({"metrics": {"acc": 0.5}})
         loop.save(loop.STATE, {"phase": "iterate", "iteration": 3,
                                "replans": 0, "spent_usd": 4.0,
-                               "gpu_hours": 0.0, "pending_gate": "replan",
+                               "gpu_hours": 0.0,
                                "current_ticket": "Phase 1, Step 2",
                                "started_epoch": loop.time.time(),
                                "started": "2026-07-30T00:00:00+00:00"})
@@ -2066,8 +2015,6 @@ class TestStatusView(DriverCase):
         self.assertIn("ok   acc", out)
         self.assertIn("3 / 8", out)              # iterations vs cap
         self.assertIn("$4.00 / $10.00", out)     # spend vs cap
-        self.assertIn("WAITING FOR YOU", out)
-        self.assertIn("replan", out)
 
     def test_survives_a_state_with_no_plan_and_no_criteria(self):
         loop.save(loop.STATE, {"phase": "plan"})
@@ -2157,7 +2104,8 @@ class TestFindLoop(DriverCase):
         self.addCleanup(use_root, self.tmp)
         self.assertEqual(loop.STATE, self.wt / "loop-state.json")
         self.assertEqual(loop.APPROVALS, self.wt / "approvals")
-        self.assertEqual(loop.GOAL, self.wt / "goal.json")
+        self.assertEqual(loop.GOAL_MD, self.wt / "Goal.md")
+        self.assertEqual(loop.FINDINGS, self.wt / "Findings.md")
 
 
 class TestObservability(DriverCase):
@@ -2416,16 +2364,14 @@ class TestKillReachesTheTrial(DriverCase):
                 self.t += self.step
 
         loop.time = Clock(step=60)        # first sleep reaches the poll
-        loop.claude = lambda *a, **k: json.dumps(
-            {"status": "INTERVENE", "signature": "nan_loss",
-             "evidence": "loss=nan"})
         pid_file = self.tmp / "child.pid"
         # `true &&` forces a real shell: a bare single command is exec'd
         # by sh, which would hide the defect entirely.
         body = ("**Trial:** true && python3 -c \""
                 "import os, time, pathlib; "
                 f"pathlib.Path(r'{pid_file}').write_text(str(os.getpid()));"
-                " time.sleep(30)\"\n**Monitor Profile:** none")
+                " print('loss=nan', flush=True); time.sleep(30)\"\n"
+                "**Monitor Profile:** kill_on: loss=nan")
         cfg = self.write_goal(monitor={"interval_min": 1})
 
         self.assertFalse(loop.run_trial("T", body, {"iteration": 1}, cfg))
@@ -2742,7 +2688,7 @@ class TestBudgetHotReload(DriverCase):
 
     def test_a_corrupt_goal_file_keeps_the_caps(self):
         cfg = {"budgets": {"max_usd": 25}}
-        loop.GOAL.write_text("{not json")
+        loop.EXPERIMENT.write_text("## Contract\n```json\n{not json\n```\n")
         loop.reload_budgets(cfg)
         self.assertEqual(cfg["budgets"]["max_usd"], 25)
 
@@ -2805,17 +2751,17 @@ class TestJournalRecord(DriverCase):
         p = loop.write_journal(cfg, self.state(phase="iterate"))
         self.assertIn("forged evidence at Step 7", p.read_text())
 
-    def test_the_users_feedback_survives_a_rewrite(self):
-        cfg = self.write_goal()
-        p = loop.write_journal(cfg, self.state())
-        p.write_text(p.read_text().replace(
-            "- Rating: [good | ok | bad]", "- Rating: bad"))
-        loop.write_journal(cfg, self.state(iteration=9))
-        self.assertIn("- Rating: bad", p.read_text())
-        self.assertIn("iterations: 9", p.read_text())
-
     def test_the_driver_writes_one_even_when_a_phase_dies(self):
         cfg = self.write_goal(type="build")
+        loop.save(loop.GSTATE, {
+            "kind": "goal", "goal": "test goal", "phase": "experiment",
+            "started": loop.now(), "started_epoch": loop.time.time(),
+            "run_hours": 0.0, "run_epoch": None, "spent_usd": 0.0,
+            "gpu_hours": 0.0, "declarations": [], "caps": {},
+            "findings_at_start": "",
+            "experiments": [{"n": 1, "title": "test goal", "answers": "U1",
+                             "why": "", "outcome": "running",
+                             "started": loop.now()}]})
         loop.claude = lambda *a, **k: ""
         self.addCleanup(setattr, loop, "phase_plan", loop.phase_plan)
         loop.phase_plan = lambda *a, **k: sys.exit(1)
@@ -2830,87 +2776,6 @@ class TestJournalRecord(DriverCase):
                 loop.main()
         self.assertTrue(list((self.tmp / "journal").glob("*-build.md")),
                         "a driver that died left no record at all")
-
-
-class TestCloseTheLoop(DriverCase):
-    """Four consecutive retros flagged unclosed loops, with the
-    housekeeping reminder already in place. The missing part was never
-    the reminder."""
-
-    def setUp(self):
-        super().setUp()
-        (self.tmp / "Plan.md").write_text(PLAN)
-        loop.sh("git init -q .")
-        loop.sh("git config user.name t")
-        loop.sh("git config user.email t@t")
-        loop.sh("git add -A")
-        loop.sh("git commit -q -m base")
-        loop.LEDGER.write_text("")
-        loop.EVENTS.write_text("")
-
-    def close(self, st, force=False, rated=True):
-        cfg = self.write_goal(type="build")
-        loop.save(loop.STATE, st)
-        if rated:                       # v8.1.17: close refuses a template
-            rec = loop.write_journal(cfg, st)
-            rec.write_text(rec.read_text().replace(
-                "- Rating: [good | ok | bad]", "- Rating: ok").replace(
-                WORDS, WORDS + " none given"))
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            loop.phase_close(cfg, st, force)
-        return out.getvalue()
-
-    def test_refuses_a_loop_that_is_not_finished(self):
-        with open(os.devnull, "w") as null:
-            real, sys.stderr = sys.stderr, null
-            try:
-                with self.assertRaises(SystemExit):
-                    self.close({"phase": "iterate", "iteration": 2})
-            finally:
-                sys.stderr = real
-        self.assertTrue((self.tmp / "Plan.md").exists(),
-                        "a refused close must delete nothing")
-
-    def test_force_closes_an_escalated_loop(self):
-        self.close({"phase": "iterate", "iteration": 2}, force=True)
-        self.assertFalse((self.tmp / "Plan.md").exists())
-
-    def test_it_removes_every_ephemeral_and_keeps_the_record(self):
-        out = self.close({"phase": "done", "iteration": 3,
-                          "started": "2026-07-31T10:22:18+00:00"})
-        for f in ("Plan.md", "goal.json", "ledger.jsonl",
-                  "loop-state.json", "events.jsonl"):
-            self.assertFalse((self.tmp / f).exists(), f)
-        self.assertTrue((self.tmp / "journal" /
-                         "20260731-102218-build.md").exists())
-
-    def test_refuses_a_template_feedback_block(self):
-        """v8.1.17: six of 22 loops closed on the untouched template
-        while the 8.1.6 warning printed every time
-        (journal/from-agentrl-retro-20260918.md, problem 7a)."""
-        st = {"phase": "done", "iteration": 3,
-              "started": "2026-07-31T10:22:18+00:00"}
-        with open(os.devnull, "w") as null:
-            real, sys.stderr = sys.stderr, null
-            try:
-                with self.assertRaises(SystemExit):
-                    self.close(st, rated=False)
-            finally:
-                sys.stderr = real
-        self.assertTrue((self.tmp / "Plan.md").exists(),
-                        "a refused close must delete nothing")
-        self.close(st, force=True, rated=False)       # --force still closes
-        self.assertFalse((self.tmp / "Plan.md").exists())
-
-    def test_the_record_is_committed_and_the_branch_is_left_alone(self):
-        head = loop.sh("git rev-parse HEAD").stdout.strip()
-        out = self.close({"phase": "done", "iteration": 1,
-                          "started": "2026-07-31T10:22:18+00:00"})
-        self.assertNotEqual(loop.sh("git rev-parse HEAD").stdout.strip(),
-                            head, "the journal record was never committed")
-        self.assertIn("journal record", loop.sh(
-            "git log -1 --pretty=%B").stdout)
-        self.assertIn("merge", out, "closing must not merge for the user")
 
 
 class TestLoopModeHasNoAskPhase(unittest.TestCase):
@@ -3095,14 +2960,9 @@ class TestRuntimeClock(DriverCase):
 
     def test_the_approval_event_names_its_gate(self):
         """It rendered as a bare "approved:" -- the one event confirming
-        a human acted named nothing."""
-        flag = self.tmp / "approvals" / "plan.approved"
-
-        class Clock(FakeClock):
-            def sleep(self, _sec):
-                flag.touch()
-        loop.time = Clock()
-        loop.wait_approval({}, "plan", "review it")
+        a gate cleared named nothing. 8.4.0-preview: it clears itself."""
+        self.assertTrue(loop.auto_gate({"contract": "OK after 0 "
+                                                    "revision(s)"}, "plan"))
         approved = [e for e in self.events() if e["event"] == "approved"]
         self.assertEqual(len(approved), 1)
         self.assertIn("plan", approved[0].get("detail", ""))
@@ -3698,7 +3558,7 @@ class TestHookResolvesVariables(HookCaller, unittest.TestCase):
         self.assertEqual(
             self.bash("generator", "M=src/other.py; echo x > $M",
                       boundary="src/mine.py"),
-            self.DENY)
+            self.LOGGED)
         self.assertEqual(
             self.bash("generator", "M=src/mine.py; echo x > $M",
                       boundary="src/mine.py"),
@@ -3985,59 +3845,6 @@ class TestStopAdjudication(DriverCase):
         self.assertEqual(st["replans"], 0)
 
 
-class TestReplanCLI(DriverCase):
-    """v8.1.15. `loop.py replan "<reason>"` -- the user-initiated half
-    of the REPLAN route. L5 hand-edited loop-state.json for lack of it;
-    two retros recommended it before it shipped."""
-
-    def replan(self, *extra):
-        return subprocess.run(
-            [sys.executable, str(HERE / "loop.py"), "replan", *extra],
-            env={**os.environ, "CLAUDE_PROJECT_DIR": str(self.tmp)},
-            capture_output=True, text=True)
-
-    def test_queues_a_plan_phase_with_the_reason(self):
-        loop.save(loop.STATE, {"phase": "iterate", "replans": 0})
-        r = self.replan("hook denied the run command")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        st = loop.load(loop.STATE, {})
-        self.assertEqual(st["phase"], "plan")
-        self.assertEqual(st["replans"], 1)
-        self.assertEqual(st["replan_reason"],
-                         "hook denied the run command")
-        self.assertTrue(any(e["event"] == "replan"
-                            and "user-initiated" in e["detail"]
-                            for e in self.events()))
-
-    def test_empty_reason_is_refused(self):
-        loop.save(loop.STATE, {"phase": "iterate"})
-        r = self.replan()
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("usage", r.stderr)
-        self.assertEqual(loop.load(loop.STATE, {})["phase"], "iterate")
-
-    def test_no_state_file_is_refused(self):
-        r = self.replan("anything")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("nothing to replan", r.stderr)
-
-    def test_phase_plan_pops_the_queued_reason(self):
-        """main() passes nothing -- the reason rides the state file, and
-        an absent Evaluation.md must not crash the prompt build."""
-        (self.tmp / "Plan.md").write_text(PLAN)
-        prompts = []
-        loop.claude = (lambda _st, role, prompt, *a, **k:
-                       prompts.append(prompt) or "done")
-        cfg = self.write_goal()
-        st = {"phase": "plan", "replans": 1,
-              "replan_reason": "the smoke bar was wrong"}
-        loop.phase_plan(cfg, st)
-        self.assertIn("This is a REPLAN", prompts[0])
-        self.assertIn("the smoke bar was wrong", prompts[0])
-        self.assertIn("(none on disk)", prompts[0])
-        self.assertNotIn("replan_reason", st)
-
-
 # ---------- 8.1.16: the two 2026-09-02 retros ---------------------------
 
 class TestHookRetro20260902(HookCaller, unittest.TestCase):
@@ -4080,7 +3887,7 @@ class TestHookRetro20260902(HookCaller, unittest.TestCase):
                                    "tests/"), self.ALLOW)
         self.assertEqual(self.bash("generator",
                                    "cd tests && echo x > test_a.py",
-                                   "src/"), self.DENY)
+                                   "src/"), self.LOGGED)
 
     def test_a_cd_and_a_dotdot_resolve_to_the_real_target(self):
         """The fail-CLOSED direction of the same fix. Before 8.1.16 this
@@ -4189,66 +3996,6 @@ class TestTrialRunsUnderBash(DriverCase):
                 "**Monitor Profile:** none")
         self.assertTrue(loop.run_trial("T", body, {"iteration": 1},
                                        self.write_goal()))
-
-
-class TestMonitorMemory(DriverCase):
-    """journal/from-aibench-retro-20260902.md problem 1 (five false
-    kills, one true), journal/from-agentrl-retro-20260902.md problem 7
-    (a kill at 159/160 on a URL the eval prints on every call). The
-    Monitor is handed its own last verdicts, and a kill whose quoted
-    evidence sat in a window a prior poll judged HEALTHY is overruled by
-    the driver."""
-
-    NOISE = "WARN litellm: see https://prices.example/table for pricing"
-
-    def setUp(self):
-        super().setUp()
-        loop.time = FakeClock(step=600.0)
-
-    def run_with(self, evidence, status="INTERVENE"):
-        state = {"seen": 0, "prompts": []}
-
-        def fake(_st, role, prompt, *a, **k):
-            state["prompts"].append(prompt)
-            if self.NOISE in prompt.split("Trial log tail:")[-1]:
-                state["seen"] += 1
-                if state["seen"] > 1:
-                    return json.dumps({"status": status,
-                                       "signature": "context_window",
-                                       "evidence": evidence})
-            return '{"status": "HEALTHY"}'
-        loop.claude = fake
-        cfg = self.write_goal(monitor={"interval_min": 1})
-        body = (f"**Trial:** echo '{self.NOISE}'; sleep 0.7\n"
-                f"**Monitor Profile:** none")
-        ok = loop.run_trial("T", body, {"iteration": 1}, cfg)
-        self.assertGreater(state["seen"], 1,
-                           "the trial ended before a second sighting")
-        return ok, state
-
-    def test_a_line_judged_healthy_once_cannot_kill_later(self):
-        ok, state = self.run_with(self.NOISE)
-        self.assertTrue(ok)
-        kinds = [e["event"] for e in self.events()]
-        self.assertIn("monitor_overruled", kinds)
-        self.assertNotIn("trial_killed", kinds)
-
-    def test_a_new_line_still_kills(self):
-        ok, _ = self.run_with("RuntimeError: CUDA error: out of memory")
-        self.assertFalse(ok)
-        self.assertIn("trial_killed", [e["event"] for e in self.events()])
-
-    def test_a_kill_escalate_on_old_noise_is_overruled_too(self):
-        ok, _ = self.run_with(self.NOISE, status="KILL_ESCALATE")
-        self.assertTrue(ok)
-        self.assertNotIn("escalate", [e["event"] for e in self.events()])
-
-    def test_the_monitor_sees_its_previous_verdicts(self):
-        _, state = self.run_with(self.NOISE)
-        self.assertIn("none yet", state["prompts"][0])
-        later = state["prompts"][-1]
-        self.assertIn("previous verdicts", later)
-        self.assertIn("HEALTHY", later.split("Trial log tail:")[0])
 
 
 class TestSeedEnvAndVenv(DriverCase):
@@ -4613,31 +4360,6 @@ class TestJournalNesting(DriverCase):
                 "started": "2026-07-31T10:22:18+00:00",
                 "started_epoch": loop.time.time()}
 
-    def test_a_rewrite_keeps_one_request_section(self):
-        cfg = self.write_goal(type="build")
-        for _ in range(3):
-            p = loop.write_journal(cfg, self.state())
-        text = p.read_text()
-        self.assertEqual(text.count("## Request"), 1)
-        self.assertEqual(text.count("## Feedback"), 1 + 1)   # heading + header sentence
-        self.assertTrue(text.rstrip().endswith("- Notes:"))
-
-    def test_the_innermost_block_of_a_nested_record_is_the_real_one(self):
-        """A record the 8.1.16 driver already nested heals on rewrite:
-        the LAST heading is the block the user actually filled."""
-        cfg = self.write_goal(type="build")
-        p = loop.write_journal(cfg, self.state())
-        nested = p.read_text().replace(
-            "## Feedback (filled by user)",
-            "## Feedback` block survives a rewrite._\n\n## Request\nold\n\n"
-            "## Feedback (filled by user)").replace(
-            "- Rating: [good | ok | bad]", "- Rating: bad")
-        p.write_text(nested)
-        text = loop.write_journal(cfg, self.state()).read_text()
-        self.assertEqual(text.count("## Request"), 1)
-        self.assertIn("- Rating: bad", text)
-
-
 class TestDriverDecidesStall(DriverCase):
     """journal/from-agentrl-retro-20260918.md, problem 1: five healthy
     trials killed on a Monitor `stall` verdict; the driver was patched
@@ -4669,9 +4391,7 @@ class TestDriverDecidesStall(DriverCase):
             run=loop.subprocess.run, Popen=popen,
             STDOUT=loop.subprocess.STDOUT)
 
-    def test_a_stall_verdict_on_a_fresh_log_is_overruled(self):
-        self.monitor(status="INTERVENE", signature="stall",
-                     evidence="no new output for 2 intervals")
+    def test_a_fresh_log_is_not_a_stall(self):
         body = "**Trial:** sleep 3\n**Monitor Profile:** stall_min: 120"
         st = {"iteration": 1}
         # v8.1.18: 10**9, not 10**7. The fake clock advances 600 s per
@@ -4681,17 +4401,21 @@ class TestDriverDecidesStall(DriverCase):
         self.stamp_log(-10 ** 9)                    # written "later"
         self.assertTrue(loop.run_trial("T", body, st, self.cfg))
         kinds = [e["event"] for e in self.events()]
-        self.assertIn("monitor_overruled", kinds)
         self.assertNotIn("trial_killed", kinds)
 
     def test_without_stall_min_the_driver_never_kills_on_stall(self):
-        self.monitor(status="INTERVENE", signature="silent_stall",
-                     evidence="x")
         body = "**Trial:** sleep 3\n**Monitor Profile:** cuda_oom only"
+        self.stamp_log(10 ** 6)                      # silent for days
         self.assertTrue(loop.run_trial("T", body, {"iteration": 1},
                                        self.cfg))
-        over = [e for e in self.events() if e["event"] == "monitor_overruled"]
-        self.assertTrue(over and "not declared" in over[0]["detail"])
+        self.assertNotIn("trial_killed",
+                         [e["event"] for e in self.events()])
+
+    def test_kill_on_strings_are_read_from_the_profile(self):
+        self.assertEqual(loop.kill_signatures(
+            "known: x\nkill_on: `CUDA error`, 'Traceback', nan_loss\n"
+            "stall_min: 30"), ["CUDA error", "Traceback", "nan_loss"])
+        self.assertEqual(loop.kill_signatures("stall_min: 30"), [])
 
     def test_the_driver_raises_a_stall_the_monitor_missed(self):
         """The trial log stopped 3 h ago, stall_min is 30, the Monitor
@@ -4823,34 +4547,6 @@ class TestApiErrorIsADeadSession(DriverCase):
         died = [e for e in self.events() if e["event"] == "session_died"]
         self.assertEqual(len(died), 1)
         self.assertIn("529", died[0]["detail"])
-
-
-class TestGateReminder(DriverCase):
-    """journal/from-agentrl-retro-20260918.md, problem 8: a plan gate
-    outlasted a 24.6 h rental with one push at open."""
-
-    def test_a_long_wait_is_re_announced(self):
-        clock = FakeClock(step=3600.0)          # one hour per sleep()
-        loop.time = clock
-        self.write_goal()
-        flag = loop.APPROVALS / "plan.approved"
-        real_exists = Path.exists
-        # the flag appears after 10 sleeps
-        calls = [0]
-
-        def exists(p):
-            if p == flag:
-                calls[0] += 1
-                if calls[0] > 10 and not real_exists(p):
-                    p.write_text("")
-                return calls[0] > 10
-            return real_exists(p)
-        loop.Path.exists = exists
-        self.addCleanup(setattr, loop.Path, "exists", real_exists)
-        loop.wait_approval({}, "plan", "approve the plan")
-        waits = [e for e in self.events() if e["event"] == "approval_waiting"]
-        self.assertEqual(len(waits), 2)          # at 4h and 8h
-        self.assertIn("4.0h", waits[0]["detail"])
 
 
 class TestEffortAndRoleClocks(DriverCase):
@@ -5085,39 +4781,6 @@ class TestTemplateDrift(DriverCase):
 
 # ---------- v8.1.19: close keeps the machine records; traces go home (C5) -
 
-class TestCloseKeepsTheRecords(DriverCase):
-    def test_ledger_and_events_are_kept_beside_the_journal(self):
-        loop.sh("git init -q && git -c user.name=t -c user.email=t@t "
-                "commit -q --allow-empty -m init")
-        cfg = self.write_goal()
-        (self.tmp / "Plan.md").write_text(PLAN)
-        loop.LEDGER.write_text(json.dumps({"iteration": 1, "verdict": "PASS",
-                                           "ticket": "Phase 1, Step 1",
-                                           "attempt": 1, "reason": "ok"})
-                               + "\n")
-        loop.event("goal_reached", detail="all green")
-        st = {"phase": "done", "iteration": 1, "replans": 0,
-              "spent_usd": 1.0, "started": "2026-10-15T10:00:00+08:00",
-              "started_epoch": loop.time.time()}
-        rec = loop.write_journal(cfg, st)
-        rec.write_text(rec.read_text().replace(
-            "- Rating: [good | ok | bad]", "- Rating: good").replace(
-            WORDS, WORDS + " none given"))
-        loop.git_commit = lambda msg: "abc1234"
-        with open(os.devnull, "w") as null:
-            real, sys.stdout = sys.stdout, null
-            try:
-                loop.phase_close(cfg, st, force=False)
-            finally:
-                sys.stdout = real
-        raw = self.tmp / "journal" / "raw" / rec.stem
-        self.assertTrue((raw / "ledger.jsonl").exists())
-        self.assertTrue((raw / "events.jsonl").exists())
-        self.assertIn('"goal_reached"', (raw / "events.jsonl").read_text())
-        self.assertFalse(loop.LEDGER.exists(), "the ephemeral is still gone")
-        self.assertFalse(loop.EVENTS.exists())
-
-
 class TestTranscriptsGoToThePrimaryTree(unittest.TestCase):
     """EBFT M0-M3b, JEV 1-7, DF M0/M1a: every Tier-2 trace went with its
     worktree."""
@@ -5176,19 +4839,11 @@ class TestOutcomeBlockCounts(DriverCase):
                 "started": "2026-10-15T10:00:00+08:00",
                 "started_epoch": loop.time.time()}
 
-    def test_c3_the_template_has_a_filled_by_line_and_close_still_refuses(self):
-        self.assertIn("- Filled by: [user | operator under delegation]",
-                      loop.FEEDBACK_BLOCK)
-        # the close guard keys on the Rating line, which is unchanged
-        self.assertEqual(loop.FEEDBACK_BLOCK.splitlines()[1],
-                         "- Rating: [good | ok | bad]")
-
     def test_c4_review_rounds_gpu_hours_monitor_and_trials(self):
         cfg = self.write_goal(budgets={"max_iterations": 8, "max_usd": 10,
                                        "max_gpu_hours": 20})
         for s in ("HEALTHY", "HEALTHY", "INTERVENE", "HEALTHY"):
             loop.event("monitor", detail=s)
-        loop.event("monitor_overruled", detail="stall verdict while ...")
         loop.event("trial_done", detail="Phase 1, Step 1 attempt 1: 83 min "
                                         "wall, exit 0, Deadline 20 min",
                    minutes=83.0, exit=0)
@@ -5196,11 +4851,11 @@ class TestOutcomeBlockCounts(DriverCase):
         self.assertIn("- gpu-hours: 2.50 / 20", text)
         self.assertIn("- contract review: 3 round(s) bought, 2 of them "
                       "re-reviews after a REVISE (cap 6)", text)
-        self.assertIn("- monitor: 4 poll(s) · 1 non-HEALTHY · 1 overruled "
-                      "by the driver", text)
+        self.assertIn("- trial checks: 4 poll(s) · 1 kill(s) on stall or "
+                      "kill_on", text)
         self.assertIn("## Trials", text)
         self.assertIn("83 min wall, exit 0, Deadline 20 min", text)
-        self.assertIn("- Filled by:", text)
+        self.assertIn("## Sign-off", text)
 
     def test_c4_run_trial_records_its_wall_time(self):
         clock = FakeClock(start=self._real_time.time(), step=600.0)
@@ -5254,20 +4909,6 @@ class TestDeadlineIsReadNotEnforced(DriverCase):
         self.assertEqual(len(warned), 1, "warn once, not every poll")
         self.assertIn("Not a kill", warned[0]["detail"])
         self.assertNotIn("trial_killed", [e["event"] for e in self.events()])
-        self.assertTrue(any("Deadline (Planner's arithmetic): 3 min" in p
-                            for p in prompts))
-
-    def test_an_opus_monitor_is_warned_about_not_refused(self):
-        cfg = self.write_goal(models={**loop.DEFAULT_MODELS,
-                                      "monitor": "claude-opus-5-5"})
-        buf = io.StringIO()
-        real, sys.stderr = sys.stderr, buf
-        try:
-            loop.validate_goal(cfg)                  # no SystemExit
-        finally:
-            sys.stderr = real
-        self.assertIn("models.monitor is claude-opus-5-5", buf.getvalue())
-
 
 # ---------- v8.1.19: a live Evaluator that wrote no verdict (B10) ---------
 
@@ -5744,52 +5385,6 @@ class TestJournalKeepsWhatARetroNeeds(DriverCase):
 
 # ---------- v8.1.18: a user replan flushes the ticket's work first (B5) --
 
-class TestUserReplanCommitsWip(DriverCase):
-    """JEV loop 3: `loop.py replan` only wrote state, so the next start's
-    flush_pregate() swept attempt-1 Generator files into the
-    `plan(loop): replan #1 approved` commit."""
-
-    def run_replan(self, dirty: bool, state: dict):
-        loop.STATE.write_text(json.dumps(state))
-        commits = []
-        loop.git_commit = lambda msg: (commits.append(msg) or "beef123")
-        loop.sh = lambda cmd, **k: types.SimpleNamespace(
-            stdout=" M src/a.py\n" if dirty else "", stderr="",
-            returncode=0)
-        argv, sys.argv = sys.argv, ["loop.py", "replan", "wrong premise"]
-        self.addCleanup(setattr, sys, "argv", argv)
-        with open(os.devnull, "w") as null:
-            real, sys.stdout = sys.stdout, null
-            try:
-                loop.main()
-            finally:
-                sys.stdout = real
-        return commits
-
-    def test_a_dirty_tree_is_committed_as_wip_before_the_queue(self):
-        commits = self.run_replan(True, {
-            "phase": "iterate", "iteration": 3, "replans": 0,
-            "current_ticket": "Phase 1, Step 2"})
-        self.assertEqual(len(commits), 1)
-        self.assertTrue(commits[0].startswith(
-            "wip(loop): Phase 1, Step 2 before user replan #1 -- wrong "
-            "premise"), commits[0])
-        st = json.loads(loop.STATE.read_text())
-        self.assertEqual((st["replans"], st["phase"]), (1, "plan"))
-        kinds = [e["event"] for e in self.events()]
-        self.assertIn("wip_committed", kinds)
-        self.assertIn("replan", kinds)
-
-    def test_a_clean_tree_commits_nothing(self):
-        commits = self.run_replan(False, {
-            "phase": "iterate", "iteration": 3, "replans": 1,
-            "current_ticket": "Phase 1, Step 2"})
-        self.assertEqual(commits, [])
-        self.assertNotIn("wip_committed",
-                         [e["event"] for e in self.events()])
-        self.assertEqual(json.loads(loop.STATE.read_text())["replans"], 2)
-
-
 # ---------- v8.1.18: a cap raised mid-trial applies to that trial (B4) ---
 
 class TestBudgetReloadInsideTrial(DriverCase):
@@ -5868,7 +5463,7 @@ class TestHookFalsePositives20261015(HookCaller, unittest.TestCase):
                                    boundary="runs/x/"), self.ALLOW)
         self.assertEqual(self.call("generator", "Bash",
                                    {"command": "rm -rf runs/xy"},
-                                   boundary="runs/x/"), self.DENY)
+                                   boundary="runs/x/"), self.LOGGED)
 
     def test_a2a_merge_base_is_not_a_merge(self):
         # EBFT M3, NVFP4 L9, DF 10-10: killed the final audit each time.
@@ -5982,25 +5577,6 @@ class TestPauseAfterSurvivesTheDriversSaves(DriverCase):
         self.assertEqual(calls.count("generator"), 1)
         self.assertEqual(loop.pause_requested(), "", "consumed on firing")
 
-    def test_close_removes_a_stale_request(self):
-        loop.APPROVALS.mkdir(exist_ok=True)
-        loop.pause_flag().write_text("Phase 9, Step 9\n")
-        loop.sh("git init -q .")
-        loop.sh("git config user.name t")
-        loop.sh("git config user.email t@t")
-        cfg = self.write_goal(type="build")
-        st = {"phase": "done", "iteration": 1,
-              "started": "2026-07-31T10:22:18+00:00"}
-        loop.save(loop.STATE, st)
-        rec = loop.write_journal(cfg, st)
-        rec.write_text(rec.read_text().replace(
-            "- Rating: [good | ok | bad]", "- Rating: ok").replace(
-            WORDS, WORDS + " none given"))
-        with contextlib.redirect_stdout(io.StringIO()):
-            loop.phase_close(cfg, st, False)
-        self.assertFalse(loop.pause_flag().exists())
-
-
 class TestGpuHoursCountGpus(DriverCase):
     """opd-pipe e007-l1b: 5.1 h wall on two GPUs was billed 5.1 GPU-h."""
 
@@ -6022,27 +5598,6 @@ class TestGpuHoursCountGpus(DriverCase):
         # every poll is 0.5 wall-hours; billed x3 -> a multiple of 1.5
         self.assertAlmostEqual(st["gpu_hours"] / 1.5,
                                round(st["gpu_hours"] / 1.5), places=6)
-
-
-class TestApproveNote(DriverCase):
-    approve = TestApproveGate.approve
-    """opd-pipe e007-l1: `approve --note "..."` was read as a gate name."""
-
-    def test_a_note_rides_along_with_the_approval(self):
-        loop.save(loop.STATE, {"phase": "gate", "pending_gate": "plan"})
-        r = self.approve("--note", "delegated: no open concern, within 4h")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertTrue((self.tmp / "approvals" / "plan.approved").exists())
-        notes = [e for e in self.events() if e["event"] == "note"]
-        self.assertTrue(notes and "delegated" in notes[0]["detail"])
-        self.assertIn("approval of plan", notes[0]["detail"])
-
-    def test_a_stray_word_is_refused_as_not_a_gate(self):
-        loop.save(loop.STATE, {"phase": "gate", "pending_gate": "plan"})
-        r = self.approve("looks fine")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("not a gate", r.stderr)
-        self.assertFalse((self.tmp / "approvals" / "plan.approved").exists())
 
 
 class TestOverviewCap(DriverCase):
@@ -6177,47 +5732,6 @@ class TestRedLogGate(DriverCase):
         (self.tmp / "Plan.md").write_text(OUTPUT_PLAN)
         self.drive(self.complete)
         self.assertEqual(self.gates(), [])
-
-
-class TestApprovalNeedsHuman(DriverCase):
-    """opd-pipe problem 11: 22 gates approved in a median of 36 s under
-    delegation, one of them on the Assumption that drove the drift."""
-
-    def wait(self):
-        flag = self.tmp / "approvals" / "plan.approved"
-
-        class Clock(FakeClock):
-            def sleep(self, _sec):
-                flag.touch()
-        loop.time = Clock()
-        loop.wait_approval({}, "plan", "review it")
-        return [e for e in self.events()
-                if e["event"] == "approval_needs_human"]
-
-    def test_a_concern_line_raises_the_event(self):
-        (self.tmp / "Evaluation.md").write_text(
-            "# Evaluation\n\n- **CRITERIA CONCERN:** acc >= 0.9 has no "
-            "probe -- amend before data to 0.85\n\nOPEN ASSUMPTION: 6 -- "
-            "the tokenizer is shared\n\nAll else OK.\n")
-        ev = self.wait()
-        self.assertEqual(len(ev), 1)
-        self.assertIn("CRITERIA CONCERN: acc >= 0.9", ev[0]["detail"])
-        self.assertIn("OPEN ASSUMPTION: 6", ev[0]["detail"])
-
-    def test_a_clean_review_raises_nothing(self):
-        (self.tmp / "Evaluation.md").write_text("# Evaluation\n\nOK.\n")
-        self.assertEqual(self.wait(), [])
-
-    def test_prose_about_the_label_is_not_the_label(self):
-        """First live run (toy, 2026-10-25): the Evaluator's heading
-        "**Open assumptions.** Read all 5 Plan.md Assumptions ..." and
-        its sentence "No `OPEN ASSUMPTION:` lines" raised the event on a
-        review that had found nothing for a human."""
-        (self.tmp / "Evaluation.md").write_text(
-            "**Open assumptions.** Read all 5 Plan.md Assumptions. All are "
-            "the Planner's.\n`OPEN ASSUMPTION:` lines: none written.\n"
-            "- criteria concern: none\n")
-        self.assertEqual(self.wait(), [])
 
 
 class TestAutoDeferredTrialAudit(DriverCase):
@@ -6657,20 +6171,6 @@ class TestBudgetReloadAndCaps(DriverCase):
     def test_a_replan_at_the_cap_is_still_planned(self):
         self.assertEqual(self.replan(3), ["planner"])
 
-    def test_cli_replan_respects_max_replans(self):
-        self.write_goal(budgets={"max_iterations": 8, "max_usd": 10,
-                                 "max_replans": 1})
-        loop.STATE.write_text(json.dumps(
-            self.iterate_state(replans=1, current_ticket="Phase 1, Step 1")))
-        argv, sys.argv = sys.argv, ["loop.py", "replan", "wrong premise"]
-        self.addCleanup(setattr, sys, "argv", argv)
-        with self.assertRaises(SystemExit), \
-                contextlib.redirect_stderr(io.StringIO()) as err:
-            loop.main()
-        self.assertIn("max_replans", err.getvalue())
-        self.assertEqual(loop.load(loop.STATE, {})["replans"], 1)
-
-
 class TestGoalBudgetsAndType(DriverCase):
     VALID = dict(TestValidateGoal.VALID)
 
@@ -6698,37 +6198,6 @@ class TestGoalBudgetsAndType(DriverCase):
         self.dies(cfg, "type")
 
 
-class TestMonitorUnparsed(DriverCase):
-    NOISE = "WARN litellm: see https://prices.example/table for pricing"
-
-    def test_unparsed_monitor_is_not_healthy_and_not_in_ok_lines(self):
-        """A reply the driver could not parse was coerced to HEALTHY,
-        and its window joined the lines a later kill is overruled on:
-        an unreadable Monitor vouched for what it never judged."""
-        loop.time = FakeClock(step=600.0)
-        state = {"seen": 0}
-
-        def fake(_st, role, prompt, *a, **k):
-            if self.NOISE in prompt.split("Trial log tail:")[-1]:
-                state["seen"] += 1
-                if state["seen"] == 1:
-                    return "The run looks fine to me."        # no JSON
-                return json.dumps({"status": "INTERVENE",
-                                   "signature": "context_window",
-                                   "evidence": self.NOISE})
-            return '{"status": "HEALTHY"}'
-        loop.claude = fake
-        cfg = self.write_goal(monitor={"interval_min": 1})
-        body = (f"**Trial:** echo '{self.NOISE}'; sleep 0.7\n"
-                f"**Monitor Profile:** none")
-        ok = loop.run_trial("T", body, {"iteration": 1}, cfg)
-        kinds = [e["event"] for e in self.events()]
-        self.assertIn("monitor_unparsed", kinds)
-        self.assertNotIn("monitor_overruled", kinds)
-        self.assertFalse(ok)
-        self.assertIn("trial_killed", kinds)
-
-
 class TestTrialIsNeverOrphaned(DriverCase):
 
     def test_monitor_exception_still_kills_the_trial(self):
@@ -6746,13 +6215,13 @@ class TestTrialIsNeverOrphaned(DriverCase):
             except ProcessLookupError:
                 return False
 
-        def fake(_st, role, prompt, *a, **k):
+        def fake():
             for _ in range(300):
                 if pidfile.exists() and pidfile.read_text().strip():
                     break
                 real_sleep(0.01)
-            raise RuntimeError("the Monitor dispatch blew up")
-        loop.claude = fake
+            raise RuntimeError("the poll path blew up")
+        loop.gpu_util = fake
         cfg = self.write_goal(monitor={"interval_min": 1})
         body = (f"**Trial:** echo $$ > {pidfile}; sleep 30\n"
                 f"**Monitor Profile:** none")
@@ -6829,15 +6298,6 @@ class TestDispatchFailures(DriverCase):
         self.assertIn("--max-budget-usd", cmd)
         self.assertEqual(cmd[cmd.index("--max-budget-usd") + 1], "6.00")
 
-    def test_the_monitor_is_dispatched_without_write_tools(self):
-        seen = self.stub(lambda n, cmd: self.result())
-        self.write_goal()
-        loop.claude({"spent_usd": 0.0}, "monitor", "p")
-        loop.claude({"spent_usd": 0.0}, "generator", "p")
-        mon, gen = seen
-        self.assertIn("Write", mon[mon.index("--disallowedTools") + 1])
-        self.assertNotIn("--disallowedTools", gen)
-
     def test_errored_session_counts_in_roles(self):
         """An errored-but-parsed session was billed to spent_usd and not
         to its role, so the journal's role table under-reported."""
@@ -6856,7 +6316,7 @@ class TestDispatchFailures(DriverCase):
             "input_tokens": 10, "cache_creation_input_tokens": 700,
             "cache_read_input_tokens": 5000, "output_tokens": 30}))
         self.write_goal()
-        loop.claude({"spent_usd": 0.0}, "monitor", "p")
+        loop.claude({"spent_usd": 0.0}, "evaluator", "p")
         done = [e for e in self.events() if e["event"] == "session_done"]
         self.assertEqual(done[0]["tokens"],
                          {"input": 10, "cache_write": 700,
@@ -6889,51 +6349,6 @@ class TestLedgerHandlesAreClosed(DriverCase):
                           if issubclass(w.category, ResourceWarning)], [])
 
 
-class TestApproveReadsTheGate(DriverCase):
-    """`approve` touched the flag unconditionally: a gate carrying a
-    CRITERIA CONCERN cleared exactly like one carrying none."""
-
-    def approve(self, *extra):
-        loop.STATE.write_text(json.dumps(
-            self.iterate_state(phase="gate", pending_gate="plan")))
-        argv, sys.argv = sys.argv, ["loop.py", "approve", *extra]
-        self.addCleanup(setattr, sys, "argv", argv)
-        with open(os.devnull, "w") as null, \
-                contextlib.redirect_stderr(io.StringIO()) as err:
-            real, sys.stdout = sys.stdout, null
-            try:
-                loop.main()
-            except SystemExit:
-                pass
-            finally:
-                sys.stdout = real
-        return (loop.APPROVALS / "plan.approved").exists(), err.getvalue()
-
-    def concern(self):
-        (self.tmp / "Evaluation.md").write_text(
-            "## Contract review\n\nCRITERIA CONCERN: `acc >= 0.9` has no "
-            "probe line.\n")
-
-    def test_approve_refuses_needs_human_without_note(self):
-        self.write_goal()
-        self.concern()
-        approved, err = self.approve()
-        self.assertFalse(approved)
-        self.assertIn("CRITERIA CONCERN", err)
-        self.assertIn("--note", err)
-
-    def test_a_note_states_the_disposition_and_clears_it(self):
-        self.write_goal()
-        self.concern()
-        approved, _ = self.approve("--note", "converted to a recorder")
-        self.assertTrue(approved)
-
-    def test_a_gate_without_concerns_needs_no_note(self):
-        self.write_goal()
-        approved, _ = self.approve()
-        self.assertTrue(approved)
-
-
 class TestCarryEviction(DriverCase):
 
     def test_eviction_emits_event(self):
@@ -6954,77 +6369,6 @@ class TestCarryEviction(DriverCase):
         loop.absorb_carry(st, {"carry": ["a"]}, "audit")
         self.assertEqual([e for e in self.events()
                           if e["event"] == "carry_evicted"], [])
-
-
-class TestCloseCommitsTheRawRecords(DriverCase):
-    """8.1.19 copied events.jsonl beside the journal record and its test
-    stubbed the commit. The driver's own ignore pattern matched the
-    copy, so it was never committed and went with the worktree: 21 of
-    21 loops in one deployment."""
-
-    def close_with(self, gitignore):
-        loop.sh("git init -q . && git config user.name t && "
-                "git config user.email t@t")
-        if gitignore is not None:
-            (self.tmp / ".gitignore").write_text(gitignore)
-        loop.ensure_gitignore()
-        cfg = self.write_goal()
-        (self.tmp / "Plan.md").write_text(PLAN)
-        loop.sh("git add -A && git commit -q -m base")
-        loop.LEDGER.write_text(json.dumps({"iteration": 1}) + "\n")
-        loop.event("goal_reached", detail="all green")
-        st = self.iterate_state(phase="done", iteration=1,
-                                started="2026-11-10T10:00:00+08:00")
-        loop.save(loop.STATE, st)
-        rec = loop.write_journal(cfg, st)
-        rec.write_text(rec.read_text().replace(
-            "- Rating: [good | ok | bad]", "- Rating: good").replace(
-            WORDS, WORDS + " none given"))
-        with contextlib.redirect_stdout(io.StringIO()):
-            loop.phase_close(cfg, st, force=False)
-        return loop.sh("git ls-files journal/raw").stdout.split(), \
-            loop.sh("git status --porcelain").stdout
-
-    def test_events_are_committed_beside_the_record(self):
-        tracked, dirty = self.close_with(None)
-        self.assertTrue(any(f.endswith("/events.jsonl") for f in tracked),
-                        tracked)
-        self.assertTrue(any(f.endswith("/ledger.jsonl") for f in tracked))
-        self.assertEqual(dirty, "")
-
-    def test_a_deployed_unanchored_ignore_still_commits_them(self):
-        tracked, _ = self.close_with(
-            "logs/\n\n# CDD loop driver, ephemeral (governance.md §5)\n"
-            "loop-state.json\nevents.jsonl\njournal/traces/\n"
-            "__pycache__/\n*.pyc\n")
-        self.assertTrue(any(f.endswith("/events.jsonl") for f in tracked),
-                        tracked)
-
-    def test_the_verdict_file_is_never_tracked(self):
-        """toy_experiment on 8.2.2, 2026-11-10: the plan commit staged
-        the contract review's verdict.json; the driver deletes that file
-        before every Evaluator dispatch; and a ticket audit read the
-        deletion in `git diff HEAD` as a Generator breach and
-        escalated a ticket it had just called correct."""
-        loop.sh("git init -q . && git config user.name t && "
-                "git config user.email t@t")
-        loop.ensure_gitignore()
-        loop.VERDICT.write_text('{"verdict": "OK"}')
-        (self.tmp / "Plan.md").write_text(PLAN)
-        self.assertTrue(loop.git_commit("plan(loop): plan approved"))
-        self.assertNotIn("verdict.json",
-                         loop.sh("git ls-files").stdout.split())
-        loop.VERDICT.unlink()
-        self.assertEqual(loop.sh("git status --porcelain").stdout, "")
-
-    def test_the_live_event_feed_is_still_ignored(self):
-        loop.sh("git init -q .")
-        loop.ensure_gitignore()
-        loop.EVENTS.write_text("{}\n")
-        loop.STATE.write_text("{}")
-        dirty = loop.sh("git status --porcelain").stdout
-        self.assertNotIn("events.jsonl", dirty)
-        self.assertNotIn("loop-state.json", dirty)
 
 
 class TestHookFailsClosed(DriverCase):
@@ -7379,9 +6723,11 @@ class TestGoalProbe(DriverCase):
     def test_the_toy_goals_meet_the_contract_they_test(self):
         for name in ("toy_project.sh", "toy_experiment.sh"):
             src = (HERE / name).read_text()
-            body = src.split("cat > goal.json <<'EOF'\n", 1)[1]
-            cfg = json.loads(body.split("\nEOF\n", 1)[0])
-            loop.validate_goal(cfg)
+            body = src.split("cat > Goal.md <<'GOALEOF'\n", 1)[1]
+            loop.GOAL_MD.write_text(body.split("\nGOALEOF\n", 1)[0])
+            self.assertEqual(loop.contract_error(loop.GOAL_MD), "", name)
+            self.assertEqual(loop.goal_problems(
+                loop.read_contract(loop.GOAL_MD)), [], name)
 
 
 class TestEscalationKind(DriverCase):
@@ -7864,92 +7210,16 @@ class TestDieNamesTheCommand(DriverCase):
     reason (journal/from-toy-826-20261201.md)."""
     run_cmd = TestPauseAfter.run_cmd
 
-    def test_a_refused_close_names_close(self):
+    def test_a_refused_signoff_names_signoff(self):
         self.write_goal()
         with contextlib.redirect_stderr(io.StringIO()) as err:
             with self.assertRaises(SystemExit):
-                self.run_cmd("close")
-        self.assertIn("!! loop.py close: REFUSED", err.getvalue())
+                self.run_cmd("signoff")
+        self.assertIn("!! loop.py signoff: REFUSED", err.getvalue())
         self.assertNotIn("LOOP NOT STARTED", err.getvalue())
 
     def test_a_start_keeps_its_heading(self):
         self.assertEqual(loop.DIE_HEAD, "LOOP NOT STARTED")
-
-
-class TestBacklogAndUserWordsAtClose(DriverCase):
-    """8.2.6: what a loop leaves open reaches journal/backlog.md, which
-    the next Ask phase reads; and the Feedback block names the user's
-    own words or says there were none (73 of 73 delegated records in two
-    deployments had none, journal/from-pinchbench-retro-20261201.md)."""
-    close = TestCloseTheLoop.close
-
-    def setUp(self):
-        super().setUp()
-        (self.tmp / "Plan.md").write_text(PLAN)
-        loop.sh("git init -q .")
-        loop.sh("git config user.name t")
-        loop.sh("git config user.email t@t")
-        loop.sh("git add -A")
-        loop.sh("git commit -q -m base")
-        loop.LEDGER.write_text("")
-        loop.EVENTS.write_text("")
-
-    def test_open_findings_are_appended_to_the_backlog_file(self):
-        st = {"phase": "done", "iteration": 3,
-              "started": "2026-12-01T10:00:00+00:00",
-              "backlog": [{"from": "Phase 1, Step 2", "line": "vacuous"}],
-              "carry": [{"id": "c4", "from": "t", "line": "open"}]}
-        self.close(st)
-        text = (self.tmp / "journal" / "backlog.md").read_text()
-        self.assertTrue(text.startswith("# Backlog"))
-        self.assertIn("## 20261201-100000-build — test goal", text)
-        self.assertIn("- vacuous (Phase 1, Step 2)", text)
-        self.assertIn("- open (t; carried, never resolved)", text)
-        self.assertIn("journal/backlog.md",
-                      loop.sh("git show --stat HEAD").stdout)
-
-    def test_a_second_loop_appends_under_its_own_heading(self):
-        (self.tmp / "journal").mkdir(exist_ok=True)
-        (self.tmp / "journal" / "backlog.md").write_text(
-            loop.BACKLOG_HEAD + "\n## earlier — g\n- kept\n")
-        self.close({"phase": "done", "iteration": 1,
-                    "backlog": [{"from": "x", "line": "new"}]})
-        text = (self.tmp / "journal" / "backlog.md").read_text()
-        self.assertIn("- kept\n", text)
-        self.assertTrue(text.rstrip().endswith("- new (x)"))
-
-    def test_nothing_open_writes_no_file(self):
-        self.close({"phase": "done", "iteration": 1})
-        self.assertFalse((self.tmp / "journal" / "backlog.md").exists())
-
-    def test_a_blank_user_words_line_is_refused(self):
-        cfg = self.write_goal(type="build")
-        st = {"phase": "done", "iteration": 1}
-        loop.save(loop.STATE, st)
-        rec = loop.write_journal(cfg, st)
-        rec.write_text(rec.read_text().replace(
-            "- Rating: [good | ok | bad]", "- Rating: ok"))
-        with contextlib.redirect_stderr(io.StringIO()) as err:
-            with self.assertRaises(SystemExit):
-                loop.phase_close(cfg, st, False)
-        self.assertIn("User's words", err.getvalue())
-        self.assertTrue((self.tmp / "Plan.md").exists())
-
-    def test_none_given_is_an_answer(self):
-        self.close({"phase": "done", "iteration": 1})
-        self.assertFalse((self.tmp / "Plan.md").exists())
-
-    def test_a_record_from_before_the_line_is_not_refused(self):
-        cfg = self.write_goal(type="build")
-        st = {"phase": "done", "iteration": 1}
-        loop.save(loop.STATE, st)
-        rec = loop.write_journal(cfg, st)
-        rec.write_text(rec.read_text().replace(
-            "- Rating: [good | ok | bad]", "- Rating: ok").replace(
-                WORDS + "\n", ""))
-        with contextlib.redirect_stdout(io.StringIO()):
-            loop.phase_close(cfg, st, False)
-        self.assertFalse((self.tmp / "Plan.md").exists())
 
 
 class TestCoreDocRatchet(DriverCase):
@@ -8288,19 +7558,17 @@ class TestInit(DriverCase):
         self.assertIn("agy: ok", out)
 
     def test_bad_answers_are_asked_again_and_dash_clears(self):
-        self.cdd({"models": {"planner": "claude-sonnet-5-5"},
-                  "gate_remind_hours": 2})
+        self.cdd({"models": {"planner": "claude-sonnet-5-5"}})
         self.answers({"time zone": ["Mars/Olympus", "UTC"],
                       "CLIs": ["copilot", "claude"],
                       "planner model": ["-"],
                       "generator model": ["opus", "claude-opus-5-5"],
-                      "monitor effort": ["huge", "medium"],
-                      "max_wall_hours": ["soon", "12"],
-                      "gate_remind_hours": ["0", "4"]})
+                      "strategist effort": ["huge", "medium"],
+                      "max_wall_hours": ["soon", "12"]})
         self.init()
         self.assertEqual(loop.project_cfg(), {
             "timezone": "UTC", "models": {"generator": "claude-opus-5-5"},
-            "effort": {"monitor": "medium"},
+            "effort": {"strategist": "medium"},
             "budgets": {"max_wall_hours": 12}})
 
     def test_an_unmetered_role_says_max_iterations_is_needed(self):
@@ -8308,7 +7576,7 @@ class TestInit(DriverCase):
                       "max_iterations": ["many", ""]})
         out = self.init()
         self.assertNotIn("budgets", loop.project_cfg())
-        self.assertIn("every goal.json must set it", out)
+        self.assertIn("every Experiment.md must set it", out)
         q = [q for q in self.asked if q.startswith("max_iterations")]
         self.assertEqual(len(q), 2)
         self.assertIn("agy report no cost", q[0])
@@ -8428,15 +7696,15 @@ class TestOtherCliDispatch(DriverCase):
         done = [e for e in self.events() if e["event"] == "session_done"]
         self.assertIn("unmetered: cursor", done[-1]["detail"])
 
-    def test_agy_session_and_a_read_only_monitor(self):
+    def test_agy_session_takes_the_prompt_on_stdin(self):
         seen = []
         self.stub(self.AGY, seen)
         self.write_goal(models=dict(loop.DEFAULT_MODELS,
-                                    monitor="agy:gemini-4-hydrogen-low"))
-        self.assertEqual(loop.claude({}, "monitor", "tail"), "DONE\n")
+                                    evaluator="agy:gemini-4-hydrogen-low"))
+        self.assertEqual(loop.claude({}, "evaluator", "tail"), "DONE\n")
         cmd, stdin = seen[0]
         self.assertEqual(cmd[0], "agy")
-        self.assertEqual(cmd[cmd.index("--mode") + 1], "plan")
+        self.assertNotIn("--mode", cmd)
         msg = json.loads(stdin)
         self.assertEqual(msg["event"], "user")
         self.assertTrue(msg["message"]["content"].endswith("tail"))
@@ -8604,6 +7872,559 @@ class TestOtherCliWiring(DriverCase):
         self.assertTrue(text.startswith("# Ours"))
         self.assertEqual(text.count("CLAUDE.md"), 1)
 
+
+
+# ======================================================================
+# 8.4.0-preview acceptance: one test (at least) per decision of the
+# 2026-12-03 north-star discussion, named by its id (A1-A12, D1-D10).
+# The world below runs the whole chain offline: every role is a stub
+# that writes the files that role writes.
+# ======================================================================
+
+FINDINGS_START = """# Findings
+
+## Known
+
+## Ruled out
+
+## Open
+- U1 Is acc above zero on this toy? — source: discussion, 2026-12-01
+
+## History
+"""
+
+
+class GoalWorld(DriverCase):
+    """A goal, a Findings.md, and stubs for every role."""
+
+    ACC = [0.2, 0.5]                     # what each experiment measures
+
+    def setUp(self):
+        super().setUp()
+        loop.git_commit = lambda msg: "deadbee"
+        loop.FINDINGS.write_text(FINDINGS_START)
+        self.goal = {"goal": "raise acc", "human_effort": "inspect 2 files",
+                     "budgets": {"max_usd": 100, "max_experiments": 4},
+                     "reached": [{"metric": "acc", "op": ">=", "value": 0.4,
+                                  "source": "results/best.json"}],
+                     "models": dict(loop.DEFAULT_MODELS)}
+        loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
+        self.prompts = []
+        self.script = {}                 # per-role overrides, lists of callables
+        loop.claude = self.fake
+
+    def n(self):
+        return len((loop.load(loop.GSTATE, {}) or {}).get("experiments", []))
+
+    def write_experiment(self, k, answers="U1", **over):
+        c = {"goal": f"measure acc {k}", "type": "modify",
+             "answers": answers, "builds_on": [],
+             "criteria": [{"metric": "acc", "op": ">=", "value": 0,
+                           "source": f"results/e{k}/out.json"}],
+             "budgets": {"max_usd": 30, "max_iterations": 6},
+             "evaluation_cadence": "per-iteration"}
+        if answers == "new":
+            c["question"] = f"what does experiment {k} measure?"
+        c.update(over)
+        loop.EXPERIMENT.write_text(md_contract(
+            f"Experiment — {k}", c,
+            "## From the direction to this experiment\nDirection: raise acc."
+            f" Answers {answers}. If acc >= 0.4 the goal is reached; if not,"
+            " this approach is ruled out and the next one is tried.\n\n"))
+
+    def fake(self, st, role, prompt, *a, **k):
+        self.prompts.append((role, prompt))
+        custom = self.script.get(role)
+        if custom:
+            out = custom.pop(0)(st, prompt)
+            if out is not None:
+                return out
+        if role == "strategist":
+            self.write_experiment(self.n() + 1,
+                                  "U1" if self.n() == 0 else "new")
+        elif role == "planner":
+            c = loop.read_contract(loop.EXPERIMENT)
+            src = c["criteria"][0]["source"]
+            (self.tmp / "Plan.md").write_text(
+                "# Plan\n\n### Phase 1, Step 1: measure\n"
+                f"**Output:** {src}\n**Boundary:** {src}\n")
+        elif role == "generator":
+            c = loop.read_contract(loop.EXPERIMENT)
+            acc = self.ACC[min(self.n() - 1, len(self.ACC) - 1)]
+            self.results({"metrics": {"acc": acc}}, c["criteria"][0]["source"])
+            self.results({"metrics": {"acc": acc}}, "results/best.json")
+        elif role == "evaluator":
+            self.evaluator(st, prompt)
+        return "done"
+
+    def evaluator(self, st, prompt):
+        (self.tmp / "Evaluation.md").write_text("audit\n")
+        if prompt.startswith("Mode 1"):
+            v = {"verdict": "OK"}
+        elif prompt.startswith("Mode 4"):
+            exp = (loop.load(loop.GSTATE, {}) or {})["experiments"][-1]
+            v = {"verdict": "CLOSED", "summary": f"acc measured ({exp['n']})",
+                 "findings": {"add": [{"section": "known",
+                                       "text": f"acc in experiment {exp['n']}"}],
+                              "answer": {"id": exp["answers"],
+                                         "status": "answered",
+                                         "how": "measured"}}}
+        elif prompt.startswith("Mode 5"):
+            v = {"verdict": "CONFIRM", "reason": "evidence holds"}
+        elif prompt.startswith("Mode 6"):
+            v = {"verdict": "REPORTED", "answer": "acc 0.5",
+                 "conclusion_audit": "carried by results/best.json",
+                 "samples": [{"path": "results/e2/out.json",
+                              "why": "the number that decided it"}]}
+        else:
+            v = {"verdict": "PASS", "reason": "ok", "evidence": ["read it"]}
+        loop.VERDICT.write_text(json.dumps(v))
+
+    def run_goal(self):
+        g = loop.read_contract(loop.GOAL_MD)
+        gs = loop.load_gstate(g)
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            try:
+                loop.run_goal(g, gs)
+            except SystemExit:
+                pass
+        return loop.load(loop.GSTATE, {})
+
+    def kinds(self):
+        out = []
+        for d in [self.tmp] + list((self.tmp / "journal" / "raw").glob("*")):
+            f = d / "events.jsonl"
+            if f.exists():
+                out += [json.loads(x)["event"] for x in
+                        f.read_text().splitlines() if x.strip()]
+        return out
+
+
+class TestPreviewGoalChain(GoalWorld):
+    """A5, A3, A2, A7, A8, A12: the chain from a frozen goal to its
+    sign-off, with no human between."""
+
+    def test_a5_experiments_chain_until_the_goal_is_reached(self):
+        gs = self.run_goal()
+        self.assertEqual([e["outcome"] for e in gs["experiments"]],
+                         ["done", "done"])
+        self.assertEqual(gs["phase"], "awaiting_signoff")
+        self.assertEqual(gs["decision"], "reached")
+        roles = [r for r, _ in self.prompts]
+        self.assertEqual(roles.count("strategist"), 2)
+
+    def test_a4_d3_no_gate_waits_for_a_human(self):
+        self.run_goal()
+        k = self.kinds()
+        self.assertIn("approved", k)
+        self.assertNotIn("approval_request", k)
+
+    def test_a2_d5_findings_grow_and_the_unknown_is_answered(self):
+        self.run_goal()
+        f = loop.findings_read()
+        self.assertEqual([i for i, _ in f["known"]], ["K1", "K2"])
+        self.assertIn("U1", [i for i, _ in f["history"]])
+        self.assertIn("answered", dict(f["history"])["U1"])
+        # experiment 2 answered "new": its question became U2, then History
+        self.assertIn("U2", [i for i, _ in f["history"]])
+        self.assertTrue(all("source: " in rest for _, rest in f["known"]))
+
+    def test_a8_each_experiment_keeps_its_own_spec_in_its_record(self):
+        gs = self.run_goal()
+        for e in gs["experiments"]:
+            raw = self.tmp / "journal" / "raw" / Path(e["record"]).stem
+            for f in ("Experiment.md", "Plan.md", "closeout.md"):
+                self.assertTrue((raw / f).exists(), f"{raw}/{f}")
+        for f in ("Experiment.md", "Plan.md", "loop-state.json"):
+            self.assertFalse((self.tmp / f).exists(), f)
+
+    def test_a7_the_final_evaluation_packet_has_its_five_parts(self):
+        gs = self.run_goal()
+        text = (self.tmp / gs["packet"]).read_text()
+        for part in ("## Answer", "Conclusion audit (Evaluator): carried by",
+                     "## What Findings learned", "new K1",
+                     "## For you to inspect (human-effort budget: inspect 2 files)",
+                     "`results/e2/out.json`", "## The chain of experiments",
+                     "## Spend and time", "## Sign-off (yours)"):
+            self.assertIn(part, text)
+
+    def test_a7_d10_signoff_in_your_own_words_closes_the_goal(self):
+        gs = self.run_goal()
+        with contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaises(SystemExit):
+            loop.phase_signoff(["signoff", "accept"])         # no words
+        with contextlib.redirect_stdout(io.StringIO()):
+            loop.phase_signoff(["signoff", "caveats", "acc only on toy"])
+        text = (self.tmp / gs["packet"]).read_text()
+        self.assertIn("- Verdict: **caveats**", text)
+        self.assertIn("acc only on toy", text)
+        self.assertFalse(loop.GOAL_MD.exists())
+        self.assertFalse(loop.GSTATE.exists())
+        self.assertTrue(loop.findings_read()["reviewed"])
+
+    def test_a5_a_digest_is_sent_after_every_experiment(self):
+        self.run_goal()
+        self.assertEqual(self.kinds().count("experiment_done"), 2)
+        self.assertIn("goal_finished", self.kinds())
+
+
+class TestPreviewEndings(GoalWorld):
+    """A6, D4, D9, D3: how an experiment and a goal end."""
+
+    def test_d9_a_preregistered_outcome_is_answered_not_failed(self):
+        self.goal["budgets"]["max_experiments"] = 1
+        self.goal.pop("reached")
+        loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
+
+        def escalate_result(st, prompt):
+            if prompt.startswith("Mode 2"):
+                loop.VERDICT.write_text(json.dumps(
+                    {"verdict": "ESCALATE", "reason": "acc below the "
+                     "pre-registered bar", "escalation_kind": "result"}))
+                return "done"
+        self.script["evaluator"] = [lambda st, p: None,     # Mode 1
+                                    escalate_result]
+        gs = self.run_goal()
+        self.assertEqual(gs["experiments"][0]["outcome"], "answered")
+        self.assertEqual(gs["decision"], "impossible")       # budget: 1 run
+        self.assertIn("max_experiments", gs["decision_reason"])
+
+    def test_the_last_experiment_can_still_answer_the_goal(self):
+        """Found by the T2 toy: the budget ended the goal as impossible
+        before the Strategist could declare what the last experiment
+        showed."""
+        self.goal["budgets"]["max_experiments"] = 1
+        self.goal.pop("reached")
+        loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
+
+        def declare(st, prompt):
+            self.assertIn("NO experiment is left", prompt)
+            loop.STRATEGY.write_text(json.dumps(
+                {"decision": "reached", "evidence": "results/e1 answers it"}))
+            return "done"
+        self.script["strategist"] = [lambda st, p: None, declare]
+        gs = self.run_goal()
+        self.assertEqual(gs["decision"], "reached")
+        self.assertEqual([d["confirmed"] for d in gs["declarations"]], [True])
+        self.assertEqual(len(gs["experiments"]), 1)
+
+    def test_a6_d4_impossible_needs_an_evaluator_and_a_rejection_goes_back(self):
+        self.goal.pop("reached")
+        loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
+
+        def declare(st, prompt):
+            loop.STRATEGY.write_text(json.dumps(
+                {"decision": "impossible", "evidence": "nothing works"}))
+            return "done"
+
+        def reject(st, prompt):
+            loop.VERDICT.write_text(json.dumps(
+                {"verdict": "REJECT", "reason": "U1 was never measured"}))
+            return "done"
+
+        def confirm(st, prompt):
+            loop.VERDICT.write_text(json.dumps(
+                {"verdict": "CONFIRM", "reason": "ruled out"}))
+            return "done"
+        self.script["strategist"] = [declare, lambda st, p: None, declare]
+        self.script["evaluator"] = [reject] + [lambda st, p: None] * 6 + [confirm]
+        gs = self.run_goal()
+        self.assertEqual([d["confirmed"] for d in gs["declarations"]],
+                         [False, True])
+        second = [p for r, p in self.prompts if r == "strategist"][1]
+        self.assertIn("U1 was never measured", second)
+        self.assertEqual(gs["decision"], "impossible")
+        self.assertEqual(len(gs["experiments"]), 1)
+
+    def test_d3_a_criteria_concern_ends_the_experiment_and_is_filed(self):
+        self.goal["budgets"]["max_experiments"] = 1
+        loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
+
+        def concern(st, prompt):
+            (self.tmp / "Evaluation.md").write_text(
+                "CRITERIA CONCERN: acc bar has no probe\n")
+            loop.VERDICT.write_text(json.dumps({"verdict": "OK"}))
+            return "done"
+
+        def closeout(st, prompt):
+            loop.VERDICT.write_text(json.dumps(
+                {"verdict": "CLOSED", "summary": "ended on a concern",
+                 "findings": {"add": [{"section": "open", "text":
+                                       "probe acc before a bar"}],
+                              "answer": {"id": "U1", "status": "unanswered",
+                                         "how": "the contract was wrong"}}}))
+            return "done"
+        self.script["evaluator"] = [concern, closeout]
+        gs = self.run_goal()
+        self.assertEqual(gs["experiments"][0]["outcome"], "ended")
+        self.assertIn("CRITERIA CONCERN", gs["experiments"][0]["reason"])
+        self.assertNotIn("generator", [r for r, _ in self.prompts])
+        f = loop.findings_read()
+        self.assertIn("probe acc before a bar", " ".join(t for _, t in f["open"]))
+        self.assertIn("unanswered", dict(f["open"])["U1"])
+
+    def test_a6_the_machine_cannot_continue_alerts_and_resumes(self):
+        def outage(st, prompt):
+            loop.event("network_wait_exhausted", detail="DNS gone 120 min")
+            loop.event("escalate", detail="generator: infrastructure",
+                       escalation="infrastructure")
+            sys.exit(1)
+        self.script["generator"] = [outage]
+        gs = self.run_goal()
+        self.assertEqual(gs["phase"], "experiment")          # resumable
+        self.assertIn("machine_stopped", self.kinds())
+        self.assertTrue(loop.EXPERIMENT.exists(), "kept for the resume")
+
+    def test_a5_the_goal_budget_ends_the_chain(self):
+        self.goal["budgets"] = {"max_usd": 5, "max_experiments": 4}
+        loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
+        loop.save(loop.GSTATE, dict(loop.load_gstate(self.goal),
+                                    spent_usd=5.0))
+        gs = self.run_goal()
+        self.assertEqual(gs["decision"], "impossible")
+        self.assertIn("max_usd", gs["decision_reason"])
+        self.assertNotIn("strategist", [r for r, _ in self.prompts])
+
+    def test_a3_a_bad_contract_goes_back_three_times_then_alerts(self):
+        def bad(st, prompt):
+            self.write_experiment(1, answers="U9")          # not Open
+            return "done"
+        self.script["strategist"] = [bad, bad, bad]
+        gs = self.run_goal()
+        prompts = [p for r, p in self.prompts if r == "strategist"]
+        self.assertEqual(len(prompts), 3)
+        self.assertIn("'U9' is not an Open entry", prompts[1])
+        self.assertIn("machine_stopped", self.kinds())
+        self.assertEqual(gs["experiments"], [])
+
+
+class TestPreviewContracts(DriverCase):
+    """A9, A3, A1, D6: the two contracts and what ties them to Findings."""
+
+    def test_a9_one_contract_block_strictly(self):
+        p = self.tmp / "Goal.md"
+        p.write_text("# Goal\n")
+        self.assertIn("no `## Contract`", loop.contract_error(p))
+        p.write_text("## Contract\n```json\n{oops\n```\n")
+        self.assertIn("not valid JSON", loop.contract_error(p))
+        p.write_text(md_contract("Goal", {"goal": "g"}))
+        self.assertEqual(loop.read_contract(p), {"goal": "g"})
+
+    def test_a5_the_goal_contract_needs_budgets_and_every_role(self):
+        bad = loop.goal_problems({"goal": "", "budgets": {"max_usd": 5},
+                                  "models": {"planner": "opus"}})
+        text = " ".join(bad)
+        for k in ("goal:", "max_experiments", "models.strategist",
+                  "models.planner"):
+            self.assertIn(k, text)
+        self.assertEqual(loop.goal_problems(
+            {"goal": "g", "budgets": {"max_usd": 5, "max_experiments": 2},
+             "models": dict(loop.DEFAULT_MODELS)}), [])
+
+    def test_a3_the_experiment_names_a_live_unknown_and_its_outcomes(self):
+        f = {"known": [("K1", "x")], "ruled_out": [], "open": [("U1", "q")],
+             "history": [("K0", "old")]}
+        ok = loop.experiment_problems(
+            "## From the direction to this experiment\n" + "x" * 60 + "\n",
+            {"answers": "U1", "builds_on": ["K1"]}, f)
+        self.assertEqual(ok, [])
+        bad = " ".join(loop.experiment_problems(
+            "# nothing", {"answers": "U7", "builds_on": ["K0"]}, f))
+        for k in ("From the direction", "'U7' is not an Open entry",
+                  "K0 not in Findings.md"):
+            self.assertIn(k, bad)
+        self.assertIn('"question"', " ".join(loop.experiment_problems(
+            "## From the direction to this experiment\n" + "x" * 60,
+            {"answers": "new"}, f)))
+
+    def test_d6_models_come_from_the_goal_and_budgets_are_clamped(self):
+        self.write_goal(models=dict(loop.DEFAULT_MODELS,
+                                    planner="claude-sonnet-5-5"),
+                        budgets={"max_usd": 50, "max_iterations": 9})
+        loop.save(loop.GSTATE, {"kind": "goal", "caps": {"max_usd": 12.5}})
+        cfg = loop.experiment_cfg()
+        self.assertEqual(cfg["budgets"]["max_usd"], 12.5)
+        self.assertEqual(cfg["models"]["planner"], "claude-sonnet-5-5")
+
+    def test_a1_the_planner_may_not_edit_the_direction(self):
+        self.assertEqual(TestHook().call("planner", "Write",
+                                         {"file_path": "/repo/Concept.md"}),
+                         HookCaller.DENY)
+
+
+class TestPreviewFindings(DriverCase):
+    """A2, D5, D7: Findings.md is the driver's to write, in one shape."""
+
+    def test_d7_the_file_round_trips_with_english_sections(self):
+        loop.FINDINGS.write_text(FINDINGS_START)
+        f = loop.findings_read()
+        self.assertEqual(f["open"][0][0], "U1")
+        loop.findings_write(f)
+        text = loop.FINDINGS.read_text()
+        for h in ("## Known", "## Ruled out", "## Open", "## History"):
+            self.assertIn(h, text)
+
+    def test_a2_ruled_out_is_never_moved_and_ids_are_permanent(self):
+        loop.FINDINGS.write_text(FINDINGS_START)
+        done = loop.apply_findings(
+            {"add": [{"section": "ruled_out", "text": "RLVR alone"},
+                     {"section": "known", "text": "template gap"}],
+             "answer": {"id": "U1", "status": "answered", "how": "yes"}},
+            "rec1")
+        self.assertEqual(done, ["+X1", "+K1", "U1 answered"])
+        done = loop.apply_findings({"supersede": [{"id": "X1", "why": "?"},
+                                                  {"id": "K1", "why": "new"}],
+                                    "add": [{"section": "known",
+                                             "text": "template gap v2"}]},
+                                   "rec2")
+        f = loop.findings_read()
+        self.assertEqual([i for i, _ in f["ruled_out"]], ["X1"])
+        self.assertIn("(skipped X1: not Known/Open)", done)
+        self.assertEqual([i for i, _ in f["known"]], ["K2"])  # never reuses K1
+        self.assertEqual(loop.apply_findings(None, "r"), ["(no findings draft)"])
+
+    def test_a2_backlog_lines_become_open_entries_once(self):
+        loop.FINDINGS.write_text(FINDINGS_START)
+        f = loop.findings_read()
+        self.assertTrue(loop.findings_add(f, "open", "tests too slow", "r"))
+        self.assertEqual(loop.findings_add(f, "open", "tests too slow", "r"),
+                         "")
+
+    def test_the_front_discussion_reads_what_is_new(self):
+        loop.FINDINGS.write_text(FINDINGS_START.replace(
+            "## Known\n", "Last reviewed: 2026-12-02\n\n## Known\n"
+            "- K1 fresh — source: e1, 2026-12-03\n"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            loop.phase_findings(["findings"])
+        self.assertIn("K1 fresh", out.getvalue())
+        self.assertNotIn("U1", out.getvalue())          # older than review
+        with contextlib.redirect_stdout(io.StringIO()):
+            loop.phase_findings(["findings", "add", "open", "is it fast?"])
+        self.assertIn("U2 is it fast?", loop.FINDINGS.read_text())
+
+    def test_an_entry_names_the_record_it_came_from(self):
+        loop.FINDINGS.write_text(FINDINGS_START)
+        argv, sys.argv = sys.argv, ["loop.py", "findings", "add", "known",
+                                    "acc 0.4", "--source", "journal/a.md"]
+        self.addCleanup(setattr, sys, "argv", argv)
+
+        class Quiet(io.StringIO):
+            def reconfigure(self, **_kw):     # main() line-buffers stdout
+                pass
+        with contextlib.redirect_stdout(Quiet()):
+            loop.main()
+        self.assertIn("acc 0.4 — source: journal/a.md",
+                      loop.FINDINGS.read_text())
+
+    def test_init_writes_an_empty_one_once(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            loop.phase_findings(["findings", "init"])
+        self.assertIn("## Ruled out", loop.FINDINGS.read_text())
+        loop.FINDINGS.write_text(FINDINGS_START)
+        with contextlib.redirect_stdout(io.StringIO()):
+            loop.phase_findings(["findings", "init"])
+        self.assertEqual(loop.FINDINGS.read_text(), FINDINGS_START)
+
+
+class TestPreviewClassify(DriverCase):
+    """D9: the outcome of an experiment, from what its run emitted."""
+
+    def outcome(self, st, *events):
+        for e in events:
+            loop.event(e[0], **e[1])
+        return loop.classify(st, 0)[0]
+
+    def test_d9_mapping(self):
+        self.assertEqual(self.outcome({"phase": "done"}), "done")
+        loop.EVENTS.unlink(missing_ok=True)
+        self.assertEqual(self.outcome({}, ("escalate", {"detail": "x",
+                         "escalation": "result"})), "answered")
+        loop.EVENTS.unlink(missing_ok=True)
+        self.assertEqual(self.outcome({}, ("escalate", {"detail": "x",
+                         "escalation": "infrastructure"})), "machine")
+        loop.EVENTS.unlink(missing_ok=True)
+        self.assertEqual(self.outcome({}, ("escalate", {"detail": "x",
+                         "escalation": "defect"})), "ended")
+        loop.EVENTS.unlink(missing_ok=True)
+        self.assertEqual(self.outcome({}, ("paused", {"detail": "x"})),
+                         "paused")
+
+    def test_d9_only_this_runs_events_count(self):
+        loop.event("escalate", detail="old one", escalation="defect")
+        n = len(loop.EVENTS.read_text().splitlines())
+        loop.event("experiment_passed", detail="ok")
+        self.assertEqual(loop.classify({"phase": "done"}, n)[0], "done")
+
+
+class TestPreviewConstraintsReachTheGenerator(GoalWorld):
+    """Found by the T2 toy: the goal's constraints never reached the
+    Generator, which broke one and ended its experiment."""
+
+    def test_every_generator_dispatch_carries_them(self):
+        loop.GOAL_MD.write_text(md_contract(
+            "Goal", self.goal,
+            "## Constraints\nNever read bench/train.py's source.\n\n"))
+        self.run_goal()
+        gen = [p for r, p in self.prompts if r == "generator"]
+        self.assertTrue(gen)
+        self.assertTrue(all("Never read bench/train.py's source." in p
+                            for p in gen))
+
+
+class TestPreviewGate(DriverCase):
+    """D3: a gate clears itself only on an OK review with no concern."""
+
+    def test_d3(self):
+        self.assertTrue(loop.auto_gate({"contract": "OK after 0"}, "plan"))
+        self.assertFalse(loop.auto_gate({"contract": "NOT completed"}, "plan"))
+        (self.tmp / "Evaluation.md").write_text("OPEN ASSUMPTION: 2 — x\n")
+        self.assertFalse(loop.auto_gate({"contract": "OK"}, "replan"))
+        esc = [e for e in self.events() if e["event"] == "escalate"]
+        self.assertEqual(esc[-1]["escalation"], "defect")
+
+
+class TestPreviewHook(HookCaller, unittest.TestCase):
+    """A11 S3, A5: the hook's preview rules."""
+
+    def test_strategist_writes_only_its_contract(self):
+        self.assertEqual(self.call("strategist", "Write",
+                                   {"file_path": "/repo/Experiment.md"}),
+                         self.ALLOW)
+        self.assertEqual(self.call("strategist", "Write",
+                                   {"file_path": "/repo/strategy.json"}),
+                         self.ALLOW)
+        for f in ("Plan.md", "Findings.md", "src/a.py", "Goal.md"):
+            self.assertEqual(self.call("strategist", "Write",
+                                       {"file_path": f"/repo/{f}"}),
+                             self.DENY, f)
+
+    def test_the_contract_and_findings_are_closed_to_other_roles(self):
+        for role in ("planner", "generator", "evaluator"):
+            for f in ("Experiment.md", "Findings.md", "goal-state.json"):
+                self.assertEqual(self.call(role, "Write",
+                                           {"file_path": f"/repo/{f}"}),
+                                 self.DENY, f"{role} {f}")
+
+    def test_s3_a_logged_write_leaves_a_record(self):
+        with tempfile.TemporaryDirectory() as root:
+            env = {**os.environ, "CDD_ROLE": "generator",
+                   "CDD_BOUNDARY": "src/a.py", "CLAUDE_PROJECT_DIR": root}
+            r = subprocess.run(
+                [sys.executable, str(HOOK)], env=env, text=True,
+                capture_output=True, cwd=root,
+                input=json.dumps({"tool_name": "Bash", "tool_input": {
+                    "command": "echo x > src/b.py"}}))
+            self.assertEqual(r.returncode, 0)
+            log = Path(root, "logs", "bash-writes.log").read_text()
+            self.assertIn("src/b.py", log)
+            self.assertFalse(Path(root, "logs", "denials.log").exists())
+
+    def test_a11_the_monitor_role_is_gone(self):
+        self.assertEqual(self.call("monitor", "Write",
+                                   {"file_path": "/repo/logs/x.log"}),
+                         self.DENY)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2 if "-v" in sys.argv else 1,

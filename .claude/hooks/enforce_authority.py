@@ -17,7 +17,7 @@ itself with `--via`:
 Under either, a tool the hook cannot map is DENIED for a loop role.
 
 Role is set by the loop driver via env var CDD_ROLE
-(planner | generator | evaluator | monitor). Generator dispatches also
+(strategist | planner | generator | evaluator). Generator dispatches also
 set CDD_BOUNDARY (comma-separated path prefixes, relative to repo
 root). Interactive sessions have no CDD_ROLE and are not restricted —
 the human is the supervisor there. This hook is defense-in-depth for
@@ -33,6 +33,15 @@ exactly. Shell commands do not, so `bash_write_targets()` extracts the
 write targets of the forms a model reaches for by accident — redirects,
 tee, sed -i, mv/cp/install, rm, dd, truncate — and runs each through the
 same role decision as `Write`.
+
+8.4.0-preview: a shell write is DENIED only when it hits a core file, a
+protected file or the machinery, or is a git write. Any other shell write
+the matrix would refuse (outside a Boundary, an Evaluator writing besides
+its two files) is LOGGED to logs/bash-writes.log and allowed: across the
+retros the shell scan blocked about five real breaches and about thirty
+legitimate commands, seven of which killed an audit. The Evaluator's
+git-diff and mtime checks, and restore_tree() after every audit, catch
+what is logged here.
 
 It does NOT and CANNOT cover interpreter escapes (`python3 -c`,
 `perl -e`), heredocs, variable/command expansion, `base64 -d`, or an
@@ -214,7 +223,16 @@ def as_claude_call(call):
 PROTECTED_ALWAYS = (
     "goal.md", "goal.json", "ledger.jsonl", "loop-state.json",
     "events.jsonl",
+    # 8.4.0-preview: the driver applies the Evaluator's draft to
+    # Findings.md; no session edits it. goal-state.json is the outer
+    # driver's state.
+    "findings.md", "goal-state.json",
 )
+
+# 8.4.0-preview: the experiment contract. Only the Strategist writes it,
+# before the review freezes it; every other role reads it.
+STRATEGIST_FILES = ("experiment.md", "strategy.json")
+KNOWN_ROLES = ("strategist", "planner", "generator", "evaluator")
 
 # Git subcommands that mutate state (only the driver commits).
 #
@@ -381,6 +399,38 @@ def is_machinery(rel: str) -> bool:
 def is_core(rel: str) -> bool:
     base = rel.rsplit("/", 1)[-1]
     return base in CORE_FILES or any(rel.startswith(d) for d in CORE_DIRS)
+
+
+def hard_write(rel: str) -> bool:
+    """A shell write that is denied, not logged (8.4.0-preview): the files
+    the loop's contract and memory live in, and the machinery."""
+    return (is_protected_always(rel) or is_machinery(rel) or is_core(rel)
+            or rel.startswith("journal/")       # the driver's record
+            or rel.rsplit("/", 1)[-1] in STRATEGIST_FILES)
+
+
+def log_only(msg: str, rel: str) -> None:
+    """Record a shell write the matrix would refuse, and allow it
+    (8.4.0-preview). Same record shape as denials.log, its own file, so
+    the driver's denial count stays a count of denials. One stderr line
+    says so (an allow's stderr is not shown to the agent)."""
+    print(f"CDD authority: LOGGED, allowed. {msg}", file=sys.stderr)
+    try:
+        root = os.environ.get("CLAUDE_PROJECT_DIR", os.getcwd())
+        if not os.path.isdir(root):
+            return
+        d = os.path.join(root, "logs")
+        os.makedirs(d, exist_ok=True)
+        tz = clock_tz()
+        stamp = (datetime.datetime.now(tz) if tz else
+                 datetime.datetime.now().astimezone()
+                 ).isoformat(timespec="seconds")
+        summary = CALL_SUMMARY[:300].replace("\n", "\\n")
+        with open(os.path.join(d, "bash-writes.log"), "a") as fh:
+            fh.write(f"{stamp}\t{os.environ.get('CDD_ROLE', '-')}\t{msg}"
+                     f"\t{summary}\ttoken={rel}\n")
+    except Exception:
+        pass
 
 
 def in_boundary(rel: str, boundary: list[str]) -> bool:
@@ -780,8 +830,15 @@ def check_write(role: str, rel: str, boundary: list):
     if is_machinery(rel):
         return ("The loop's own machinery (.claude/, .git/) is not a "
                 "session's to write.")
-    if role == "monitor":
-        return "Monitor never writes files — classify and stop."
+    base = rel.rsplit("/", 1)[-1]
+    if role == "strategist":
+        if rel in STRATEGIST_FILES:
+            return None
+        return ("Strategist writes only Experiment.md or strategy.json "
+                "at the project root.")
+    if base in STRATEGIST_FILES:
+        return ("Experiment.md / strategy.json are the Strategist's; the "
+                "experiment contract is frozen once reviewed.")
     if role == "evaluator":
         if rel.rsplit("/", 1)[-1] not in ("evaluation.md", "verdict.json"):
             return "Evaluator writes only Evaluation.md/verdict.json."
@@ -799,6 +856,11 @@ def check_write(role: str, rel: str, boundary: list):
                     f"it.")
         return None
     if role == "planner":
+        # 8.4.0-preview: Concept.md is the user's direction, changed only
+        # in [init] / [discuss] with the user present.
+        if rel == "concept.md":
+            return ("Concept.md is the user's direction; change it in "
+                    "[discuss], not in a plan.")
         # v8.1.1: a nested CLAUDE.md is Planner Read/Write/CREATE per
         # phase-authority.md. The blanket src//tests/ denial made the
         # planned module conventions unreachable and forced them into a
@@ -984,19 +1046,19 @@ def main() -> None:
             rel = norm(target)
             if rel.startswith(".."):
                 continue          # outside the repo: VM's problem, not ours
-            if role == "monitor":
-                # Checked ahead of the logs/ exemption below: the Monitor
-                # runs no Run Command, and the observer must not be able
-                # to edit the observation it is classifying.
-                deny("Monitor never writes files — classify and stop. "
+            if role not in KNOWN_ROLES:
+                deny(f"Unknown CDD_ROLE '{role}': no write authority. "
                      f"(shell write to '{rel}')", net="target", token=rel)
             if rel.startswith("logs/") or rel == "logs":
                 continue          # gitignored runtime output; the roles
                                   # that execute a Run Command tee here
             msg = check_write(role, rel, boundary)
-            if msg:
+            if not msg:
+                continue
+            if hard_write(rel):
                 deny(f"{msg} (shell write to '{rel}')",
                      net="target", token=rel)
+            log_only(f"{msg} (shell write to '{rel}')", rel)  # 8.4.0-preview
         sys.exit(0)
 
     # ---- Write/Edit family -------------------------------------------
@@ -1005,9 +1067,12 @@ def main() -> None:
         if is_scratch(raw):
             sys.exit(0)       # /tmp: the Bash branch already allows it
         rel = norm(raw)
+        if role not in KNOWN_ROLES:
+            deny(f"Unknown CDD_ROLE '{role}': no write authority.",
+                 net="write", token=rel)
         # 8.2.3: logs/ is writable through Write exactly as it is
-        # through the shell (above), and never for the Monitor.
-        if role != "monitor" and (rel.startswith("logs/") or rel == "logs"):
+        # through the shell (above).
+        if rel.startswith("logs/") or rel == "logs":
             sys.exit(0)
         msg = check_write(role, rel, boundary_env())
         if msg:

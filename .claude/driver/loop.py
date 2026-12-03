@@ -29,14 +29,13 @@ ticket to judge:
                         audit is bought (8.1.16)
 
 Usage:
-    python3 .claude/driver/loop.py start      # worktree + tmux + go
+    python3 .claude/driver/loop.py start      # worktree + tmux + the goal
     python3 .claude/driver/loop.py status     # what is happening now
-    python3 .claude/driver/loop.py approve    # approve the pending gate
     python3 .claude/driver/loop.py check      # run gates only, then exit
-    python3 .claude/driver/loop.py replan "<reason>"   # queue a re-plan
+    python3 .claude/driver/loop.py findings   # what is new since the sign-off
     python3 .claude/driver/loop.py pause-after "<ticket>"  # stop after it
     python3 .claude/driver/loop.py note "<text>"      # record a manual change
-    python3 .claude/driver/loop.py close      # close a finished loop
+    python3 .claude/driver/loop.py signoff accept|caveats|reject "<words>"
     python3 .claude/driver/loop.py init       # ask this project's defaults,
                                               # check the CLIs (8.3.0/8.3.1)
     python3 .claude/driver/loop.py            # run in the foreground
@@ -46,7 +45,7 @@ Usage:
 driver under tmux and prints where to watch. Running loop.py bare is the
 same driver in the foreground -- what `start` puts inside tmux.
 
-Requires: goal.json (written by the [loop] Ask phase), Claude Code
+Requires: Goal.md (written with the user in the [loop] Ask phase), Claude Code
 CLI on PATH, git. Python 3.9+, stdlib only. A role may run on Cursor's
 `agent` or Antigravity's `agy` instead (8.3.0; see other_cli()).
 """
@@ -71,7 +70,16 @@ from zoneinfo import ZoneInfo
 from pathlib import Path
 
 ROOT = Path(os.environ.get("CLAUDE_PROJECT_DIR", ".")).resolve()
-GOAL = ROOT / "goal.json"
+# 8.4.0-preview: two contracts, one per level, each a markdown file with
+# one `## Contract` json block (no goal.json). Goal.md is the human's and
+# frozen for every session; Experiment.md is the Strategist's, frozen once
+# reviewed. Findings.md is what the project knows; only the driver writes
+# it. goal-state.json is the outer driver's state.
+GOAL_MD = ROOT / "Goal.md"
+EXPERIMENT = ROOT / "Experiment.md"
+STRATEGY = ROOT / "strategy.json"
+GSTATE = ROOT / "goal-state.json"
+FINDINGS = ROOT / "Findings.md"
 STATE = ROOT / "loop-state.json"
 LEDGER = ROOT / "ledger.jsonl"
 EVENTS = ROOT / "events.jsonl"
@@ -97,17 +105,17 @@ NOTIFY = ROOT / ".claude" / "driver" / "notify.sh"  # optional plug-in
 # Generator-side defects at about half the cost), haiku-4-5 for the
 # Monitor (six of seven). goal.json `models` always wins; these apply
 # only when a role is not named there (retro-20261015, C7).
-DEFAULT_MODELS = {"planner": "claude-opus-5-5",
+DEFAULT_MODELS = {"strategist": "claude-opus-5-5",
+                  "planner": "claude-opus-5-5",
                   "generator": "claude-sonnet-5-5",
-                  "evaluator": "claude-opus-5-5",
-                  "monitor": "claude-haiku-4-5"}
+                  "evaluator": "claude-opus-5-5"}
 # v8.1.17: reasoning effort per role, passed to the CLI as `--effort`.
 # The Planner and Evaluator are read by every later session and pay
 # for themselves in every retro; the Generator runs many short
 # sessions; the Monitor runs every few minutes and must be cheap.
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
-DEFAULT_EFFORT = {"planner": "high", "generator": "medium",
-                  "evaluator": "high", "monitor": "low"}
+DEFAULT_EFFORT = {"strategist": "high", "planner": "high",
+                  "generator": "medium", "evaluator": "high"}
 # 8.2.1: optional per-tier overrides. `evaluator_audit` is the model
 # and effort for the per-ticket Mode 2 audit ONLY -- never the first
 # green, the final pass, contract review or adjudication, which stay on
@@ -193,7 +201,9 @@ def backends_in_use(cfg: dict) -> list:
             seen.append(b)
     return seen
 
-ROLES = ("planner", "generator", "evaluator", "monitor")
+# 8.4.0-preview: the Strategist writes each experiment's contract; the
+# LLM Monitor is gone (the driver's own checks watch a trial).
+ROLES = ("strategist", "planner", "generator", "evaluator")
 GOAL_TYPES = ("build", "modify", "experiment", "migrate", "merge")
 
 # Pause before re-dispatching a session that died without output
@@ -212,8 +222,7 @@ OPS = {">=": operator.ge, ">": operator.gt, "<=": operator.le,
 # `loop.py init`, never shipped, never overwritten by an upgrade).
 # goal.json wins over it; it wins over the built-in defaults. Only keys
 # something reads are accepted.
-PROJECT_KEYS = ("timezone", "models", "effort", "budgets",
-                "gate_remind_hours")
+PROJECT_KEYS = ("timezone", "models", "effort", "budgets")
 
 
 def project_cfg() -> dict:
@@ -256,9 +265,6 @@ def project_cfg_problems() -> list:
     for k, v in (d.get("budgets") or {}).items():
         if not is_number(v):
             out.append(f"budgets.{k}: {v!r} is not a number")
-    h = d.get("gate_remind_hours")
-    if h is not None and not (is_number(h) and h > 0):
-        out.append(f"gate_remind_hours: {h!r} must be a number > 0")
     return out
 
 
@@ -309,6 +315,67 @@ def save(path: Path, obj) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(obj, indent=2))
     os.replace(tmp, path)
+
+
+CONTRACT_BLOCK = re.compile(
+    r"^##[ \t]+Contract[ \t]*\n(?:(?!^##[ \t]).)*?^```json[ \t]*\n(.*?)^```",
+    re.M | re.S)
+
+
+def contract_error(path: Path) -> str:
+    """Why `path` holds no usable contract, or ""."""
+    try:
+        text = path.read_text()
+    except OSError:
+        return f"{path.name} not found"
+    m = CONTRACT_BLOCK.search(text)
+    if not m:
+        return (f"{path.name} has no `## Contract` section with a ```json "
+                f"block under it")
+    try:
+        d = json.loads(m.group(1))
+    except ValueError as exc:
+        return f"{path.name}: the Contract block is not valid JSON ({exc})"
+    return "" if isinstance(d, dict) else \
+        f"{path.name}: the Contract block must be a JSON object"
+
+
+def read_contract(path: Path):
+    """The `## Contract` json object of Goal.md / Experiment.md, or None.
+    Deterministic: the first ```json block under the heading, strict."""
+    if contract_error(path):
+        return None
+    return json.loads(CONTRACT_BLOCK.search(path.read_text()).group(1))
+
+
+def goal_cfg() -> dict:
+    return read_contract(GOAL_MD) or {}
+
+
+def experiment_cfg() -> dict:
+    """The running experiment's contract, as the inner loop reads it.
+
+    Models and effort are the human's choice (Goal.md, then cdd.json);
+    the Strategist does not pick them. Budgets are clamped to what the
+    goal has left (D6), recorded in goal-state.json when the experiment
+    was frozen.
+    """
+    e = read_contract(EXPERIMENT) or {}
+    g = goal_cfg()
+    for k in ("models", "effort"):
+        e[k] = dict(g.get(k) or {}) if isinstance(g.get(k), dict) else {}
+    caps = (load(GSTATE, {}) or {}).get("caps") or {}
+    b = e.get("budgets")
+    if isinstance(b, dict):
+        for k, cap in caps.items():
+            if is_number(cap) and (not is_number(b.get(k)) or b[k] > cap):
+                b[k] = cap
+    return e
+
+
+def state_file(st: dict) -> Path:
+    """Where `st` lives: the outer driver's state, or the experiment's."""
+    return GSTATE if st.get("kind") == "goal" else STATE
 
 
 def load_state() -> dict:
@@ -524,6 +591,8 @@ def restore_tree(before: str, role: str) -> list:
 # a reviewer wants attached to the commit it explains, so it is left
 # tracked on purpose.
 DRIVER_IGNORED = ("/loop-state.json", "/loop-state.json.tmp",
+                  "/goal-state.json", "/goal-state.json.tmp",
+                  "/strategy.json",                   # 8.4.0-preview
                   "/events.jsonl", "journal/traces/",
                   # 8.2.4: the machine verdict is the driver's to read
                   # and delete, never history. Tracked, its deletion
@@ -589,8 +658,12 @@ def ensure_gitignore() -> None:
 DIE_HEAD = "LOOP NOT STARTED"
 
 
+LAST_DIE = [""]                  # 8.4.0-preview: why an experiment died
+
+
 def die(msg: str) -> None:
     """Abort loudly. Never degrade to a partial loop silently."""
+    LAST_DIE[0] = msg
     print(f"\n!! {DIE_HEAD}\n{msg}\n", file=sys.stderr)
     sys.exit(1)
 
@@ -654,7 +727,7 @@ TEMPLATE_SKIP = {".claude/settings.json", ".claude/settings.local.json",
 def framework_version() -> str:
     """The version in CLAUDE.md's title line, or "?"."""
     try:
-        m = re.search(r"\(CDD\)\s+(\d+\.\d+(?:\.\d+)?)",
+        m = re.search(r"\(CDD\)\s+(\d+\.\d+(?:\.\d+)?(?:-[\w.]+)?)",
                       (ROOT / "CLAUDE.md").read_text())
         return m.group(1) if m else "?"
     except OSError:
@@ -891,7 +964,7 @@ def machinery() -> None:
     bad = project_cfg_problems()
     if bad:
         die(".claude/cdd.json is not usable:\n  - " + "\n  - ".join(bad))
-    in_use = backends_in_use(load(GOAL, {}) or {})
+    in_use = backends_in_use(experiment_cfg())
     if "claude" in in_use:
         require_cli()
     for backend in in_use:
@@ -991,11 +1064,21 @@ def probe_problems(c: dict, where: str) -> list:
 
 
 def validate_goal(cfg: dict) -> None:
+    """Die on an unusable experiment contract (used by `check`)."""
+    problems = contract_problems(cfg)
+    if problems:
+        die("Experiment.md's Contract is not usable:\n  - "
+            + "\n  - ".join(problems))
+
+
+def contract_problems(cfg: dict) -> list:
     """A loop with no machine-checkable criteria cannot know it is done.
 
-    goal.json is a MACHINE MIRROR of Goal.md, written by the [loop] Ask
-    phase and audited by the Evaluator's contract review (Faithful?).
-    The driver only checks that it is well-formed -- never what it means.
+    8.4.0-preview: this is the EXPERIMENT contract (Experiment.md's
+    Contract block, written by the Strategist and audited by the
+    Evaluator's contract review). The driver only checks that it is
+    well-formed -- never what it means. Returned, not fatal: a bad
+    contract goes back to the Strategist.
     """
     problems = []
     crit = cfg.get("criteria")
@@ -1088,19 +1171,228 @@ def validate_goal(cfg: dict) -> None:
                     f"effort.{role}: {lvl!r} -- roles are {ROLES} "
                     f"(tiers {MODEL_TIERS}), "
                     f"levels are {EFFORT_LEVELS}")
-    if problems:
-        die("goal.json is not a usable contract:\n  - "
-            + "\n  - ".join(problems))
-    # v8.1.19 (B13): a warning, not a refusal -- the Monitor runs every
-    # few minutes and decided nothing in ~2,600 polls across seven
-    # deployments; one loop paid $26 (39 % of its spend) for 68 HEALTHY
-    # readings from an opus Monitor (JEV loop 5).
-    mon = str((models or {}).get("monitor", ""))
-    if "opus" in mon or "fable" in mon:
-        print(f"!! models.monitor is {mon}: the Monitor is a cheap health "
-              f"check that has never decided anything a haiku could not; "
-              f"an opus-class Monitor cost one loop 39 % of its spend.",
-              file=sys.stderr)
+    return problems
+
+
+GOAL_BUDGET_KEYS = ("max_usd", "max_experiments")
+DIRECTION_HEADING = "## From the direction to this experiment"
+
+
+def goal_problems(g: dict) -> list:
+    """Goal.md's Contract: the human's frozen goal (8.4.0-preview).
+
+    budgets.max_usd and budgets.max_experiments bound the whole chain of
+    experiments; `reached` (optional) is a list of criteria the driver
+    checks after every experiment; `models` names every role.
+    """
+    out = []
+    if not str(g.get("goal", "")).strip():
+        out.append("goal: a one-line title of what you want")
+    b = g.get("budgets")
+    if not isinstance(b, dict):
+        out.append("budgets: missing -- max_usd and max_experiments bound "
+                   "the whole goal")
+    else:
+        for k in GOAL_BUDGET_KEYS:
+            if not is_number(b.get(k)) or b.get(k) <= 0:
+                out.append(f"budgets.{k}: required, a number > 0")
+        for k, v in b.items():
+            if not is_number(v):
+                out.append(f"budgets.{k}: {v!r} is not a number")
+    reached = g.get("reached", [])
+    if not isinstance(reached, list):
+        out.append("reached: a list of criteria, or leave it out")
+    else:
+        for i, c in enumerate(reached):
+            if not isinstance(c, dict) or any(
+                    k not in c for k in ("metric", "op", "value", "source")) \
+                    or c.get("op") not in OPS \
+                    or inside_project(c.get("source", "")) is None:
+                out.append(f"reached[{i}]: needs metric, op ({sorted(OPS)}), "
+                           f"value and a source inside the project")
+    models = g.get("models")
+    if not isinstance(models, dict):
+        out.append("models: name a full model ID per role "
+                   f"({', '.join(ROLES)}), e.g. " + json.dumps(DEFAULT_MODELS))
+    else:
+        for role in list(ROLES) + [t for t in MODEL_TIERS if t in models]:
+            why = model_problem(models.get(role))
+            if why:
+                out.append(f"models.{role}: {why}")
+    return out
+
+
+def goal_constraints() -> str:
+    """Goal.md's `## Constraints` section, for every Generator dispatch.
+
+    8.4.0-preview, found by the T2 toy: a Generator handed one ticket
+    never saw the goal's "decide from runs, never read the harness's
+    source", printed the source, and its whole experiment ended on the
+    breach. A constraint the user set binds every session, so every
+    session that acts is told it.
+    """
+    try:
+        text = GOAL_MD.read_text()
+    except OSError:
+        return ""
+    m = re.search(r"^## Constraints[ \t]*\n(.*?)(?=^## |\Z)", text,
+                  re.M | re.S)
+    body = m.group(1).strip() if m else ""
+    return ("\n\nThe goal's constraints (Goal.md, set by the user -- they "
+            "bind you as much as the ticket does):\n" + body) if body else ""
+
+
+def experiment_problems(text: str, cfg: dict, f: dict) -> list:
+    """What ties an experiment to the north star (8.4.0-preview, A3):
+    the prose section, the 未知 it answers, the findings it builds on."""
+    out = []
+    m = re.search(r"^" + re.escape(DIRECTION_HEADING) + r"[ \t]*\n(.*?)(?=^## |\Z)",
+                  text, re.M | re.S)
+    if not m or len(m.group(1).strip()) < 40:
+        out.append(f"Experiment.md needs a `{DIRECTION_HEADING}` section: "
+                   f"the direction in your own words, what this experiment "
+                   f"answers, and what each outcome would mean")
+    live = {i for sec in ("known", "ruled_out", "open")
+            for i, _ in f.get(sec, [])}
+    ans = cfg.get("answers")
+    if ans == "new":
+        if not str(cfg.get("question", "")).strip():
+            out.append('answers "new" needs a "question": the unknown this '
+                       'experiment adds to Findings and answers')
+    elif ans not in {i for i, _ in f.get("open", [])}:
+        out.append(f"answers: {ans!r} is not an Open entry of Findings.md "
+                   f"(name one, or \"new\" with a \"question\")")
+    built = cfg.get("builds_on", [])
+    if not isinstance(built, list):
+        out.append("builds_on: a list of Findings ids")
+    else:
+        gone = [i for i in built if i not in live]
+        if gone:
+            out.append(f"builds_on: {', '.join(map(str, gone))} not in "
+                       f"Findings.md (or moved to History)")
+    return out
+
+
+# ---------- Findings.md: what the project knows (8.4.0-preview) ---------
+
+FINDINGS_SECTIONS = (("known", "Known", "K"), ("ruled_out", "Ruled out", "X"),
+                     ("open", "Open", "U"), ("history", "History", ""))
+FINDING = re.compile(r"^- ([KXU]\d+)\b\s*(.*)$")
+FINDINGS_HEAD = (
+    "# Findings\n\n_What this project knows now, toward the direction in "
+    "Concept.md. The driver writes this file from each experiment's "
+    "close-out; no session edits it. Ids are permanent. Ruled out is never "
+    "moved: it is what the next experiment must not pay for again._\n")
+
+
+def findings_read() -> dict:
+    """{section: [(id, rest-of-line)]} plus `reviewed` (the date of the
+    last sign-off, from the `Last reviewed:` line)."""
+    d = {k: [] for k, _, _ in FINDINGS_SECTIONS}
+    d["reviewed"] = ""
+    try:
+        text = FINDINGS.read_text()
+    except OSError:
+        return d
+    m = re.search(r"^Last reviewed: (\S+)", text, re.M)
+    d["reviewed"] = m.group(1) if m else ""
+    titles = {t.lower(): k for k, t, _ in FINDINGS_SECTIONS}
+    sec = None
+    for line in text.splitlines():
+        h = re.match(r"^## (.+?)\s*$", line)
+        if h:
+            sec = titles.get(h.group(1).lower())
+            continue
+        f = FINDING.match(line)
+        if sec and f:
+            d[sec].append((f.group(1), f.group(2)))
+    return d
+
+
+def findings_write(d: dict) -> None:
+    out = [FINDINGS_HEAD.rstrip("\n"), ""]
+    if d.get("reviewed"):
+        out += [f"Last reviewed: {d['reviewed']}", ""]
+    for k, title, _ in FINDINGS_SECTIONS:
+        out += [f"## {title}", ""]
+        out += [f"- {i} {rest}" for i, rest in d.get(k, [])]
+        if d.get(k):
+            out.append("")
+    FINDINGS.write_text("\n".join(out).rstrip() + "\n")
+
+
+def findings_next_id(d: dict, prefix: str) -> str:
+    nums = [int(i[1:]) for k, _, _ in FINDINGS_SECTIONS for i, _ in d[k]
+            if i[0] == prefix]
+    return f"{prefix}{max(nums, default=0) + 1}"
+
+
+def findings_add(d: dict, section: str, text: str, source: str) -> str:
+    """Append one entry; returns its id ("" when the text is already
+    there, so a repeated backlog line does not become a second entry)."""
+    prefix = dict((k, p) for k, _, p in FINDINGS_SECTIONS)[section]
+    text = " ".join(str(text).split())
+    if not text or any(text in rest for k, _, _ in FINDINGS_SECTIONS
+                       for _, rest in d[k]):
+        return ""
+    fid = findings_next_id(d, prefix)
+    d[section].append((fid, f"{text} — source: {source}, {now()[:10]}"))
+    return fid
+
+
+def findings_move(d: dict, fid: str, note: str) -> bool:
+    """Move an entry to History with `note`. Ruled out never moves."""
+    for k in ("known", "open"):
+        for j, (i, rest) in enumerate(d[k]):
+            if i == fid:
+                d[k].pop(j)
+                d["history"].append((i, f"{rest} → {note}"))
+                return True
+    return False
+
+
+def apply_findings(delta, source: str) -> list:
+    """Apply a close-out Evaluator's draft (D5). Returns what was done,
+    one line each, for the commit and the digest. The driver assigns the
+    ids; an id the draft names that is not live is skipped and said so.
+
+    delta = {"add": [{"section": known|ruled_out|open, "text": ...}],
+             "supersede": [{"id": ..., "why": ...}],
+             "answer": {"id": "U3", "status": answered|partial|unanswered,
+                        "how": ...}}
+    """
+    if not isinstance(delta, dict):
+        return ["(no findings draft)"]
+    d = findings_read()
+    done = []
+    for a in delta.get("add") or []:
+        if isinstance(a, dict) and a.get("section") in ("known", "ruled_out",
+                                                        "open"):
+            fid = findings_add(d, a["section"], a.get("text", ""), source)
+            if fid:
+                done.append(f"+{fid}")
+    for s_ in delta.get("supersede") or []:
+        if isinstance(s_, dict):
+            ok = findings_move(d, str(s_.get("id")),
+                               f"superseded ({source}): {s_.get('why', '')}")
+            done.append(f"{s_.get('id')}→History" if ok
+                        else f"(skipped {s_.get('id')}: not Known/Open)")
+    ans = delta.get("answer")
+    if isinstance(ans, dict) and ans.get("id"):
+        how = " ".join(str(ans.get("how", "")).split())
+        if ans.get("status") == "answered":
+            ok = findings_move(d, str(ans["id"]),
+                               f"answered ({source}): {how}")
+            done.append(f"{ans['id']} answered" if ok
+                        else f"(answer for {ans['id']}: not Open)")
+        else:
+            for j, (i, rest) in enumerate(d["open"]):
+                if i == ans["id"]:
+                    d["open"][j] = (i, f"{rest} [{source}: "
+                                       f"{ans.get('status', '?')}: {how}]")
+                    done.append(f"{i} {ans.get('status', '?')}")
+    findings_write(d)
+    return done
 
 
 # ---------- gate 3: preflight (environment preconditions) -------------
@@ -1121,7 +1413,7 @@ def preflight(cfg: dict, resume: bool = False) -> None:
     checks = cfg.get("preflight", [])
     if not checks:
         event("preflight_none",
-              detail="Goal.md declared no preconditions")
+              detail="the experiment contract declared no preconditions")
         return
     failed = []
     for c in checks:
@@ -1285,7 +1577,8 @@ def notify_gap() -> str:
     if NOTIFY.exists():
         return ""
     return ("no push configured -- copy .claude/driver/notify.sh.example "
-            "to notify.sh, or nothing will tell you a gate opened")
+            "to notify.sh, or nothing will tell you an experiment ended, "
+            "the goal finished, or the machine stopped")
 
 
 # ---------- isolation --------------------------------------------------
@@ -1428,7 +1721,7 @@ def claude(st: dict, role: str, prompt: str, boundary: str = "",
     merge: with a single writer, `save(STATE, st)` from anywhere is
     consistent and no field needs special monotonic semantics.
     """
-    cfg = load(GOAL, {})
+    cfg = experiment_cfg()
     key, model, effort = session_choice(cfg, role, tier)   # 8.2.1
     sys_prompt = (AGENTS / f"cdd-{role}.md").read_text()
     env = {**os.environ, "CDD_ROLE": role, "CDD_BOUNDARY": boundary}
@@ -1452,7 +1745,8 @@ def claude(st: dict, role: str, prompt: str, boundary: str = "",
         # session could pass it by any amount. The CLI checks at turn
         # boundaries; a session that hits it returns `error_max_budget_usd`
         # (see _dispatch_twice, and cli_contract.sh for the shape).
-        cap = cfg.get("budgets", {}).get("max_usd")
+        cap = (goal_cfg() if st.get("kind") == "goal"
+               else cfg).get("budgets", {}).get("max_usd")
         if is_number(cap):
             left = max(0.01, cap - st.get("spent_usd", 0.0))
             cmd += ["--max-budget-usd", f"{left:.2f}"]
@@ -1475,7 +1769,7 @@ def claude(st: dict, role: str, prompt: str, boundary: str = "",
     t0 = time.time()
     st["session_running"] = {"role": role, "model": model,
                              "effort": effort, "started_epoch": t0}
-    save(STATE, st)
+    save(state_file(st), st)
     denials_before = denials_seen()
     # v8.1.19: a connectivity death is a WAIT, not an attempt. The
     # one-shot re-dispatch below bridges a sub-minute blip; a 37-minute
@@ -1493,7 +1787,8 @@ def claude(st: dict, role: str, prompt: str, boundary: str = "",
         if out is not None or not CONNECTIVITY.search(why):
             break
         cap_min = {**(project_cfg().get("budgets") or {}),
-                   **load(GOAL, {}).get("budgets", {})}.get(
+                   **(goal_cfg().get("budgets") or {}),
+                   **(experiment_cfg().get("budgets") or {})}.get(
             "max_network_wait_min", MAX_NETWORK_WAIT_MIN)
         if waited_from is None:
             waited_from = time.time()
@@ -1556,11 +1851,11 @@ def claude(st: dict, role: str, prompt: str, boundary: str = "",
               detail=f"{role}: {len(new_denials)} authority denial(s) -- "
                      f"{quoted}")
     if out is None:
-        save(STATE, st)
+        save(state_file(st), st)
         return getattr(r, "stdout", "") or ""
     st["spent_usd"] = round(st.get("spent_usd", 0.0)
                             + out.get("total_cost_usd", 0.0), 4)
-    save(STATE, st)          # safe now: the same dict every caller holds
+    save(state_file(st), st)   # the same dict every caller holds
     return out.get("result", "")
 
 
@@ -1581,10 +1876,7 @@ BUDGET_EXHAUSTED = "error_max_budget_usd"
 # line is text inside a system prompt under `claude -p`, so it limited
 # nothing. Only the Monitor is listed: it reads a log tail and answers,
 # and every other role's writes are the hook's to decide.
-DISALLOWED_TOOLS = {
-    "monitor": "Write Edit MultiEdit NotebookEdit Agent Task "
-               "WebFetch WebSearch",
-}
+DISALLOWED_TOOLS = {}            # 8.4.0-preview: the read-only Monitor is gone
 
 
 def other_cli(backend: str, model: str, effort: str, role: str,
@@ -1602,14 +1894,10 @@ def other_cli(backend: str, model: str, effort: str, role: str,
     if backend == "cursor":
         cmd = ["agent", "-p", "--output-format", "json", "--force",
                "--trust", "--sandbox", "disabled", "--model", model]
-        if role == "monitor":
-            cmd += ["--mode", "ask"]
         return cmd, prompt
     cmd = ["agy", "--input-format", "stream-json", "--output-format",
            "stream-json", "--dangerously-skip-permissions",
            "--model", model, "--effort", effort]
-    if role == "monitor":
-        cmd += ["--mode", "plan"]
     return cmd, json.dumps({"event": "user", "message": {
         "role": "user", "content": prompt}}) + "\n"
 
@@ -2193,7 +2481,7 @@ def clock_start(st: dict) -> None:
     """
     st["run_hours"] = wall_hours(st, live=False)
     st["run_epoch"] = time.time()
-    save(STATE, st)
+    save(state_file(st), st)
 
 
 def clock_stop(st: dict) -> None:
@@ -2201,7 +2489,7 @@ def clock_stop(st: dict) -> None:
     if st.get("run_epoch"):
         st["run_hours"] = wall_hours(st)
         st["run_epoch"] = None
-        save(STATE, st)
+        save(state_file(st), st)
 
 
 def is_number(v) -> bool:
@@ -2246,7 +2534,6 @@ def budget_exceeded(st: dict, cfg: dict) -> str:
 
 # ---------- gates ------------------------------------------------------
 
-GATE_REMIND_SECONDS = 4 * 3600
 
 
 def pause_flag() -> Path:
@@ -2487,88 +2774,31 @@ def overview_lines(arch_text: str) -> int:
     return sum(1 for l in m.group(1).splitlines() if l.strip())
 
 
-def wait_approval(st: dict, name: str, detail: str) -> None:
-    """Block until the named gate is approved.
+def auto_gate(st: dict, name: str) -> bool:
+    """The plan and replan gates, with nobody at them (8.4.0-preview, D3).
 
-    v8.1.1: publishes WHICH gate is pending, so `approve` can target it
-    and a premature `approve` can be told that nothing is waiting.
-
-    v8.1.17: re-emits `approval_waiting` every GATE_REMIND_SECONDS. One
-    push at open is one push; a plan gate outlasted a 24.6 h GPU rental
-    with the driver silent the whole time (journal/from-agentrl-retro-
-    20260918.md, problem 8). event() is what notify.sh hangs off, so the
-    reminder reaches the phone without a second plumbing path.
+    The human's effort goes to the front discussion and the final
+    evaluation, nowhere in between. A gate clears itself when the
+    contract review said OK and left no line only the goal's owner could
+    settle. Otherwise the experiment ENDS -- it does not wait: a CRITERIA
+    CONCERN or an OPEN ASSUMPTION is a defect in a contract the
+    Strategist wrote, and the close-out files it in Findings for the next
+    experiment.
     """
-    APPROVALS.mkdir(exist_ok=True)
-    flag = APPROVALS / f"{name}.approved"
-    if flag.exists():
-        flag.unlink()
-    st["pending_gate"] = name
-    clock_stop(st)             # v8.1.7: a human is not driver runtime
-    save(STATE, st)
-    event("approval_request", gate=name, detail=detail)
-    concerns = gate_concerns() if name in ("plan", "replan") else []
-    if concerns:
-        # 8.1.21: a separate event, so a delegation rule can wait for a
-        # human on exactly these gates and auto-approve the rest.
-        event("approval_needs_human", gate=name,
-              detail="; ".join(concerns))
-        detail += ("\n  Evaluation.md leaves these to YOU:\n    "
-                   + "\n    ".join(concerns))
-    gap = notify_gap()
-    # v8.1.4: print WHERE. The loop runs in a worktree, so Plan.md is not
-    # in the tree the user typed `start` in, and this banner -- whose one
-    # job is to make a human act -- used to name no path at all
-    # (journal/feedback-inbox.md 2026-07-30 item 4).
-    print(f"\n== HUMAN GATE [{name}] ==\n{detail}\n"
-          f"  read     {ROOT / 'Plan.md'}\n"
-          f"  approve  python3 .claude/driver/loop.py approve\n"
-          f"           (from any tree of this repo; or write "
-          f"{flag} from the control tower)\n"
-          + (f"!! {gap}\n" if gap else ""))
-    opened = time.time()
-    reminded = 0
-    # 8.3.0: `.claude/cdd.json` "gate_remind_hours" overrides the 4 h
-    h = project_cfg().get("gate_remind_hours")
-    every = h * 3600 if is_number(h) and h > 0 else GATE_REMIND_SECONDS
-    while not flag.exists():
-        time.sleep(2)          # v8.1.2: 15s made a phone approve feel
-                               # broken; this is a stat() call
-        waited = time.time() - opened
-        if waited // every > reminded:
-            reminded = int(waited // every)
-            event("approval_waiting", gate=name,
-                  detail=f"gate {name} has waited {waited / 3600:.1f}h "
-                         f"-- {detail}")
-    flag.unlink()
-    st["pending_gate"] = None
-    # 8.3.2: the gate's own wait, apart from the time the driver was
-    # simply down -- the journal's "waiting on a human" lumped the two.
-    waited_h = (time.time() - opened) / 3600
-    st["gate_hours"] = round(st.get("gate_hours", 0.0) + waited_h, 3)
-    clock_start(st)                        # the driver is working again
-    save(STATE, st)
-    # detail, not just gate=: the console line and every events.jsonl
-    # reader print `detail`, so this used to render as a bare
-    # "approved:" -- the one event confirming a human acted named
-    # nothing (journal/retro-20260731-toy-816.md, problem 1, minor).
+    concerns = gate_concerns()
+    review = str(st.get("contract", ""))
+    if concerns or not review.startswith("OK"):
+        why = ("; ".join(concerns) if concerns
+               else f"the contract review did not say OK ({review[:200]})")
+        event("escalate", detail=f"{name} gate: {why[:600]} -- this "
+                                 f"experiment ends; the close-out files it",
+              escalation="defect")
+        return False
     event("approved", gate=name,
-          detail=f"gate {name} after {waited_h:.1f}h")
+          detail=f"gate {name} cleared itself: contract review {review}")
+    return True
 
 
-# ---------- trials (experiment goals) ----------------------------------
-
-# v8.1.17: the stall decision leaves the model. Five healthy trials in
-# one deployment were killed on a Monitor `stall` verdict -- train-v2
-# twice, v8d twice (~1.5 h lost), v8e once -- and the deployment patched
-# its driver for it three times in three days, converging on exactly
-# this: the driver measures last-write time against the Profile's
-# `stall_min`, and a `stall` the driver cannot confirm is overruled
-# (journal/from-agentrl-retro-20260918.md, problem 1 / rec 1). Two keys
-# are read off the Monitor Profile: `stall_min: N` (minutes) and
-# `writes: <path>[, <path>]` (files or directories the trial writes as
-# it progresses -- checkpoints, metrics, a store). Without `stall_min`
-# the driver never kills on stall, whatever the Monitor says.
 STALL_MIN = re.compile(r"stall_min\s*[:=]\s*(\d+)", re.I)
 STALL_WRITES = re.compile(r"writes\s*[:=]\s*([^\n]+)", re.I)
 
@@ -2583,6 +2813,20 @@ def stall_profile(profile: str):
 
 
 DEADLINE_MIN = re.compile(r"(\d+(?:\.\d+)?)\s*min", re.I)
+
+
+KILL_ON = re.compile(r"kill_on\s*[:=]\s*(.+)", re.I)
+
+
+def kill_signatures(profile: str) -> list:
+    """`kill_on: <string>[, <string>]` in a Monitor Profile: text whose
+    appearance in the trial log is a crash-class failure (8.4.0-preview).
+    Backticks and quotes around each entry are stripped."""
+    out = []
+    for m in KILL_ON.finditer(profile or ""):
+        out += [x.strip().strip("`'\"").strip()
+                for x in m.group(1).split(",")]
+    return [x for x in out if x]
 
 
 def deadline_minutes(body: str):
@@ -2862,8 +3106,6 @@ def run_trial(tid: str, body: str, st: dict, cfg: dict,
         # verdicts, and a kill whose quoted evidence appeared in a window
         # a prior poll returned HEALTHY on is overruled by the driver --
         # that line was already judged normal for this run.
-        ok_lines = set()           # lines of every HEALTHY-judged window
-        history = []               # last three Monitor verdicts
         while proc.poll() is None:
             time.sleep(min(interval, 60))
             if proc.poll() is None:       # not an exited trial's 0 %
@@ -2903,84 +3145,30 @@ def run_trial(tid: str, body: str, st: dict, cfg: dict,
                 event("deadline_exceeded",
                       detail=f"{tid}: {elapsed_min:.0f} min elapsed against "
                              f"a Deadline of {deadline:.0f} min (x1.5 = "
-                             f"{1.5 * deadline:.0f}). Not a kill: the "
-                             f"Monitor is told; the next Deadline is "
-                             f"sized from this run.")
-            rep = claude(st, "monitor",
-                         f"Monitor Profile:\n{profile}\n\n"
-                         + (f"Deadline (Planner's arithmetic): {deadline:.0f} "
-                            f"min; elapsed {elapsed_min:.0f} min. Over the "
-                            f"deadline is NOT by itself a failure.\n\n"
-                            if deadline else "") +
-                         f"Driver-measured: the last write to the trial "
-                         f"log or its declared `writes:` paths was "
-                         f"{idle_min:.0f} min ago; stall_min is "
-                         f"{stall_min if stall_min is not None else 'not declared'}. "
-                         f"Stall is decided by the driver from that clock, "
-                         f"never by you.\n\n"
-                         f"Your previous verdicts on this trial (oldest "
-                         f"first): {json.dumps(history) if history else 'none yet'}"
-                         f"\n\nTrial log tail:\n{tail}\n\nClassify per "
-                         f"your instructions. Output ONLY the JSON.")
-            m = re.search(r"\{.*\}", rep, re.S)
-            try:
-                status = json.loads(m.group(0)) if m else {}
-            except json.JSONDecodeError:
-                status = {}
-            if status.get("status") not in ("HEALTHY", "INTERVENE",
-                                            "KILL_ESCALATE"):
-                # 8.2.2: a reply the driver cannot read is not a
-                # verdict. It was coerced to HEALTHY, so its window
-                # joined `ok_lines` and could overrule a later, real
-                # kill. The driver's own clocks still apply below.
-                event("monitor_unparsed", detail=" ".join(
-                    str(rep).split())[:160] or "(empty reply)")
-                status = {"status": "UNPARSED", "signature": "none"}
-            evidence = str(status.get("evidence", "")).strip()
-            if status["status"] != "HEALTHY" and len(evidence) >= 12 \
-                    and any(evidence in ln or ln in evidence
-                            for ln in ok_lines):
-                event("monitor_overruled",
-                      detail=f"{status['status']} on a line a prior poll "
-                             f"judged HEALTHY: {evidence[:160]}")
-                status = {"status": "HEALTHY", "signature": "none",
-                          "evidence": "overruled: " + evidence[:120]}
-            # v8.1.17: a `stall` the driver's clock does not confirm is
-            # overruled; a stall it does confirm is raised even if the
-            # Monitor read HEALTHY. The Monitor may report; it never
-            # decides this one.
-            sig = str(status.get("signature", "")).lower()
-            if status["status"] != "HEALTHY" and "stall" in sig \
-                    and not stalled:
-                event("monitor_overruled",
-                      detail=f"stall verdict while the last write was "
-                             f"{idle_min:.0f} min ago (stall_min "
-                             + (f"{stall_min})" if stall_min is not None
-                                else "not declared in the Profile -- the "
-                                     "driver never kills on stall "
-                                     "without it)"))
-                status = {"status": "HEALTHY", "signature": "none",
-                          "evidence": "overruled: " + evidence[:120]}
-            elif stalled and status["status"] in ("HEALTHY", "UNPARSED"):
+                             f"{1.5 * deadline:.0f}). Not a kill; the "
+                             f"next Deadline is sized from this run.")
+            # 8.4.0-preview (S1): no LLM Monitor. ~2,600 polls across
+            # seven deployments, 331 in one and 503 in another, decided
+            # nothing a trial's exit code or the stall clock did not
+            # (journal/retro-20261015-cross-project.md S4; opd-pipe and
+            # tauJudgeExp retros). The driver kills on what it can
+            # measure: the stall clock, and a `kill_on:` string from the
+            # Profile appearing in the log tail.
+            hit = next((k for k in kill_signatures(profile) if k in tail),
+                       None)
+            if stalled:
                 status = {"status": "INTERVENE", "signature": "stall",
                           "evidence": f"driver: no write to the trial log "
                                       f"or declared paths for "
                                       f"{idle_min:.0f} min "
                                       f"(stall_min {stall_min})"}
-            if status["status"] == "HEALTHY":
-                ok_lines.update(ln.strip() for ln in tail.splitlines()
-                                if len(ln.strip()) >= 12)
-            history = (history + [{"status": status["status"],
-                                   "signature": status.get("signature"),
-                                   "evidence": evidence[:160]}])[-3:]
-            event("monitor", detail=status.get("status"),
-                  signature=status.get("signature"))
-            if status["status"] == "KILL_ESCALATE":
-                kill_trial(proc, kill_grace(cfg))
-                bill()
-                event("escalate", detail="monitor: "
-                      + status.get("evidence", ""))
-                return False
+            elif hit:
+                status = {"status": "INTERVENE", "signature": hit,
+                          "evidence": f"kill_on `{hit}` in the log tail"}
+            else:
+                status = {"status": "HEALTHY", "signature": "none"}
+            event("monitor", detail=status["status"],
+                  signature=status["signature"])
             if status["status"] == "INTERVENE":
                 interventions += 1
                 kill_trial(proc, kill_grace(cfg))
@@ -3040,8 +3228,10 @@ def phase_plan(cfg: dict, st: dict, replan_reason: str = "") -> None:
     ledger = LEDGER.read_text() if LEDGER.exists() else "(empty)"
     ev = (ROOT / "Evaluation.md")
     prompt = (
-        f"Read Goal.md and plan per your instructions and the mode "
-        f"skill for goal type '{cfg.get('type', 'modify')}'.\n"
+        f"Read Experiment.md (this experiment's contract: what it answers, "
+        f"what each outcome means, its criteria) and Goal.md (the goal it "
+        f"serves), then plan per your instructions and the mode skill for "
+        f"type '{cfg.get('type', 'modify')}'.\n"
         f"Trial ledger so far:\n{ledger}\n"
         + (f"\nThis is a REPLAN. Latest Evaluation.md:\n"
            f"{ev.read_text() if ev.exists() else '(none on disk)'}\n"
@@ -3194,9 +3384,12 @@ def phase_contract_review(cfg: dict, st: dict) -> None:
                 if revision:
                     st["review_rounds"] = st.get("review_rounds", 0) + 1
                 evaluator_verdict(
-                    st, "Mode 1 -- contract review. Read Plan.md, Goal.md, "
-                        "goal.json, and the Architecture Overview. Audit "
-                        "per your instructions; write Evaluation.md and "
+                    st, "Mode 1 -- contract review. Read Experiment.md (the "
+                        "Strategist's contract under review: its `## From "
+                        "the direction to this experiment` section and its "
+                        "`## Contract` block), Plan.md, Goal.md, Findings.md "
+                        "and the Architecture Overview. Audit per your "
+                        "instructions; write Evaluation.md and "
                         "verdict.json.")
                 # v8.1: fail-CLOSED. A missing or corrupt verdict from a
                 # safety pre-gate used to default to "OK", which silently
@@ -3242,11 +3435,10 @@ def phase_contract_review(cfg: dict, st: dict) -> None:
             event("escalate", detail=(
                 f"contract review has been re-bought {bought} times after "
                 f"a REVISE in this loop, across {st.get('replans', 0)} "
-                f"replan(s) (cap {cap_rounds}). Each paid round:\n  "
-                f"{rounds}\nIf the REVISE lines dispute Goal.md, fix the "
-                f"Goal and start a fresh loop; if they dispute the plan, "
-                f"raise budgets.max_review_rounds in the worktree's "
-                f"goal.json and restart."))
+                f"replan(s) (budgets.max_review_rounds {cap_rounds}). "
+                f"Each paid round:\n  "
+                f"{rounds}\nThe experiment ends; its close-out files what the "
+                f"REVISE lines disputed."))
             save(STATE, st)
             sys.exit(1)
         event("contract_revise", detail=f"round {revision + 1}")
@@ -3276,7 +3468,7 @@ def reload_budgets(cfg: dict) -> None:
     contract and stay frozen (loop-protocol.md section 4), so this
     deliberately copies one key and not the object.
     """
-    fresh = load(GOAL, None)
+    fresh = read_contract(EXPERIMENT)
     if not isinstance(fresh, dict):
         return                            # corrupt/absent: keep the caps
     b = fresh.get("budgets")
@@ -3316,7 +3508,7 @@ def reload_criteria(cfg: dict) -> None:
     journal shows the contract that actually ran. A malformed amendment
     is refused (fail-closed) and the loaded criteria stand.
     """
-    fresh = load(GOAL, None)
+    fresh = read_contract(EXPERIMENT)
     if not isinstance(fresh, dict) or "criteria" not in fresh:
         return
     new, old = fresh["criteria"], cfg.get("criteria", [])
@@ -3336,13 +3528,13 @@ def reload_criteria(cfg: dict) -> None:
                 bad += probe_problems(c, f"criteria[{i}]")      # 8.2.4
     if bad:
         event("criteria_amendment_refused",
-              detail="goal.json criteria changed at the gate but are "
+              detail="Experiment.md criteria changed at the gate but are "
                      "malformed; the loaded criteria stand -- "
                      + "; ".join(bad))
         return
     cfg["criteria"] = new
     event("criteria_amended",
-          detail="goal.json criteria amended at the gate: "
+          detail="Experiment.md criteria amended at the gate: "
                  + "; ".join(criteria_diff(old, new)))
 
 
@@ -3454,7 +3646,7 @@ def adjudicate_stop(st: dict, tid: str, tail: str, cap: int = 0,
         what = (f"Mode 3 -- retry-cap adjudication. The Generator's "
                 f"{cap} attempts on ticket '{tid}' were ALL rejected. "
                 f"The ledger's verdicts for it, oldest first:\n\n{tail}"
-                f"\n\nRead Plan.md, Goal.md, goal.json, the trial ledger "
+                f"\n\nRead Plan.md, Experiment.md, Goal.md, the trial ledger "
                 f"and `git log` per your instructions, and decide "
                 f"whether the attempts are converging on a real defect "
                 f"or circling. verdict.json's verdict MUST be one of: "
@@ -3462,7 +3654,7 @@ def adjudicate_stop(st: dict, tid: str, tail: str, cap: int = 0,
                 f"fix it), RETRY (the attempts are converging and ONE "
                 f"more is warranted -- say exactly what it must do "
                 f"differently; this is granted once), or ESCALATE (the "
-                f"defect implicates Goal.md/goal.json, authority, or "
+                f"defect implicates Experiment.md/Goal.md, authority, or "
                 f"anything no replan can fix). Write Evaluation.md and "
                 f"verdict.json.")
         fallback = (f"generator failed after {cap} attempts -- and the "
@@ -3470,13 +3662,13 @@ def adjudicate_stop(st: dict, tid: str, tail: str, cap: int = 0,
     else:
         what = (f"Mode 3 -- stop adjudication. The Generator stopped on "
                 f"ticket '{tid}' and reported:\n\n{tail}\n\n"
-                f"Read Plan.md, Goal.md, goal.json and the trial ledger "
+                f"Read Plan.md, Experiment.md, Goal.md and the trial ledger "
                 f"per your instructions, and decide where the defect "
                 f"lives. verdict.json's verdict MUST be one of: REPLAN "
                 f"(the plan is defective and a fresh plan could fix it), "
                 f"RETRY (the plan is executable as written and the "
                 f"Generator misread it -- say exactly what it missed), "
-                f"or ESCALATE (the defect implicates Goal.md/goal.json, "
+                f"or ESCALATE (the defect implicates Experiment.md/Goal.md, "
                 f"authority, or anything no replan can fix). Write "
                 f"Evaluation.md and verdict.json.")
         fallback = (f"generator stopped: {tail} -- and the stop "
@@ -3490,14 +3682,14 @@ def adjudicate_stop(st: dict, tid: str, tail: str, cap: int = 0,
                 f"ticket '{tid}' did not complete on {cap} consecutive "
                 f"attempts with an IDENTICAL launch config, so relaunching "
                 f"bought nothing. The failures, oldest first:\n\n{tail}\n\n"
-                f"Read Plan.md, Goal.md, goal.json, the trial ledger and "
+                f"Read Plan.md, Experiment.md, Goal.md, the trial ledger and "
                 f"the trial logs per your instructions, and decide where "
                 f"the defect lives. verdict.json's verdict MUST be one of: "
                 f"REPLAN (the Trial line, its config or the environment "
                 f"it assumes is defective and a fresh plan could fix it), "
                 f"RETRY (the deaths are plausibly nondeterministic and ONE "
                 f"more identical launch is warranted -- granted once), or "
-                f"ESCALATE (the defect implicates Goal.md/goal.json, the "
+                f"ESCALATE (the defect implicates Experiment.md/Goal.md, the "
                 f"host, or anything no replan can fix). Write "
                 f"Evaluation.md and verdict.json.")
         fallback = (f"trial did not complete {cap} times -- and the "
@@ -3732,7 +3924,7 @@ def phase_iterate(cfg: dict, st: dict) -> None:
                          f"Contract's FIRST run, before you implement, "
                          f"to it; on a ticket with a Test Contract the "
                          f"output gate requires it." + prior
-                         + carry_text(st),
+                         + carry_text(st) + goal_constraints(),
                          boundary_arg(body))
             wrote_nothing = tree_fingerprint() == before
             if st.get("session_died"):
@@ -3901,7 +4093,7 @@ def phase_iterate(cfg: dict, st: dict) -> None:
                     evaluator_verdict(
                         st, "Mode 2 -- evaluation. Audit the latest work "
                            f"for ticket '{tid}' against Plan.md and "
-                           "Goal.md per your instructions. The diff is "
+                           "Experiment.md per your instructions. The diff is "
                            "`git diff HEAD`. You MUST execute, not just "
                            "read: run the tests and the Run Command and "
                            "paste their real output as evidence."
@@ -4043,8 +4235,8 @@ def phase_iterate(cfg: dict, st: dict) -> None:
             save(STATE, st)
             phase_plan(cfg, st, v.get("reason", ""))
             phase_contract_review(cfg, st)
-            wait_approval(st, "replan", f"Replan #{st['replans']}: "
-                          + str(v.get("reason", "")) + concept_oversize())
+            if not auto_gate(st, "replan"):
+                return
             gate_cleared(cfg, st, f"replan #{st['replans']} approved")
             st["phase"] = "iterate"
             save(STATE, st)
@@ -4085,7 +4277,7 @@ def phase_final(cfg: dict, st: dict) -> None:
     v = load(VERDICT, {})
     absorb_carry(st, v, "final audit")          # 8.2.6: resolved, backlog
     if v.get("verdict") == "PASS":
-        event("goal_reached", detail=v.get("reason", ""),
+        event("experiment_passed", detail=v.get("reason", ""),
               evidence=v.get("evidence", []))
         st["phase"] = "done"
     else:
@@ -4097,13 +4289,9 @@ def phase_final(cfg: dict, st: dict) -> None:
 
 # ---------- the loop's own record --------------------------------------
 
-FEEDBACK_BLOCK = """## Feedback (filled by user)
-- Rating: [good | ok | bad]
-- Filled by: [user | operator under delegation]
-- User's words (verbatim + date, or "none given"):
-- What went well:
-- Instruction(s) not followed:
-- Notes:
+FEEDBACK_BLOCK = """## Sign-off
+Experiments are not signed off one by one: the goal is, in its final
+evaluation packet (journal/goal-*.md).
 """
 
 
@@ -4112,29 +4300,6 @@ def journal_path(cfg: dict, st: dict) -> Path:
         or "00000000000000"
     return (ROOT / "journal" /
             f"{stamp[:8]}-{stamp[8:14]}-{cfg.get('type', 'loop')}.md")
-
-
-FEEDBACK_HEADING = re.compile(r"^## Feedback\b.*$", re.M)
-
-
-def feedback_block(text: str) -> str:
-    """The user's `## Feedback` block of an existing record, or the
-    template when there is none.
-
-    v8.1.17. This used to be `"## Feedback" + text.split("## Feedback",
-    1)[1]` -- and the record's own header sentence says "Only the
-    `## Feedback` block survives a rewrite", so the split landed on the
-    HEADER, not the heading, and everything after it (the whole previous
-    record) was carried over as the user's block. Every rewrite nested
-    the last one: 22 deployed files carried 53 `## Request` sections,
-    and one operator, finding the first `## Feedback` in the file, wrote
-    the rating into the header sentence (journal/from-agentrl-retro-
-    20260918.md, problem 7c/7d). The heading is a LINE, so it is matched
-    as one; and the LAST match wins, which is what heals a record the
-    old code already nested -- the innermost block is the real one.
-    """
-    heads = list(FEEDBACK_HEADING.finditer(text))
-    return text[heads[-1].start():] if heads else FEEDBACK_BLOCK
 
 
 def time_lines(st: dict, hours: float, cal: float) -> list:
@@ -4185,8 +4350,7 @@ def write_journal(cfg: dict, st: dict) -> Path:
     """
     path = journal_path(cfg, st)
     path.parent.mkdir(parents=True, exist_ok=True)
-    feedback = feedback_block(path.read_text()) if path.exists() \
-        else FEEDBACK_BLOCK
+    feedback = FEEDBACK_BLOCK        # 8.4.0-preview: the goal is signed off
 
     rows = []
     if LEDGER.exists():
@@ -4223,7 +4387,7 @@ def write_journal(cfg: dict, st: dict) -> Path:
     # (NVFP4 L5, L11; journal/retro-20261015-cross-project.md, C1).
     notable = ("escalate", "replan", "regression", "no_op_session",
                "first_green", "trial_killed", "commit_failed",
-               "plan_rejected", "goal_reached", "session_died",
+               "plan_rejected", "experiment_passed", "session_died",
                "hook_denials", "stop_adjudicated", "trial_failed",
                "contract_review_halted", "monitor_overruled",
                "output_gate", "note", "approval_waiting", "wip_committed",
@@ -4253,7 +4417,7 @@ def write_journal(cfg: dict, st: dict) -> Path:
         evs.append(f"- {when} **session_died** — {detail}")
     # v8.1.19 (C4): what every retro had to count by hand -- Monitor
     # polls and how many said anything, each trial's wall time.
-    polls = non_healthy = overruled = unparsed = 0
+    polls = non_healthy = 0
     esc_kinds = {}                       # 8.2.4
     trials = []
     if EVENTS.exists():
@@ -4265,11 +4429,7 @@ def write_journal(cfg: dict, st: dict) -> Path:
             kind = e.get("event")
             if kind == "monitor":
                 polls += 1
-                non_healthy += str(e.get("detail", "")) in (
-                    "INTERVENE", "KILL_ESCALATE")
-                unparsed += str(e.get("detail", "")) == "UNPARSED"
-            elif kind == "monitor_overruled":
-                overruled += 1
+                non_healthy += str(e.get("detail", "")) == "INTERVENE"
             elif kind == "escalate":
                 k = e.get("escalation") or "unlabelled"
                 esc_kinds[k] = esc_kinds.get(k, 0) + 1
@@ -4318,9 +4478,8 @@ def write_journal(cfg: dict, st: dict) -> Path:
            f"- contract review: {len(st.get('review_log', []))} round(s)"
            f" bought, {st.get('review_rounds', 0)} of them re-reviews"
            f" after a REVISE (cap {b.get('max_review_rounds', MAX_REVIEW_ROUNDS)})",
-           f"- monitor: {polls} poll(s) · {non_healthy} non-HEALTHY ·"
-           f" {overruled} overruled by the driver"
-           + (f" · {unparsed} unparsed" if unparsed else ""),
+           f"- trial checks: {polls} poll(s) · {non_healthy} kill(s) "
+           f"on stall or kill_on",
            f"- escalations: {sum(esc_kinds.values())}"
            + (" (" + " · ".join(f"{k} {n}" for k, n in
                                  sorted(esc_kinds.items())) + ")"
@@ -4360,130 +4519,38 @@ def write_journal(cfg: dict, st: dict) -> Path:
 
 # ---------- close: the loop is not over until it is closed -------------
 
-USER_WORDS_BLANK = re.compile(r"^- User's words[^\n:]*:[ \t]*$", re.M)
-BACKLOG_FILE = "journal/backlog.md"
-BACKLOG_HEAD = """# Backlog
-
-Findings a loop could not act on: an audit's `backlog` lines and the
-carried findings no verdict resolved. The driver appends at `close`.
-The `[loop]` Ask phase reads this file and asks the user about every
-line (into this Goal / drop / keep); delete a line once it is in a Goal
-or dropped. `[retro]` adds the recommendations that have not landed.
-"""
-
-
-def add_to_backlog_file(record: str, goal: str, lines: list) -> None:
-    p = ROOT / BACKLOG_FILE
-    p.parent.mkdir(parents=True, exist_ok=True)
-    text = p.read_text() if p.exists() else BACKLOG_HEAD
-    text = text.rstrip("\n") + "\n\n" + f"## {record} — {goal[:80]}\n" \
-        + "".join(f"- {l}\n" for l in lines)
-    p.write_text(text)
-    print(f"  backlog   {len(lines)} open finding(s) -> {BACKLOG_FILE}")
-
-
 EPHEMERAL = ("Plan.md", "Triage.md", "Evaluation.md", "verdict.json",
-             "goal.json", "Goal.md", "ledger.jsonl", "loop-state.json",
-             "events.jsonl")
+             "Experiment.md", "strategy.json", "ledger.jsonl",
+             "loop-state.json", "events.jsonl")
+# What an experiment leaves in journal/raw/<record>/ (A8: its own spec
+# travels with its record, not into Architecture.md).
+EXPERIMENT_RAW = ("Experiment.md", "Plan.md", "Evaluation.md",
+                  "ledger.jsonl", "events.jsonl")
 
 
-def phase_close(cfg: dict, st: dict, force: bool) -> None:
-    """Summarise, record, and delete the loop's ephemeral artifacts.
-
-    v8.1.6. Four consecutive retros flagged unclosed loops, with the
-    housekeeping REMINDER already in place -- so the missing part was
-    never the reminder. Deleting nine files by hand, from the right
-    tree, is mechanical, and mechanical work belongs to the driver.
-
-    What it deliberately does NOT do: merge or delete the branch, or
-    touch the primary tree. Those are irreversible and are the user's
-    call; they are printed instead.
-    """
-    if not st:
-        die("No loop-state.json in this tree -- nothing to close.")
-    name = ("cdd-" + slug(cfg))[:28].rstrip("-") if cfg.get("goal") else ""
-    if name and sh(f"tmux has-session -t {shlex.quote(name)}"
-                   ).returncode == 0 and not force:
-        die(f"The driver is still running (tmux session '{name}').\n"
-            f"  Stop it first, or close anyway with --force.")
-    if st.get("phase") != "done" and not force:
-        die(f"This loop is in phase '{st.get('phase')}', not 'done'.\n"
-            f"  Closing now discards the state a resume would need.\n"
-            f"  If you finished it by hand, say so: loop.py close --force")
-
-    rec = write_journal(cfg, st)
-    # v8.1.17: a template Feedback block is a refusal, not a warning.
-    # The warning below shipped in 8.1.6 and six of 22 loops in one
-    # deployment still closed on the untouched template -- exactly the
-    # window of continuous delegated running, where the operator closes
-    # loops and the reminder scrolls past (journal/from-agentrl-retro-
-    # 20260918.md, problem 7a). [retro] can only see what the record
-    # holds; a close that proceeds without it is the cheapest place to
-    # stop. One line in your own words is enough. `--force` still
-    # closes, so nothing is locked behind a form.
-    if FEEDBACK_BLOCK.splitlines()[1] in rec.read_text() and not force:
-        die(f"The journal's Feedback block is still the template:\n"
-            f"  {rec.relative_to(ROOT)}\n\n"
-            + FEEDBACK_BLOCK +
-            "\n  Fill it in (one line in your own words is enough --\n"
-            "  [retro] reads it), then run close again; or close --force.")
-    # 8.2.6: the user's own words, or an explicit "none given". 73 of 73
-    # delegated records in two deployments carried none, and three that
-    # promised "the user's own words to be added" never got them
-    # (journal/from-pinchbench-retro-20261201.md, problem 3; maintainer
-    # probe of tauJudgeExp-loop, 2026-12-01). The operator can quote what
-    # the user already said to it; a blank line is the only refusal, so
-    # delegation is never blocked -- the absence just becomes countable.
-    if USER_WORDS_BLANK.search(feedback_block(rec.read_text())) \
-            and not force:
-        die(f"The Feedback block's `User's words` line is blank:\n"
-            f"  {rec.relative_to(ROOT)}\n\n"
-            "  Quote the user verbatim with the date -- something they\n"
-            "  said about this loop, to you or in a note -- or write\n"
-            "  `none given`. Then run close again; or close --force.")
-    left = open_findings(st)
-    if left:
-        add_to_backlog_file(rec.stem, cfg.get("goal", ""), left)
-    ok, crit = check_criteria(cfg)
-    branch = sh("git rev-parse --abbrev-ref HEAD").stdout.strip()
-    print(f"\nclosing: {cfg.get('goal', '(no goal)')}")
-    print(f"  phase     {st.get('phase')}   criteria gate: "
-          f"{'PASS' if ok else 'FAIL'}")
-    for r in crit:
-        print("    " + criteria_line(r))
-    print(f"  journal   {rec.relative_to(ROOT)}")
-    if FEEDBACK_BLOCK.splitlines()[1] in rec.read_text():
-        print("            !! Feedback block is still the template -- "
-              "fill it in; [retro] reads it")
-
-    # v8.1.19 (C5): the two machine records survive the close. The
-    # journal is a PROJECTION of ledger.jsonl + events.jsonl; deleting
-    # them meant no Monitor verdict, no adjudication text and no cost
-    # per session could ever be re-read -- every one of the 2026-10-15
-    # retros hit that wall (journal/retro-20261015-cross-project.md,
-    # C5). They are small; they go next to the record they summarise.
-    raw = ROOT / "journal" / "raw" / rec.stem
+def keep_raw(raw: Path, names, rename=None) -> list:
+    """Copy files into journal/raw/<record>/ and stage them by name, past
+    .gitignore (8.2.2: an unanchored `events.jsonl` pattern skipped them).
+    Returns what was kept."""
     kept = []
-    for f in ("ledger.jsonl", "events.jsonl"):
-        p = ROOT / f
-        if p.exists():
+    for f in names:
+        src = ROOT / f
+        if src.exists():
             raw.mkdir(parents=True, exist_ok=True)
-            shutil.copy(p, raw / f)
-            kept.append(f)
+            dst = raw / ((rename or {}).get(f, f))
+            shutil.copy(src, dst)
+            kept.append(str(dst.relative_to(ROOT)))
     if kept:
-        # 8.2.2: staged by name, past .gitignore. The driver's own
-        # pattern `events.jsonl` was unanchored, so it matched this copy
-        # too: the commit below skipped it and the worktree took it
-        # (21 of 21 loops, journal/from-taujudgeexp-retro-20261110.md,
-        # problem 5). A deployed .gitignore still carries that line.
-        sh("git add -f -- " + " ".join(
-            shlex.quote(str((raw / f).relative_to(ROOT))) for f in kept))
-        print(f"  kept      {raw.relative_to(ROOT)}/ ({', '.join(kept)})")
+        sh("git add -f -- " + " ".join(shlex.quote(k) for k in kept))
+    return kept
+
+
+def remove_ephemeral() -> list:
     removed = []
     for f in EPHEMERAL:
-        p = ROOT / f
-        if p.exists():
-            p.unlink()
+        q = ROOT / f
+        if q.exists():
+            q.unlink()
             removed.append(f)
     if APPROVALS.exists():
         for f in list(APPROVALS.glob("*.approved")) + [pause_flag()]:
@@ -4493,44 +4560,19 @@ def phase_close(cfg: dict, st: dict, force: bool) -> None:
             APPROVALS.rmdir()
         except OSError:
             pass
-    print("  deleted   " + (", ".join(removed) or "nothing"))
-
-    # One commit, after the deletions: the record goes in and the
-    # ephemerals go out together. Committing first would drag every
-    # ephemeral into git one commit before removing it again.
-    sha = git_commit(
-        f"docs(loop): close {branch} -- journal record + housekeeping\n\n"
-        f"Loop record: {rec.relative_to(ROOT)}\n"
-        f"phase {st.get('phase')}, {st.get('iteration', 0)} iterations, "
-        f"{st.get('replans', 0)} replans, "
-        f"${st.get('spent_usd', 0.0):.2f}.\n"
-        f"Removed per governance.md §5: " + (", ".join(removed) or "none"))
-    print(f"  commit    {sha or 'nothing to commit'}")
-
-    common = sh("git rev-parse --git-common-dir").stdout.strip()
-    primary = Path(common).resolve().parent if common else None
-    traces_hint = (
-        f"  traces    cp -rn {ROOT / 'journal' / 'traces'}/. "
-        f"{primary / 'journal' / 'traces'}/\n"
-        f"            (BEFORE removing the worktree -- the Tier-2 traces of\n"
-        f"            three deployments went with their worktrees)\n"
-        if primary and primary != ROOT
-        and (ROOT / "journal" / "traces").is_dir() else "")
-    print(f"\nStill yours to decide:\n"
-          f"  merge     git checkout <main> && git merge {branch}\n"
-          f"            (the loop's commits live only on this branch)\n"
-          + traces_hint
-          + f"  worktree  git worktree remove {ROOT}\n"
-          f"  primary   delete any stale Goal.md / goal.json left in the\n"
-          f"            tree you started the loop from\n")
+    return removed
 
 
 # ---------- where the loop actually lives ------------------------------
 
 def rebind(root: Path) -> None:
     """Point the module's paths at `root`."""
-    global ROOT, GOAL, STATE, LEDGER, EVENTS, VERDICT, APPROVALS, MANIFEST
-    ROOT, GOAL = root, root / "goal.json"
+    global ROOT, STATE, LEDGER, EVENTS, VERDICT, APPROVALS, MANIFEST
+    global GOAL_MD, EXPERIMENT, STRATEGY, GSTATE, FINDINGS
+    ROOT = root
+    GOAL_MD, EXPERIMENT = root / "Goal.md", root / "Experiment.md"
+    STRATEGY, GSTATE = root / "strategy.json", root / "goal-state.json"
+    FINDINGS = root / "Findings.md"
     STATE, LEDGER = root / "loop-state.json", root / "ledger.jsonl"
     EVENTS, VERDICT = root / "events.jsonl", root / "verdict.json"
     APPROVALS = root / "approvals"
@@ -4548,15 +4590,16 @@ def find_loop() -> Path:
     the failure mode this release keeps deleting. Resolve it rather than
     expecting the user to track which tree they are in.
     """
-    if STATE.exists():
+    if GSTATE.exists() or STATE.exists():
         return ROOT
     lines = sh("git worktree list --porcelain").stdout.splitlines()
     found = [Path(ln.split(" ", 1)[1]) for ln in lines
              if ln.startswith("worktree ")]
     found = [w for w in found
-             if w != ROOT and (w / "loop-state.json").exists()]
+             if w != ROOT and ((w / "goal-state.json").exists()
+                               or (w / "loop-state.json").exists())]
     if len(found) > 1:
-        die("More than one worktree has a loop running:\n  "
+        die("More than one worktree has a goal running:\n  "
             + "\n  ".join(str(w) for w in found)
             + "\n\n  cd into the one you mean.")
     return found[0] if found else ROOT
@@ -4603,8 +4646,8 @@ AGENTS_POINTER = ("This project runs Concept-Driven Development. Read "
 
 
 # 8.3.1: the order `init` asks in, roles then the audit tier.
-INIT_MODEL_KEYS = ("planner", "generator", "evaluator", "evaluator_audit",
-                   "monitor")
+INIT_MODEL_KEYS = ("strategist", "planner", "generator", "evaluator",
+                   "evaluator_audit")
 INIT_BUDGETS = (("max_iterations", "loop iterations"),
                 ("max_wall_hours", "hours of driver runtime"))
 
@@ -4718,42 +4761,31 @@ def init_interview(cfg: dict, zone: str, tools: list) -> tuple:
 
     budgets = dict(cfg.get("budgets") or {})
     unmetered = [b for b in model_backends(models) if b not in METERED]
-    print("  Budgets fill what a goal.json leaves out (max_usd stays in "
-          "each goal.json).")
+    print("  Budgets fill what an experiment contract leaves out (max_usd "
+          "stays in each Goal.md and Experiment.md).")
     for k, what in INIT_BUDGETS:
         need = k == "max_iterations" and unmetered
         note = (f"; {'/'.join(unmetered)} report no cost, so a loop needs "
-                f"it here or in its goal.json" if need else "")
+                f"it here or in its Experiment.md" if need else "")
         while True:
             got = ask(f"{k} -- {what}{note}", str(budgets.get(k, "")))
             if not got:
                 budgets.pop(k, None)
                 if need:
-                    print("    left empty: every goal.json must set it")
+                    print("    left empty: every Experiment.md must set it")
                 break
             v = positive_number(got)
             if v is not None:
                 budgets[k] = v
                 break
             print("    a number > 0")
-    while True:
-        got = ask("gate_remind_hours -- hours between reminders while a "
-                  "gate waits", str(cfg.get("gate_remind_hours", 4)))
-        remind = positive_number(got) if got else 4
-        if remind is not None:
-            break
-        print("    a number > 0")
-
     for k, v in (("models", models), ("effort", effort),
                  ("budgets", budgets)):
         if v:
             cfg[k] = v
         else:
             cfg.pop(k, None)
-    if remind == 4:
-        cfg.pop("gate_remind_hours", None)
-    else:
-        cfg["gate_remind_hours"] = remind
+    cfg.pop("gate_remind_hours", None)      # 8.4.0-preview: no human gates
     return cfg, zone, tools
 
 
@@ -4869,7 +4901,7 @@ def phase_init(argv: list) -> None:
                           and budgets.get("max_iterations")):
         print(f"  note: {'/'.join(unmetered)} report no cost -- a loop with "
               f"a role on them needs budgets.max_iterations, here or in "
-              f"its goal.json")
+              f"its Experiment.md")
     if failed:
         print("The files are written; `start` refuses until the NOT READY "
               "lines are fixed. Rerun `init` to check again.")
@@ -4879,10 +4911,11 @@ def phase_init(argv: list) -> None:
 # ---------- start: worktree + tmux + go --------------------------------
 
 def unfinished_other_goal(target: Path, cfg: dict) -> str:
-    """The goal of an unclosed loop in `target` that is not `cfg`'s, or
-    "". A closed loop leaves no loop-state.json, and the same goal with
-    edited budgets has the same text, so neither is refused."""
-    st, theirs = target / "loop-state.json", load(target / "goal.json", None)
+    """The goal of an unfinished goal in `target` that is not `cfg`'s, or
+    "". A signed-off goal leaves no goal-state.json, and the same goal
+    with edited budgets has the same title, so neither is refused."""
+    st = target / "goal-state.json"
+    theirs = read_contract(target / "Goal.md")
     if not st.exists() or not isinstance(theirs, dict):
         return ""
     if slug(theirs) == slug(cfg):
@@ -4909,7 +4942,7 @@ def seed_goal_files(src_root: Path, target: Path) -> None:
     the only question here is which copy of a user-owned file wins, and
     it must be the one the loop is actually reading.
     """
-    for f in ("Goal.md", "goal.json"):
+    for f in ("Goal.md",):                      # 8.4.0-preview
         src, dst = src_root / f, target / f
         if not src.exists():
             continue
@@ -5030,15 +5063,15 @@ def phase_start(cfg: dict, allow_here: bool) -> None:
         die(f"The driver exited immediately. Its last output:\n\n  {tail}")
 
     gap = notify_gap()
-    print(f"\nLoop started in tmux session '{name}'.\n"
+    print(f"\nGoal started in tmux session '{name}'.\n"
           f"  clock     {clock_label()}\n"
           f"  worktree  {target}\n"
           f"  log       {target}/logs/driver.log\n"
           f"  watch     tmux attach -t {name}   (detach: Ctrl-b d)\n"
-          f"  plan      {target}/Plan.md\n"
-          f"  status    python3 .claude/driver/loop.py status\n"
-          f"  approve   python3 .claude/driver/loop.py approve\n"
-          f"            (both work from here or from the worktree)\n"
+          f"  status    python3 .claude/driver/loop.py status   (from here or "
+          f"the worktree)\n"
+          f"  nothing waits for you until the goal finishes: then read "
+          f"journal/goal-*.md and sign off\n"
           + (f"\n  !! {gap}\n" if gap else ""))
 
 
@@ -5046,7 +5079,8 @@ def phase_start(cfg: dict, allow_here: bool) -> None:
 
 # Events whose whole purpose is to make a human do something. These are
 # never truncated in `status` (v8.1.4).
-ACTIONABLE = ("escalate", "approval_request")
+ACTIONABLE = ("escalate", "machine_stopped", "goal_finished",
+              "experiment_done")
 
 
 def role_table(cfg: dict, st: dict, live: bool = True) -> list:
@@ -5081,21 +5115,39 @@ def phase_status(cfg: dict) -> None:
     the four questions you actually have -- where is it, is it stuck, how
     much has it burned, does it need me?
     """
+    gs = load(GSTATE, {}) or {}
     st = load(STATE, {})
+    g = goal_cfg()
+    if not gs and not st:
+        print("No goal running in this tree. Nothing has run here yet.")
+        return
+    if gs:                                          # 8.4.0-preview
+        gb = g.get("budgets") or {}
+        print(f"goal      {gs.get('goal', '?')}   phase {gs.get('phase')}")
+        print(f"          ${gs.get('spent_usd', 0.0):.2f} of max_usd "
+              f"{gb.get('max_usd', '-')} · {len(gs.get('experiments', []))} "
+              f"of {gb.get('max_experiments', '-')} experiments · "
+              f"{gs.get('gpu_hours', 0.0):.2f} GPU-h")
+        for e in gs.get("experiments", []):
+            print(f"          #{e['n']} {e['title'][:50]} -> {e['outcome']}"
+                  f" (answers {e['answers']})")
+        if gs.get("phase") == "awaiting_signoff":
+            print(f">> WAITING FOR YOU: read {gs.get('packet')}, then "
+                  f"loop.py signoff accept|caveats|reject \"<your words>\"")
+        print()
     if not st:
-        print("No loop state. Nothing has run in this tree yet.")
         return
     b = cfg.get("budgets", {})
     # Two different clocks, and the difference is the whole point of
     # v8.1.7: `age` is how long ago you started this, `hours` is what
     # max_wall_hours actually meters.
     age = (time.time() - st.get("started_epoch", time.time())) / 3600
-    name = ("cdd-" + slug(cfg))[:28].rstrip("-") if cfg.get("goal") else ""
+    name = ("cdd-" + slug(g))[:28].rstrip("-") if g.get("goal") else ""
     alive = bool(name) and sh(
         f"tmux has-session -t {shlex.quote(name)}").returncode == 0
     hours = wall_hours(st, live=alive)
     out = [f"framework {framework_label()}",           # v8.1.20
-           f"goal      {cfg.get('goal', '(no goal.json here)')}",
+           f"experiment {cfg.get('goal', '(no Experiment.md here)')}",
            f"phase     {st.get('phase', '?')}"
            + (f"   ticket {st['current_ticket']}"
               if st.get("current_ticket") else ""),
@@ -5140,13 +5192,6 @@ def phase_status(cfg: dict) -> None:
 
     out += [""] + role_table(cfg, st)
 
-    if st.get("pending_gate"):
-        out += ["", f">> WAITING FOR YOU: gate '{st['pending_gate']}'",
-                "   python3 .claude/driver/loop.py approve"]
-        gap = notify_gap()
-        if gap:
-            out += [f"   !! {gap}"]
-
     if EVENTS.exists():
         recent = [json.loads(x) for x in
                   EVENTS.read_text().splitlines()[-8:] if x.strip()]
@@ -5169,6 +5214,623 @@ def phase_status(cfg: dict) -> None:
 
 # ---------- main --------------------------------------------------------
 
+# ---------- the goal: a chain of experiments (8.4.0-preview) -------------
+#
+# The human is at the front (Goal.md, written in discussion and frozen)
+# and at the end (the final evaluation), nowhere in between. Between them
+# the driver runs experiments one after another: a Strategist reads
+# Concept, Goal and Findings and writes the next Experiment.md (or
+# declares the goal reached / impossible), the inner loop runs it, a
+# close-out Evaluator drafts what it taught, and the driver writes that
+# into Findings.md. An agent may change HOW (which experiment, which
+# plan); nothing changes WHAT counts as reached -- Goal.md is read-only
+# to every session.
+
+MAX_STRATEGIST_TRIES = 3
+MAX_DECLARATIONS = 3
+
+
+def load_gstate(g: dict) -> dict:
+    gs = load(GSTATE, None)
+    if isinstance(gs, dict) and gs.get("kind") == "goal":
+        return gs
+    gs = {"kind": "goal", "goal": str(g.get("goal", "")),
+          "phase": "strategize", "started": now(),
+          "started_epoch": time.time(), "run_hours": 0.0, "run_epoch": None,
+          "experiments": [], "spent_usd": 0.0, "gpu_hours": 0.0,
+          "declarations": [], "caps": {},
+          "findings_at_start": FINDINGS.read_text()
+          if FINDINGS.exists() else ""}
+    save(GSTATE, gs)
+    return gs
+
+
+def goal_out_of_budget(g: dict, gs: dict) -> str:
+    b = g.get("budgets") or {}
+    if gs["spent_usd"] >= b.get("max_usd", 0):
+        return (f"the goal's budget is spent: ${gs['spent_usd']:.2f} of "
+                f"max_usd {b.get('max_usd')}")
+    if is_number(b.get("max_gpu_hours")) \
+            and gs["gpu_hours"] >= b["max_gpu_hours"]:
+        return (f"the goal's GPU budget is spent: {gs['gpu_hours']:.2f} of "
+                f"max_gpu_hours {b['max_gpu_hours']}")
+    if len(gs["experiments"]) >= b.get("max_experiments", 0):
+        return (f"max_experiments {b.get('max_experiments')} run without "
+                f"reaching the goal")
+    return ""
+
+
+def experiment_list(gs: dict) -> str:
+    return "\n".join(
+        f"  - experiment {e['n']}: {e['title']} -> {e['outcome']}"
+        + (f" ({e['record']})" if e.get("record") else "")
+        for e in gs["experiments"]) or "  (none yet)"
+
+
+def strategist_prompt(g: dict, gs: dict, objection: str) -> str:
+    b = g.get("budgets") or {}
+    left_usd = b.get("max_usd", 0) - gs["spent_usd"]
+    left_n = b.get("max_experiments", 0) - len(gs["experiments"])
+    return (
+        "Choose the next step toward the goal in Goal.md. Read Concept.md "
+        "(the direction), Goal.md (what counts as reached, what counts as "
+        "impossible, the budgets), Findings.md (what is known, ruled out "
+        "and open), Architecture.md's Overview, and the records of the "
+        f"experiments so far:\n{experiment_list(gs)}\n"
+        f"Left for the whole goal: ${left_usd:.2f} and {left_n} "
+        f"experiment(s).\n\nWrite EITHER Experiment.md -- a `"
+        f"{DIRECTION_HEADING}` section and a `## Contract` json block, per "
+        "your instructions -- OR strategy.json {\"decision\": \"reached\" | "
+        "\"impossible\", \"evidence\": \"...\"} when the evidence on disk "
+        "says the goal is met, or cannot be met within what is left. "
+        "Nothing else."
+        + (f"\n\nYour last attempt was refused:\n{objection}"
+           if objection else ""))
+
+
+def phase_strategize(g: dict, gs: dict, last_word: bool = False) -> str:
+    """'experiment', 'declared', or '' after MAX_STRATEGIST_TRIES refusals.
+    A refusal goes back to the Strategist with the reason. `last_word`:
+    no experiment is left, so only a declaration is taken, once."""
+    objection = gs.pop("objection", "")
+    for attempt in range(1, (1 if last_word else MAX_STRATEGIST_TRIES) + 1):
+        for f in (EXPERIMENT, STRATEGY):
+            f.unlink(missing_ok=True)
+        claude(gs, "strategist", strategist_prompt(g, gs, objection)
+               + ("\n\nNO experiment is left in the goal's budget. Write "
+                  "ONLY strategy.json: declare what the evidence on disk "
+                  "shows, or nothing if it shows neither." if last_word
+                  else ""))
+        if last_word and not STRATEGY.exists():
+            EXPERIMENT.unlink(missing_ok=True)
+            return ""
+        if STRATEGY.exists():
+            d = load(STRATEGY, None)
+            if isinstance(d, dict) and d.get("decision") in (
+                    "reached", "impossible") \
+                    and str(d.get("evidence", "")).strip():
+                return "declared"
+            objection = ('strategy.json must be {"decision": "reached" | '
+                         '"impossible", "evidence": "<what on disk shows '
+                         'it>"}')
+        elif EXPERIMENT.exists():
+            objection = contract_error(EXPERIMENT)
+            if not objection:
+                cfg = experiment_cfg()
+                problems = contract_problems(cfg) + experiment_problems(
+                    EXPERIMENT.read_text(), cfg, findings_read())
+                taken = sorted({c["source"] for c in cfg.get("criteria", [])
+                                if isinstance(c, dict)
+                                and isinstance(c.get("source"), str)
+                                and (ROOT / c["source"]).exists()})
+                if taken:
+                    problems.append(
+                        "criteria sources already exist (an earlier "
+                        "experiment's evidence): " + ", ".join(taken)
+                        + " -- name paths only this experiment writes")
+                if not problems:
+                    return "experiment"
+                objection = ("Experiment.md is not usable:\n  - "
+                             + "\n  - ".join(problems))
+        else:
+            objection = "You wrote neither Experiment.md nor strategy.json."
+        event("strategist_refused",
+              detail=f"attempt {attempt}: {' '.join(objection.split())[:300]}")
+    gs["objection"] = objection
+    save(GSTATE, gs)
+    return ""
+
+
+def phase_declaration(g: dict, gs: dict) -> bool:
+    """A declared 'reached' or 'impossible' stands only if an independent
+    Evaluator confirms it (A6, D4): giving up early is self-grading too."""
+    d = load(STRATEGY, {}) or {}
+    evaluator_verdict(
+        gs, f"Mode 5 -- declaration review. The Strategist declares the "
+            f"goal {str(d.get('decision')).upper()}. Read Goal.md, "
+            f"Concept.md, Findings.md, strategy.json and the experiment "
+            f"records:\n{experiment_list(gs)}\nCONFIRM only if the "
+            f"evidence on disk carries the declaration -- for 'impossible', "
+            f"that no experiment within what is left could plausibly reach "
+            f"the goal. REJECT otherwise, saying what an experiment would "
+            f"have to show. Write Evaluation.md and verdict.json "
+            f'{{"verdict": "CONFIRM" | "REJECT", "reason": "..."}}.')
+    v = load(VERDICT, {}) or {}
+    ok = v.get("verdict") == "CONFIRM"
+    reason = str(v.get("reason", "no usable verdict.json"))
+    gs["declarations"].append({
+        "decision": d.get("decision"), "confirmed": ok, "at": now(),
+        "evidence": str(d.get("evidence", ""))[:2000],
+        "reason": reason[:2000]})
+    STRATEGY.unlink(missing_ok=True)
+    for f in ("Evaluation.md", "verdict.json"):
+        (ROOT / f).unlink(missing_ok=True)
+    event("declaration_" + ("confirmed" if ok else "rejected"),
+          detail=f"{d.get('decision')}: {' '.join(reason.split())[:300]}")
+    if not ok:
+        gs["objection"] = (f"Your declaration '{d.get('decision')}' was "
+                           f"REJECTED by the Evaluator: {reason}\nPropose "
+                           f"an experiment that addresses it.")
+    save(GSTATE, gs)
+    return ok
+
+
+def begin_experiment(g: dict, gs: dict) -> dict:
+    """Freeze the contract the review passed: register a new unknown,
+    clamp the budgets to what the goal has left (D6), record why."""
+    cfg = experiment_cfg()
+    n = len(gs["experiments"]) + 1
+    ans = cfg.get("answers")
+    if ans == "new":
+        f = findings_read()
+        ans = findings_add(f, "open", cfg.get("question", ""),
+                           f"experiment {n}") or "?"
+        findings_write(f)
+    b = g.get("budgets") or {}
+    caps = {"max_usd": round(b.get("max_usd", 0) - gs["spent_usd"], 2)}
+    if is_number(b.get("max_gpu_hours")):
+        caps["max_gpu_hours"] = round(b["max_gpu_hours"] - gs["gpu_hours"], 3)
+    gs["caps"] = caps
+    m = re.search(r"^" + re.escape(DIRECTION_HEADING)
+                  + r"[ \t]*\n(.*?)(?=^## |\Z)",
+                  EXPERIMENT.read_text(), re.M | re.S)
+    why = " ".join((m.group(1) if m else "").split())
+    why = why if len(why) <= 400 else why[:399].rsplit(" ", 1)[0] + " …"
+    exp = {"n": n, "title": str(cfg.get("goal", f"experiment {n}")),
+           "answers": ans, "why": why, "outcome": "running",
+           "started": now()}
+    gs["experiments"].append(exp)
+    gs["phase"] = "experiment"
+    save(GSTATE, gs)
+    event("experiment_start",
+          detail=f"experiment {n}: {exp['title']} (answers {ans})")
+    return exp
+
+
+def run_inner() -> dict:
+    """One experiment through the inner loop (plan, contract review,
+    gate, tickets, final audit). An escalation, a refused gate or a die()
+    inside it ENDS the experiment instead of the driver; classify() reads
+    what happened from the events."""
+    cfg = experiment_cfg()
+    st = None
+    try:
+        preflight(cfg, resume=STATE.exists())
+        if not STATE.exists():
+            evidence_gate(cfg)
+        st = load_state()
+        criteria_at_resume(cfg, st)
+        clock_start(st)
+        event("loop_start" if st["iteration"] == 0 else "loop_resume",
+              detail=cfg.get("goal", ""))
+        try:
+            if st["phase"] == "plan":
+                phase_plan(cfg, st)
+            if st["phase"] == "contract_review":
+                phase_contract_review(cfg, st)
+            if st["phase"] == "gate":
+                if not auto_gate(st, "plan"):
+                    return st
+                gate_cleared(cfg, st, "plan approved")
+                st["phase"] = "iterate"
+                save(STATE, st)
+            if st["phase"] == "iterate":
+                phase_iterate(cfg, st)
+            if st["phase"] == "final_eval":
+                phase_final(cfg, st)
+        finally:
+            clock_stop(st)
+            try:
+                rec = write_journal(cfg, st)
+                event("journal_written", detail=str(rec.relative_to(ROOT)))
+            except Exception as exc:                   # never mask
+                print(f"(journal record failed: {exc})", file=sys.stderr)
+    except SystemExit:
+        pass
+    if st is None:                  # died before it had a state: record it
+        st = load_state() if not STATE.exists() else (load(STATE, {}) or {})
+        try:
+            write_journal(cfg, st)
+        except Exception:
+            pass
+    return st
+
+
+def classify(st: dict, ev_from: int) -> tuple:
+    """(outcome, reason) of an experiment, from what THIS run emitted (D9).
+
+    done      its criteria read green and the final audit passed
+    answered  a pre-registered outcome happened (escalation kind result)
+    machine   the machine cannot continue: alert, stop, `start` resumes
+    paused    the user's pause-after
+    ended     anything else: a defect, a budget, a refused gate
+    """
+    evs = []
+    try:
+        for line in EVENTS.read_text().splitlines()[ev_from:]:
+            try:
+                evs.append(json.loads(line))
+            except ValueError:
+                pass
+    except OSError:
+        pass
+    kinds = [e.get("event") for e in evs]
+    if st.get("phase") == "done":
+        r = next((e for e in reversed(evs) if e.get("event")
+                  == "experiment_passed"), {})
+        return "done", str(r.get("detail", "criteria met, final audit PASS"))
+    if kinds and kinds[-1] == "paused":
+        return "paused", str(evs[-1].get("detail", ""))
+    esc = next((e for e in reversed(evs) if e.get("event") == "escalate"),
+               None)
+    if "network_wait_exhausted" in kinds or (
+            esc and esc.get("escalation") == "infrastructure"):
+        why = next((e.get("detail") for e in reversed(evs) if e.get("event")
+                    in ("network_wait_exhausted", "escalate")), "")
+        return "machine", str(why)
+    if esc and esc.get("escalation") == "result":
+        return "answered", str(esc.get("detail", ""))
+    if esc:
+        return "ended", str(esc.get("detail", ""))
+    if LAST_DIE[0]:
+        return "ended", " ".join(LAST_DIE[0].split())
+    return "ended", "the experiment stopped without a recorded reason"
+
+
+def close_out(g: dict, gs: dict, outcome: str, reason: str,
+              st: dict) -> None:
+    """End one experiment (D5, A2, A8): keep its record and its own spec,
+    let a close-out Evaluator draft what it taught, write that into
+    Findings.md, clear the ephemerals, commit, and send the digest."""
+    exp = gs["experiments"][-1]
+    cfg = experiment_cfg()
+    rec = journal_path(cfg, st)
+    record = rec.stem
+    raw = ROOT / "journal" / "raw" / record
+    keep_raw(raw, EXPERIMENT_RAW)
+    evaluator_verdict(
+        gs, f"Mode 4 -- close-out of experiment {exp['n']} "
+            f"({exp['title']}). It ended: {outcome} -- {reason[:800]}\n"
+            f"Read {raw.relative_to(ROOT)}/ (its Experiment.md, Plan.md, "
+            f"Evaluation.md, ledger.jsonl, events.jsonl), the record "
+            f"{rec.relative_to(ROOT)} and Findings.md. Draft what this "
+            f"experiment taught, and nothing it did not show. You MUST "
+            f"say what happened to {exp['answers']}, the unknown it was "
+            f"run to answer. Write Evaluation.md and verdict.json "
+            f'{{"verdict": "CLOSED", "summary": "<one line>", "findings": '
+            f'{{"add": [{{"section": "known"|"ruled_out"|"open", "text": '
+            f'"..."}}], "supersede": [{{"id": "...", "why": "..."}}], '
+            f'"answer": {{"id": "{exp["answers"]}", "status": '
+            f'"answered"|"partial"|"unanswered", "how": "..."}}}}}}.')
+    v = load(VERDICT, {}) or {}
+    applied = apply_findings(v.get("findings"), record)
+    f = findings_read()
+    for line in open_findings(st):                     # A2: backlog -> Open
+        fid = findings_add(f, "open", line, record)
+        if fid:
+            applied.append(f"+{fid}")
+    findings_write(f)
+    keep_raw(raw, ["Evaluation.md"], {"Evaluation.md": "closeout.md"})
+    gs["spent_usd"] = round(gs["spent_usd"] + st.get("spent_usd", 0.0), 4)
+    gs["gpu_hours"] = round(gs["gpu_hours"] + st.get("gpu_hours", 0.0), 3)
+    summary = " ".join(str(v.get("summary", "")).split())[:300]
+    exp.update({"outcome": outcome, "reason": " ".join(reason.split())[:500],
+                "record": str(rec.relative_to(ROOT)), "summary": summary,
+                "findings": applied, "ended": now(),
+                "spent_usd": round(st.get("spent_usd", 0.0), 4),
+                "gpu_hours": round(st.get("gpu_hours", 0.0), 3)})
+    removed = remove_ephemeral()
+    gs["phase"], gs["caps"] = "strategize", {}
+    save(GSTATE, gs)
+    sha = git_commit(
+        f"exp(loop): experiment {exp['n']} {exp['title']} -- {outcome}\n\n"
+        f"{summary}\nreason: {exp['reason']}\n"
+        f"answers {exp['answers']}; Findings: {', '.join(applied) or 'unchanged'}\n"
+        f"record: {exp['record']}; spec and machine records in "
+        f"{raw.relative_to(ROOT)}/\nremoved: {', '.join(removed) or 'none'}")
+    b = g.get("budgets") or {}
+    event("experiment_done",
+          detail=f"experiment {exp['n']} ({exp['title']}): {outcome} -- "
+                 f"{summary or exp['reason'][:200]} | Findings "
+                 f"{', '.join(applied) or 'unchanged'} | goal spend "
+                 f"${gs['spent_usd']:.2f} of {b.get('max_usd')} | "
+                 f"{len(gs['experiments'])} of {b.get('max_experiments')} "
+                 f"experiments", outcome=outcome, commit=sha)
+
+
+def findings_diff(before: str) -> tuple:
+    """(entries new since `before`, entries moved to History since)."""
+    def parse(text):
+        d, sec = {}, None
+        titles = {t.lower(): k for k, t, _ in FINDINGS_SECTIONS}
+        for line in text.splitlines():
+            h = re.match(r"^## (.+?)\s*$", line)
+            if h:
+                sec = titles.get(h.group(1).lower())
+                continue
+            m = FINDING.match(line)
+            if sec and m:
+                d[m.group(1)] = (sec, m.group(2))
+        return d
+    old = parse(before)
+    new = parse(FINDINGS.read_text()) if FINDINGS.exists() else {}
+    added = [(i, sec, t) for i, (sec, t) in new.items() if i not in old]
+    moved = [(i, t) for i, (sec, t) in new.items()
+             if sec == "history" and old.get(i, ("", ""))[0] != "history"
+             and i in old]
+    return added, moved
+
+
+def write_goal_packet(g: dict, gs: dict, v: dict) -> Path:
+    """The final evaluation, one page (A7): the answer and its audit, what
+    Findings learned, what to inspect within the human-effort budget, the
+    chain of experiments and why each, spend and time. The sign-off at the
+    bottom replaces the delegated Feedback block."""
+    stamp = re.sub(r"[^0-9]", "", gs["started"])[:14]
+    path = ROOT / "journal" / f"goal-{stamp[:8]}-{stamp[8:14]}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    added, moved = findings_diff(gs.get("findings_at_start", ""))
+    b = g.get("budgets") or {}
+    cal = (time.time() - gs.get("started_epoch", time.time())) / 3600
+    out = [f"# Goal — {g.get('goal', '?')}", "",
+           f"_Final evaluation, written by the driver {now()}. Read it, "
+           f"inspect the samples, then sign off at the bottom:_ "
+           f"`python3 .claude/driver/loop.py signoff accept|caveats|reject "
+           f'"<your words>"`', "",
+           "## Answer",
+           f"- Decision: **{gs.get('decision')}** — "
+           f"{' '.join(str(gs.get('decision_reason', '')).split())[:600]}",
+           f"- Answer: {v.get('answer', '(the goal-level audit wrote none)')}",
+           f"- Conclusion audit (Evaluator): "
+           f"{v.get('conclusion_audit', '(none)')}", "",
+           "## What Findings learned during this goal"]
+    out += [f"- new {i} ({sec}): {t}" for i, sec, t in added] or ["- nothing new"]
+    out += [f"- moved to History {i}: {t}" for i, t in moved]
+    out += ["", f"## For you to inspect (human-effort budget: "
+                f"{g.get('human_effort', 'not stated in Goal.md')})"]
+    samples = v.get("samples") if isinstance(v.get("samples"), list) else []
+    out += [f"- `{x.get('path')}` — {x.get('why', '')}" for x in samples
+            if isinstance(x, dict)] or ["- (the audit chose none)"]
+    out += ["", "## The chain of experiments", "",
+            "| # | experiment | answers | outcome | what it showed | spend |",
+            "|---|---|---|---|---|---|"]
+    out += [f"| {e['n']} | {e['title']} | {e['answers']} | {e['outcome']} | "
+            f"{(e.get('summary') or e.get('reason', '')).replace('|', '/')[:200]} | "
+            f"${e.get('spent_usd', 0.0):.2f} |" for e in gs["experiments"]]
+    out += [""] + [f"- why #{e['n']}: {e.get('why', '')}"
+                   for e in gs["experiments"]]
+    if gs["declarations"]:
+        out += ["", "Declarations:"] + [
+            f"- {d['at']} {d['decision']} — "
+            f"{'confirmed' if d['confirmed'] else 'rejected'}: "
+            f"{' '.join(d['reason'].split())[:300]}"
+            for d in gs["declarations"]]
+    out += ["", "## Spend and time",
+            f"- ${gs['spent_usd']:.2f} of max_usd {b.get('max_usd')} · "
+            f"{gs['gpu_hours']:.2f} GPU-h"
+            + (f" of {b['max_gpu_hours']}" if 'max_gpu_hours' in b else "")
+            + f" · {len(gs['experiments'])} of {b.get('max_experiments')} "
+              f"experiments · {cal:.1f} h on the calendar", "",
+            "## Sign-off (yours)",
+            "- Verdict: [accept | caveats | reject]",
+            "- Your words:", ""]
+    path.write_text("\n".join(out))
+    return path
+
+
+def finish_goal(g: dict, gs: dict, decision: str, reason: str) -> None:
+    """Reached or impossible: the goal-level audit, the packet, the push.
+    Then the driver stops; the human's sign-off closes the goal."""
+    gs["decision"], gs["decision_reason"] = decision, reason
+    gs["phase"] = "finishing"
+    save(GSTATE, gs)
+    stamp = re.sub(r"[^0-9]", "", gs["started"])[:14]
+    raw = ROOT / "journal" / "raw" / f"goal-{stamp[:8]}-{stamp[8:14]}"
+    raw.mkdir(parents=True, exist_ok=True)
+    (raw / "Findings-at-start.md").write_text(
+        gs.get("findings_at_start") or "(no Findings.md when the goal began)\n")
+    evaluator_verdict(
+        gs, f"Mode 6 -- the goal is finished: {decision} ({reason[:600]}). "
+            f"Read Goal.md (including its human-effort budget), Concept.md, "
+            f"Findings.md, {raw.relative_to(ROOT)}/Findings-at-start.md and "
+            f"the experiment records:\n{experiment_list(gs)}\n"
+            f"Audit the CONCLUSION, not the tickets: does the evidence carry "
+            f"it, or does it say more than was shown (scope, effect size, "
+            f"caveats)? Then choose what the human should inspect, within "
+            f"the human-effort budget, most informative first. Write "
+            f'Evaluation.md and verdict.json {{"verdict": "REPORTED", '
+            f'"answer": "...", "conclusion_audit": "...", "samples": '
+            f'[{{"path": "...", "why": "..."}}]}}.')
+    v = load(VERDICT, {}) or {}
+    packet = write_goal_packet(g, gs, v)
+    keep_raw(raw, ["Evaluation.md"], {"Evaluation.md": "goal-evaluation.md"})
+    for f in ("Evaluation.md", "verdict.json"):
+        (ROOT / f).unlink(missing_ok=True)
+    sh(f"git add -f -- {shlex.quote(str((raw / 'Findings-at-start.md').relative_to(ROOT)))}")
+    gs["phase"], gs["packet"] = "awaiting_signoff", str(packet.relative_to(ROOT))
+    save(GSTATE, gs)
+    git_commit(f"goal(loop): {decision} -- {g.get('goal', '')}\n\n"
+               f"{reason[:1000]}\nfinal evaluation: {gs['packet']}")
+    event("goal_finished",
+          detail=f"{decision}: {' '.join(reason.split())[:200]} -- read "
+                 f"{gs['packet']}, then sign off: loop.py signoff "
+                 f'accept|caveats|reject "<your words>"', decision=decision)
+
+
+def machine_stop(gs: dict, why: str) -> None:
+    """The one exception to 'only at the end' (A6): nothing an agent can
+    fix -- a dead host, a lapsed login, a full disk, an outage past its
+    wait. Alert, stop; `start` resumes where it stopped."""
+    save(GSTATE, gs)
+    event("machine_stopped",
+          detail=f"{' '.join(why.split())[:400]} -- fix it, then `python3 "
+                 f".claude/driver/loop.py start` resumes the goal")
+    sys.exit(1)
+
+
+def run_goal(g: dict, gs: dict) -> None:
+    global DIE_HEAD
+    DIE_HEAD = "EXPERIMENT STOPPED (the goal goes on)"
+    while True:
+        g = goal_cfg() or g                 # budgets are the human's to raise
+        if gs["phase"] == "finishing":
+            finish_goal(g, gs, gs.get("decision", "impossible"),
+                        gs.get("decision_reason", ""))
+            return
+        if gs["phase"] == "awaiting_signoff":
+            print(f"This goal is finished ({gs.get('decision')}). Read "
+                  f"{gs.get('packet')} and sign off.")
+            return
+        if gs["phase"] == "strategize":
+            why = goal_out_of_budget(g, gs)
+            if why:
+                # 8.4.0-preview, found by the T2 toy: the LAST allowed
+                # experiment may be the one that answers the goal, and the
+                # budget check ended it as "impossible" before anyone could
+                # say so. With money left, the Strategist gets one last
+                # word -- a declaration only, reviewed like any other.
+                b = g.get("budgets") or {}
+                if gs["spent_usd"] < b.get("max_usd", 0) \
+                        and not gs.get("last_word"):
+                    gs["last_word"] = True
+                    save(GSTATE, gs)
+                    if phase_strategize(g, gs, last_word=True) == "declared":
+                        d = load(STRATEGY, {}) or {}
+                        if phase_declaration(g, gs):
+                            finish_goal(g, gs, str(d.get("decision")),
+                                        str(d.get("evidence", "")))
+                            return
+                finish_goal(g, gs, "impossible", why)
+                return
+            got = phase_strategize(g, gs)
+            if got == "declared":
+                d = load(STRATEGY, {}) or {}
+                if phase_declaration(g, gs):
+                    finish_goal(g, gs, str(d.get("decision")),
+                                str(d.get("evidence", "")))
+                    return
+                if sum(1 for x in gs["declarations"]
+                       if not x["confirmed"]) >= MAX_DECLARATIONS:
+                    finish_goal(g, gs, "impossible",
+                                f"undecided: the Strategist declared "
+                                f"{MAX_DECLARATIONS} times and the Evaluator "
+                                f"rejected each; the last: "
+                                f"{gs['declarations'][-1]['reason']}")
+                    return
+                continue
+            if got != "experiment":
+                machine_stop(gs, f"the Strategist could not write a usable "
+                                 f"experiment in {MAX_STRATEGIST_TRIES} tries: "
+                                 f"{gs.get('objection', '')}")
+            begin_experiment(g, gs)
+        ev_from = len(EVENTS.read_text().splitlines()) if EVENTS.exists() else 0
+        LAST_DIE[0] = ""
+        st = run_inner()
+        outcome, reason = classify(st, ev_from)
+        if outcome == "paused":
+            return
+        if outcome == "machine":
+            machine_stop(gs, reason)
+        close_out(g, gs, outcome, reason, st)
+        if g.get("reached"):
+            ok, crit = check_criteria({"criteria": g["reached"]})
+            if ok:
+                finish_goal(g, gs, "reached",
+                            "the Goal's reached criteria read green: "
+                            + "; ".join(criteria_line(r) for r in crit))
+                return
+
+
+def phase_signoff(args: list) -> None:
+    """`loop.py signoff accept|caveats|reject "<your words>"` -- the
+    human's verdict on a finished goal, in their own words (A7)."""
+    gs = load(GSTATE, None)
+    if not isinstance(gs, dict) or gs.get("phase") != "awaiting_signoff":
+        die("No finished goal is waiting for a sign-off in this tree.")
+    verdict = args[1] if len(args) > 1 else ""
+    words = " ".join(args[2:]).strip()
+    if verdict not in ("accept", "caveats", "reject") or not words:
+        die('usage: loop.py signoff accept|caveats|reject "<your words>"')
+    packet = ROOT / gs["packet"]
+    text = packet.read_text()
+    text = re.sub(r"## Sign-off \(yours\).*\Z",
+                  f"## Sign-off (yours)\n- Verdict: **{verdict}**\n"
+                  f"- Your words ({now()[:10]}): {words}\n", text, flags=re.S)
+    packet.write_text(text)
+    f = findings_read()
+    f["reviewed"] = now()[:10]
+    findings_write(f)
+    raw = ROOT / "journal" / "raw" / packet.stem
+    keep_raw(raw, ["Goal.md", "goal-state.json", "events.jsonl"])
+    for q in (GOAL_MD, GSTATE, EVENTS, STRATEGY):
+        q.unlink(missing_ok=True)
+    branch = sh("git rev-parse --abbrev-ref HEAD").stdout.strip()
+    sha = git_commit(f"goal(loop): signed off ({verdict}) -- "
+                     f"{gs.get('goal', '')}\n\n{words}\n"
+                     f"final evaluation: {gs['packet']}")
+    print(f"signed off: {verdict}\n  packet  {gs['packet']}\n  commit  "
+          f"{sha or 'nothing to commit'}\n\nStill yours to decide:\n"
+          f"  merge     git checkout <main> && git merge {branch}\n"
+          f"            (BEFORE the next goal: the updated Findings.md lives "
+          f"on this branch)\n"
+          f"  primary   delete the Goal.md you wrote in the tree you started "
+          f"from\n"
+          f"  worktree  git worktree remove {ROOT}")
+
+
+def phase_findings(args: list, source: str = "discussion") -> None:
+    """`loop.py findings` prints what is new since the last sign-off (the
+    front discussion opens with it); `loop.py findings add open "<text>"`
+    records an unknown the discussion raised, in the driver's format;
+    `loop.py findings init` writes an empty one ([init])."""
+    if len(args) >= 2 and args[1] == "init":         # [init] opens a project
+        if FINDINGS.exists():
+            print("Findings.md already exists; nothing written")
+        else:
+            findings_write(findings_read())
+            print("wrote an empty Findings.md")
+        return
+    if len(args) >= 4 and args[1] == "add" and args[2] in (
+            "known", "ruled_out", "open"):
+        f = findings_read()
+        fid = findings_add(f, args[2], " ".join(args[3:]), source)
+        findings_write(f)
+        print(f"added {fid}" if fid else "already there; nothing added")
+        return
+    f = findings_read()
+    since = f.get("reviewed", "")
+    print(f"Findings.md -- new since the last sign-off ({since or 'never'}):")
+    n = 0
+    for k, title, _ in FINDINGS_SECTIONS:
+        for i, rest in f[k]:
+            m = re.search(r"(\d{4}-\d{2}-\d{2})", rest)
+            if not since or (m and m.group(1) > since):
+                print(f"  [{title}] {i} {rest}")
+                n += 1
+    if not n:
+        print("  (nothing)")
+
+
 def main() -> None:
     # v8.1.1: through `tee`, stdout is block-buffered at 8 KB. A 54
     # minute run left logs/driver.log at ZERO bytes and the
@@ -5179,292 +5841,113 @@ def main() -> None:
     allow_here = "--here" in argv
     global DIE_HEAD
     cmd = next((a for a in argv if not a.startswith("-")), "")
-    if cmd in ("status", "approve", "close", "replan", "note",
-               "pause-after", "manifest", "init"):
+    if cmd in ("status", "note", "pause-after", "manifest", "init",
+               "signoff", "findings"):
         DIE_HEAD = f"loop.py {cmd}: REFUSED"
-    # 8.1.21: `approve --note "<why>"`. The flag filter below kept the
-    # note's TEXT as a positional, which `approve` then read as a gate
-    # name and refused -- the first approve of opd-pipe e007-l1 did
-    # nothing (journal/from-opd-pipe-retro-20261025.md, problem 9).
-    note = ""
-    if "--note" in argv:
-        i = argv.index("--note")
-        if i + 1 >= len(argv):
-            die('usage: loop.py approve [plan|replan] --note "<why>"')
-        note = argv[i + 1]
-        argv = argv[:i] + argv[i + 2:]
     args = [a for a in argv if not a.startswith("-")]
 
-    if args and args[0] in ("status", "approve", "close", "replan",
-                            "note", "pause-after"):
+    if args and args[0] in ("status", "note", "pause-after", "signoff",
+                            "findings"):
         elsewhere = find_loop()
         if elsewhere != ROOT:
-            print(f"(the loop is in {elsewhere})")
+            print(f"(the goal is in {elsewhere})")
             rebind(elsewhere)
 
     if args and args[0] == "pause-after":
-        # v8.1.19: "stop after ticket N" as a command. Three STAGES loops
-        # needed it; the workarounds were two driver kills at a
-        # Generator start and, once, lowering max_iterations as a pause
-        # -- which landed 8 s after the next Step was dispatched and
-        # deleted the e1-e3 checkpoints the user wanted, irrecoverably
-        # (journal/retro-20261015-cross-project.md, B9). This is the
-        # fourth user command the loop-protocol scope guard says a retro
-        # must demand. The driver pauses at the ticket boundary: after
-        # the named ticket PASSES and its commit lands, it writes the
-        # journal and exits with phase `iterate`, so `start` resumes.
+        # v8.1.19: stop after the named ticket of the running experiment
+        # PASSES and its commit lands; `start` resumes. The one way to
+        # stop the chain cleanly before its end (Mark: "隨時插手喊停").
         tid = " ".join(args[1:]).strip()
         if not tid:
             die('usage: loop.py pause-after "Phase N, Step M"')
         st = load(STATE, None)
         if not isinstance(st, dict):
-            die("no readable loop-state.json here -- no loop to pause")
+            die("no experiment is running here -- nothing to pause")
         plan = ROOT / "Plan.md"
         known = list(tickets(plan.read_text())) if plan.exists() else []
         ids = [i for i, *_ in known]
         if ids and tid not in ids:
             die(f"'{tid}' is not a ticket in Plan.md. Tickets: "
                 + ", ".join(ids))
-        if any(i == tid and d for i, _t, _b, d in known):
-            print(f"!! {tid} is already done -- the pause will never fire. "
-                  f"Name a later ticket.")
         APPROVALS.mkdir(exist_ok=True)
-        pause_flag().write_text(tid + "\n")     # see pause_requested()
+        pause_flag().write_text(tid + "\n")
         event("pause_requested", detail=f"pause after {tid}", by="user")
-        print(f"the driver will pause after {tid} PASSES and is committed "
-              f"(phase stays `iterate`; `start` resumes). It reads this "
-              f"flag at the ticket boundary, so a ticket already running "
-              f"finishes first.")
+        print(f"the driver will pause after {tid} PASSES and is committed; "
+              f"`start` resumes.")
         return
-
     if args and args[0] == "note":
-        # v8.1.16: provenance for the human's hand. Every loop in the
-        # agentRl deployment had a manual change made under the running
-        # driver -- a simulator swapped, a hook patched, a budget edited,
-        # checkpoints deleted -- and each later surfaced as "the record
-        # does not match the run" because nothing recorded it at the
-        # moment it happened (journal/from-agentrl-retro-20260902.md,
-        # problem 4). One event, written where the journal reads.
         text = " ".join(args[1:]).strip()
         if not text:
             die('usage: loop.py note "<what you changed and why>"')
         event("note", detail=text, by="user")
-        print("noted in events.jsonl (it will appear under the "
-              "journal's Notable events)")
+        print("noted in events.jsonl")
         return
-
     if args and args[0] == "status":
         if "--json" in argv:
-            print(json.dumps(load(STATE, {}), indent=2))
+            print(json.dumps({"goal": load(GSTATE, {}),
+                              "experiment": load(STATE, {})}, indent=2))
         else:
-            phase_status(load(GOAL, {}) or {})
+            phase_status(experiment_cfg())
         return
-    if args and args[0] == "approve":
-        # v8.1.1: used to touch BOTH gate flags. wait_approval() deletes
-        # any pre-existing flag on entry, so approving before the driver
-        # reached the gate silently did nothing -- an invisible failure
-        # mode. Target the pending gate, and say so when there is none.
-        if len(args) > 1 and args[1] not in ("plan", "replan"):
-            die(f"'{args[1]}' is not a gate (plan | replan). Nothing "
-                f"approved. A note goes after --note: "
-                f'approve --note "<why>"')
-        gate = args[1] if len(args) > 1 else \
-            load(STATE, {}).get("pending_gate")
-        if gate not in ("plan", "replan"):
-            print("No gate is pending (loop-state.json has no "
-                  "pending_gate). Nothing approved.", file=sys.stderr)
-            sys.exit(1)
-        # 8.2.2: the gate is READ before it is cleared. `approve` touched
-        # the flag unconditionally, so a gate carrying a CRITERIA CONCERN
-        # or an OPEN ASSUMPTION cleared exactly like one carrying none.
-        concerns = gate_concerns()
-        if concerns and not note.strip():
-            die("This gate carries lines only a human can settle:\n  - "
-                + "\n  - ".join(concerns)
-                + '\n\n  Nothing approved. State the disposition of each '
-                  '(amended before data,\n  converted to a recorder, or '
-                  'left as written) with:\n    approve --note "<what '
-                  'was decided, and by whom>"')
-        APPROVALS.mkdir(exist_ok=True)
-        (APPROVALS / f"{gate}.approved").touch()
-        if note:
-            event("note", detail=f"approval of {gate}: {note}", by="user")
-        print(f"approved: {gate}" + (f" (noted: {note})" if note else ""))
+    if args and args[0] == "signoff":
+        phase_signoff(args)
         return
-    if args and args[0] == "replan":
-        # v8.1.15: the user-initiated half of the REPLAN route.
-        # Recommended by two consecutive retros before it shipped; the
-        # workaround on record is a control tower hand-editing
-        # loop-state.json mid-loop (journal/retro-20260824-aibench.md,
-        # rec 4). Queues a fresh plan phase: the next driver start
-        # re-plans with the reason, re-reviews, and waits at the gate.
-        # It counts against max_replans -- budgets are hot-reloadable,
-        # so raise the cap in the worktree's goal.json if you need to.
-        reason = " ".join(args[1:]).strip()
-        if not reason:
-            die('usage: loop.py replan "<reason>" -- the reason seeds '
-                'the fresh Planner and the ledger; it cannot be empty')
-        st = load(STATE, None)
-        if not isinstance(st, dict):
-            die("no readable loop-state.json here -- nothing to replan")
-        n = st.get("replans", 0) + 1
-        goal = load(GOAL, None)
-        cap = (goal.get("budgets") or {}).get("max_replans", 3) \
-            if isinstance(goal, dict) else 3
-        if n > cap:                                   # 8.2.2
-            die(f"replan #{n} is past budgets.max_replans ({cap}). Raise "
-                f"the cap in the worktree's goal.json first; nothing was "
-                f"queued.")
-        # v8.1.18: flush the ticket's half-built work FIRST, exactly as
-        # the Evaluator-REPLAN path does (`wip(loop): ... before replan`).
-        # This command only wrote state, so on the next start
-        # flush_pregate()'s `git add -A` swept a Generator's attempt-1
-        # files into the `plan(loop): replan #1 approved` commit -- three
-        # authors under one title again, the shape v8.1.7 exists to
-        # prevent, and a per-ticket Boundary audit off `git log` cannot
-        # pass that way (JEV loop 3;
-        # journal/retro-20261015-cross-project.md, B5). A clean tree
-        # commits nothing and says nothing.
-        tid = st.get("current_ticket")
-        if tid and sh("git status --porcelain").stdout.strip():
-            sha = git_commit(f"wip(loop): {tid} before user replan #{n} "
-                             f"-- {reason}")
-            if sha:
-                event("wip_committed", detail=f"{tid} {sha} before user "
-                                              f"replan #{n}")
-        st["replans"] = n
-        st["phase"] = "plan"
-        st["replan_reason"] = reason
-        save(STATE, st)
-        event("replan", detail=f"user-initiated: {reason}",
-              n=st["replans"])
-        print(f"replan #{st['replans']} queued -- restart the driver to "
-              f"re-plan, re-review and gate. If a driver is still "
-              f"running, stop it first: its next state save would "
-              f"overwrite this.")
+    if args and args[0] == "findings":
+        src = "discussion"
+        if "--source" in argv:                 # [init]: the record it came from
+            i = argv.index("--source")
+            src = argv[i + 1] if i + 1 < len(argv) else src
+            args = [a for a in args if a != src]
+        phase_findings(args, src)
         return
-
     if args and args[0] == "init":              # 8.3.0
         phase_init(argv)
         return
-
     if args and args[0] == "manifest":
-        # v8.1.20: maintainer command, run in the framework repo at each
-        # release (MAINTENANCE.md section 5). Deployments never run it;
-        # they read the result through `status` and the journal.
         p = write_manifest()
         m = load(p, {})
         print(f"wrote {p.relative_to(ROOT)}: version {m.get('version')}, "
               f"{len(m.get('files', {}))} template files")
         return
 
-    cfg = load(GOAL, None)
-    if cfg is None:
-        die("goal.json not found or unreadable -- run the [loop] Ask "
-            "phase first.")
-
-    if args and args[0] == "close":
-        phase_close(cfg, load(STATE, {}), "--force" in argv)
-        return
-
-    # Five deterministic gates, cheapest first. Nothing is planned and
-    # nothing is spent until they pass; plan_problems() runs inside the
-    # contract review, where a plan first exists to check.
+    g = read_contract(GOAL_MD)
+    if g is None:
+        die(contract_error(GOAL_MD) + " -- the [loop] Ask phase writes it "
+            "with you (a one-line goal, budgets, models, and a `## Contract` "
+            "json block).")
+    bad = goal_problems(g)
+    if bad:
+        die("Goal.md's Contract is not usable:\n  - " + "\n  - ".join(bad))
     machinery()
-    validate_goal(cfg)
-    # 8.3.0: `.claude/cdd.json` budgets fill the caps goal.json leaves out
-    cfg["budgets"] = {**(project_cfg().get("budgets") or {}),
-                      **cfg["budgets"]}
+    g["budgets"] = {**(project_cfg().get("budgets") or {}), **g["budgets"]}
 
-    # `start` spawns the real driver elsewhere; isolation and preflight
-    # are that process's gates to run, in the tree it will actually use.
     if args and args[0] == "start":
-        phase_start(cfg, allow_here)
+        phase_start(g, allow_here)
         return
-
-    # v8.1.2: `check` used to run AFTER require_isolation, so it died in
-    # the primary tree -- exactly where you want to run it, before there
-    # is a worktree at all. It spawns nothing, so there is nothing to
-    # contain; isolation is reported rather than enforced.
     if args and args[0] == "check":
-        preflight(cfg, resume=STATE.exists())
+        print("  goal: " + str(g.get("goal")))
         print("  isolation: "
               + ("linked worktree" if in_linked_worktree()
                  else "primary tree -- `start` will make a worktree"))
-        ok, crit = check_criteria(cfg)
-        for r in crit:
-            print("  " + criteria_line(r))
-        print(f"\ncriteria gate: {'PASS' if ok else 'FAIL'}")
-        pre = sorted({c["source"] for c in cfg.get("criteria", [])
-                      if (ROOT / c["source"]).exists()})
-        if pre:
-            print("!! evidence already on disk, so a fresh `start` will "
-                  "refuse: " + ", ".join(pre))
+        if EXPERIMENT.exists():
+            validate_goal(experiment_cfg())
+            print("  experiment contract: usable")
         gap = notify_gap()
         if gap:
             print(f"!! {gap}")
         return
 
-    require_isolation(cfg, allow_here)
+    require_isolation(g, allow_here)
     hold_driver_lock()                         # 8.3.3
-    preflight(cfg, resume=STATE.exists())
     ensure_gitignore()
-
-    # Before the state file exists, this loop has produced nothing -- so
-    # anything sitting at a criterion's source belongs to someone else.
-    if not STATE.exists():
-        evidence_gate(cfg)
-
-    st = load_state()
-    criteria_at_resume(cfg, st)                # 8.2.5
-    clock_start(st)                            # saves STATE (v8.1.7)
-    event("loop_start" if st["iteration"] == 0 else "loop_resume",
-          detail=cfg.get("goal", ""))
-
-    # v8.1.6: the record is written from a `finally`, so an escalation, a
-    # SystemExit out of a failed contract review and an outright crash
-    # all leave one -- see write_journal(). It must never mask the exit
-    # it is running under, hence the bare except.
+    gs = load_gstate(g)
+    clock_start(gs)
+    event("goal_start" if not gs["experiments"] and gs["phase"]
+          == "strategize" else "goal_resume", detail=g.get("goal", ""))
     try:
-        if st["phase"] == "plan":
-            phase_plan(cfg, st)
-        if st["phase"] == "contract_review":
-            phase_contract_review(cfg, st)
-        if st["phase"] == "gate":
-            # v8.1.7: the banner used to assert "contract-reviewed"
-            # unconditionally. It can now arrive here with the review cut
-            # short for budget, and a gate that misreports what it is
-            # handing you is worse than no gate.
-            wait_approval(st, "plan",
-                          "Plan.md ready. Contract review: "
-                          + st.get("contract", "not recorded")
-                          + ".\nReview it, then approve."
-                          + concept_oversize())
-            gate_cleared(cfg, st, "plan approved")
-            st["phase"] = "iterate"
-            save(STATE, st)
-        if st["phase"] == "iterate":
-            phase_iterate(cfg, st)
-        if st["phase"] == "final_eval":
-            phase_final(cfg, st)
+        run_goal(g, gs)
     finally:
-        # Close the runtime segment before anything reads it. Without
-        # this the shakedown run left `run_epoch` open at `done`, so
-        # every later `status` on the finished loop billed it for the
-        # calendar time since -- the exact reading wall_hours() exists
-        # to remove (found by the 8.1.7 toy run, 2026-07-31).
-        clock_stop(st)
-        try:
-            rec = write_journal(cfg, st)
-            event("journal_written", detail=str(rec.relative_to(ROOT)))
-        except Exception as exc:                       # never mask
-            print(f"(journal record failed: {exc})", file=sys.stderr)
-
-    if st["phase"] == "done":
-        event("housekeeping_reminder",
-              detail="fill the journal Feedback block, read a sample of "
-                     "the loop's diffs and explain them, then close the "
-                     "loop: python3 .claude/driver/loop.py close")
+        clock_stop(gs)
 
 
 if __name__ == "__main__":

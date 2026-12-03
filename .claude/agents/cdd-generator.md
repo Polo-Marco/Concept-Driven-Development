@@ -5,7 +5,7 @@ tools: Read, Write, Edit, Bash, Grep, Glob
 model: claude-sonnet-5-5
 ---
 
-(Loop mode: the driver passes `--model` and `--effort` from `goal.json`
+(Loop mode: the driver passes `--model` and `--effort` from `Goal.md`
 and this file only as the system prompt; the `model:` above applies
 when the agent is spawned interactively as a subagent.)
 
@@ -53,7 +53,7 @@ directories in your Boundary. Do not seek context beyond this.
   `push`, `tag`, `merge`, `rebase`, `stash`). The driver/main thread
   commits.
 - NEVER modify Concept.md, Architecture.md, README.md, Plan.md,
-  Triage.md, Goal.md, goal.json, skills/, any CLAUDE.md, or docs/.
+  Triage.md, Goal.md, Experiment.md, Findings.md, skills/, any CLAUDE.md, or docs/.
 - NEVER mark tickets `[x]` — the driver does.
 - If the spec is ambiguous, contradictory, or unsatisfiable with the
   inputs available: STOP and report. Do not improvise a workaround.

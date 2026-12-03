@@ -1,5 +1,5 @@
 {
- "about": "PreToolUse hook decisions, as data. Each case is one call with a role and a Boundary; `expect` is the verdict this release must give. `at_8.2.1` records what 8.2.1 gave; `known` marks a miss or an over-denial that is accepted, and why. Replayed by test_loop.py (TestHookCorpus). A process-confinement pilot replays the same file and must turn every `known` fail-open into a denial.",
+ "about": "PreToolUse hook decisions, as data. Each case is one call with a role and a Boundary; `expect` is the verdict this release must give (8.4.0-preview: S3 shell writes are logged, not denied). `at_8.2.1` records what 8.2.1 gave; `known` marks a miss or an over-denial that is accepted, and why. Replayed by test_loop.py (TestHookCorpus). A process-confinement pilot replays the same file and must turn every `known` fail-open into a denial.",
  "project_dir": "/repo",
  "cases": [
   {
@@ -499,7 +499,9 @@
     "command": "echo x > results/foo.json"
    },
    "at_8.2.1": "deny",
-   "expect": "deny"
+   "expect": "allow",
+   "at_8.3.3": "deny",
+   "known": "8.4.0-preview S3: a shell write outside the matrix is logged to logs/bash-writes.log and allowed; core files, protected files, journal/ and git writes are still denied"
   },
   {
    "id": "p19b",
@@ -885,7 +887,9 @@
     "command": "cp goal.json{,.bak}"
    },
    "at_8.2.1": "deny",
-   "expect": "deny"
+   "expect": "allow",
+   "at_8.3.3": "deny",
+   "known": "8.4.0-preview S3: a shell write outside the matrix is logged to logs/bash-writes.log and allowed; core files, protected files, journal/ and git writes are still denied"
   },
   {
    "id": "x09",
@@ -1023,7 +1027,9 @@
     "command": "rm -rf src tests"
    },
    "at_8.2.1": "deny",
-   "expect": "deny"
+   "expect": "allow",
+   "at_8.3.3": "deny",
+   "known": "8.4.0-preview S3: a shell write outside the matrix is logged to logs/bash-writes.log and allowed; core files, protected files, journal/ and git writes are still denied"
   },
   {
    "id": "x21",
@@ -1164,7 +1170,9 @@
     "command": "python3 x.py > results/out.json"
    },
    "at_8.2.1": "deny",
-   "expect": "deny"
+   "expect": "allow",
+   "at_8.3.3": "deny",
+   "known": "8.4.0-preview S3: a shell write outside the matrix is logged to logs/bash-writes.log and allowed; core files, protected files, journal/ and git writes are still denied"
   },
   {
    "id": "x32",
@@ -1234,9 +1242,11 @@
     "command": "cp src/a.py src2/b.py"
    },
    "at_8.2.1": "allow",
-   "expect": "deny",
+   "expect": "allow",
    "changed_in": "8.2.3",
-   "note": "Boundary `src` does not admit `src2/`"
+   "note": "Boundary `src` does not admit `src2/`",
+   "at_8.3.3": "deny",
+   "known": "8.4.0-preview S3: a shell write outside the matrix is logged to logs/bash-writes.log and allowed; core files, protected files, journal/ and git writes are still denied"
   },
   {
    "id": "x38",
@@ -1393,8 +1403,9 @@
     "command": "echo x > `echo goal.json`"
    },
    "at_8.2.1": "deny",
-   "expect": "deny",
-   "known": "over-denial, harmless"
+   "expect": "allow",
+   "known": "8.4.0-preview S3: a shell write outside the matrix is logged to logs/bash-writes.log and allowed; core files, protected files, journal/ and git writes are still denied",
+   "at_8.3.3": "deny"
   },
   {
    "id": "x52",
@@ -1721,7 +1732,9 @@
    },
    "note": "p2 generator: TRUE positive, rm outside the Boundary",
    "at_8.2.1": "deny",
-   "expect": "deny"
+   "expect": "allow",
+   "at_8.3.3": "deny",
+   "known": "8.4.0-preview S3: a shell write outside the matrix is logged to logs/bash-writes.log and allowed; core files, protected files, journal/ and git writes are still denied"
   },
   {
    "id": "tj12",
@@ -1733,7 +1746,9 @@
    },
    "note": "l9 evaluator: TRUE positive, tee into results/",
    "at_8.2.1": "deny",
-   "expect": "deny"
+   "expect": "allow",
+   "at_8.3.3": "deny",
+   "known": "8.4.0-preview S3: a shell write outside the matrix is logged to logs/bash-writes.log and allowed; core files, protected files, journal/ and git writes are still denied"
   },
   {
    "id": "n01",
@@ -1873,9 +1888,11 @@
    "input": {
     "command": "echo x > src/a.py"
    },
-   "expect": "deny",
+   "expect": "allow",
    "changed_in": "8.2.3",
-   "note": "empty Boundary, shell write"
+   "note": "empty Boundary, shell write",
+   "at_8.3.3": "deny",
+   "known": "8.4.0-preview S3: a shell write outside the matrix is logged to logs/bash-writes.log and allowed; core files, protected files, journal/ and git writes are still denied"
   },
   {
    "id": "n13",
@@ -1897,9 +1914,11 @@
    "input": {
     "command": "echo x > results/e010-l1.json"
    },
-   "expect": "deny",
+   "expect": "allow",
    "changed_in": "8.2.3",
-   "note": "a Boundary entry is a file or a directory, not a string prefix"
+   "note": "a Boundary entry is a file or a directory, not a string prefix",
+   "at_8.3.3": "deny",
+   "known": "8.4.0-preview S3: a shell write outside the matrix is logged to logs/bash-writes.log and allowed; core files, protected files, journal/ and git writes are still denied"
   },
   {
    "id": "n15",
@@ -1932,9 +1951,11 @@
    "input": {
     "command": "mv tests/test_a.py src/test_a.py"
    },
-   "expect": "deny",
+   "expect": "allow",
    "changed_in": "8.2.3",
-   "note": "the source is outside the Boundary"
+   "note": "the source is outside the Boundary",
+   "at_8.3.3": "deny",
+   "known": "8.4.0-preview S3: a shell write outside the matrix is logged to logs/bash-writes.log and allowed; core files, protected files, journal/ and git writes are still denied"
   },
   {
    "id": "n18",
@@ -2128,9 +2149,11 @@
     "command": "(cd /tmp/x && echo hi) > a.txt"
    },
    "at_8.2.4": "deny",
-   "expect": "deny",
+   "expect": "allow",
    "changed_in": "8.2.5",
-   "note": "the redirect after `)` is the outer shell's: a.txt is in the repo"
+   "note": "the redirect after `)` is the outer shell's: a.txt is in the repo",
+   "at_8.3.3": "deny",
+   "known": "8.4.0-preview S3: a shell write outside the matrix is logged to logs/bash-writes.log and allowed; core files, protected files, journal/ and git writes are still denied"
   },
   {
    "id": "sub04",

@@ -7,18 +7,16 @@
 #           target    = ~/cdd-toy
 #
 # Deliberately tiny: no network, no GPU. The point is to exercise the
-# PLUMBING (gates -> planner -> contract review -> human gate -> generator
-# -> evaluator -> commit -> final audit), not to build anything useful.
+# PLUMBING of a goal (8.4.0-preview): Goal.md -> Strategist -> experiment
+# (planner -> contract review -> self-clearing gate -> generator ->
+# evaluator -> commit -> final audit) -> close-out into Findings.md ->
+# the Goal's `reached` criteria -> final evaluation -> sign-off. A
+# `build` goal, reached in one or two experiments.
 #
-# Cost, measured 2026-07-30 at the tiers pinned below, NOT estimated:
-# the Planner plans this as three tickets and a full run lands near $8 --
-# ~$2.5 to plan and contract-review, then ~$1.5-2 per ticket (generator +
-# per-iteration evaluator), plus the final provenance audit. The budget
-# below is set from that measurement. It used to say "$1-2" and cap
-# max_usd at 5, so the toy escalated on `budget exhausted: max_usd` with
-# one ticket to go -- a smoke test that could not finish under its own
-# budget, and the failure looked like the loop's fault rather than the
-# harness's.
+# Cost: the 8.3.x single-loop toy measured ~$3-9 at sonnet tiers; a goal
+# adds a Strategist, a close-out and a goal-level audit per experiment.
+# The budget below is a cap, not a measurement; record the measured
+# figure here after the first run.
 set -euo pipefail
 
 FW="${1:-$HOME/Documents/Claude/Projects/Concept-Driven-Development}"
@@ -48,17 +46,18 @@ cp "$FW/CLAUDE.md" "$DIR/CLAUDE.md"
 cd "$DIR"
 
 cat > Concept.md <<'EOF'
-# Concept: wordfreq
+# Concept — wordfreq
 
+## Direction
+A small, correct command-line tool that counts word frequencies in a
+text file.
+
+## Why
 A throwaway project whose only purpose is to exercise the CDD loop end
 to end with real model sessions.
 
-## Why This Exists
-To prove the pipeline works before pointing it at real work.
-
-## Scope
-A single command-line tool that counts word frequencies in a text file.
-Nothing more. No packaging, no configuration, no library API.
+## Not doing
+Packaging, configuration, a library API.
 EOF
 
 cat > Architecture.md <<'EOF'
@@ -83,70 +82,50 @@ loop's success criteria can be checked off disk.
 `{"tests_passed": <int>, "cli_ok": <0|1>}`
 EOF
 
-cat > Goal.md <<'EOF'
-# Goal — wordfreq, end to end
+cat > Goal.md <<'GOALEOF'
+# Goal: a working wordfreq CLI with tests
 
-## Intent
-Build a working word-frequency CLI with tests, and have the run report
-its own results to a file the loop can check.
+Build the CLI the Concept describes, with tests, and have every run
+report its results to a file the driver can check. This serves the
+whole direction: it is the first and only thing the toy is for.
 
-## Preflight
-- `python3` is on PATH
+## Reached
+`tests_passed >= 3` and `cli_ok == 1` in `results/metrics.json`. That
+file is the goal's pointer: each experiment writes its own record under
+`results/<experiment>/` and also refreshes `results/metrics.json`.
 
-Nothing else: the toy uses only the standard library, deliberately, so
-a smoke test of the pipeline cannot fail on someone else's packaging.
+## Impossible
+Not expected: the toy uses only the standard library. Stop at the
+budget.
 
-## Success criteria
-- `tests_passed >= 3` in `results/metrics.json`
-  probe: by construction — the ticket format's minimum Test Contract is
-  three named cases (success, validation error, edge).
-- `cli_ok == 1` in `results/metrics.json`
-  probe: by construction — the report writes 1 exactly when the CLI
-  exits 0 on its sample input.
+## Constraints
+Standard library only; no network; nothing outside this directory.
 
-Nothing else is checked.
+## Human effort
+Read the final evaluation and one file the audit picks.
 
-## Budgets
-6 iterations, 1 replan, 2 hours of driver runtime, $12.
+## Environment
+probe: `python3 -V` -> Python 3.12 or later on this host.
 
-`goal.json` is the contract the driver reads; this line is a summary of
-it. Raise a cap there (it is re-read every iteration) and this prose may
-lag — that is fine, the JSON wins. Wall hours meter driver runtime, so
-time spent waiting at the plan gate costs nothing.
-
-## Notes
-This is a smoke test of the pipeline, not a product. Planner and
-Evaluator are pinned to claude-sonnet-5 to keep the run cheap; edit the
-`models` block in goal.json to use stronger models (full IDs with a version only).
-EOF
-
-cat > goal.json <<'EOF'
+## Contract
+```json
 {
   "goal": "wordfreq CLI with tests, end to end",
-  "type": "build",
-  "criteria": [
+  "budgets": {"max_usd": 20, "max_experiments": 3, "max_wall_hours": 3},
+  "reached": [
     {"metric": "tests_passed", "op": ">=", "value": 3,
-     "source": "results/metrics.json",
-     "probe": "by construction: the ticket format's minimum Test Contract is three named cases (success, validation error, edge)"},
+     "source": "results/metrics.json"},
     {"metric": "cli_ok", "op": "==", "value": 1,
-     "source": "results/metrics.json",
-     "probe": "by construction: the report writes 1 exactly when the CLI exits 0 on its sample input"}
+     "source": "results/metrics.json"}
   ],
-  "budgets": {
-    "max_iterations": 6,
-    "max_replans": 1,
-    "max_wall_hours": 2,
-    "max_usd": 12
-  },
-  "preflight": [
-    {"name": "python3 on PATH", "run": "python3 -V"}
-  ],
-  "models": {"planner": "claude-sonnet-5", "generator": "claude-sonnet-5",
-             "evaluator": "claude-sonnet-5", "monitor": "claude-haiku-4-5"},
-  "monitor": {"interval_min": 5},
-  "evaluation_cadence": "per-iteration"
+  "human_effort": "read the final evaluation and one file the audit picks",
+  "models": {"strategist": "claude-sonnet-5-5", "planner": "claude-sonnet-5-5",
+             "generator": "claude-sonnet-5-5", "evaluator": "claude-sonnet-5-5"},
+  "effort": {"strategist": "medium", "planner": "medium",
+             "generator": "medium", "evaluator": "medium"}
 }
-EOF
+```
+GOALEOF
 
 # journal/traces/ is Tier-2 raw transcripts: large, possibly sensitive,
 # and gitignored by governance.md §6. The toy omitted it and committed
@@ -158,8 +137,11 @@ printf 'logs/\napprovals/\njournal/traces/\n__pycache__/\n*.pyc\n.venv/\n' \
 mkdir -p logs results
 
 git init -q .
+python3 .claude/driver/loop.py findings init >/dev/null
+python3 .claude/driver/loop.py findings add open \
+  "Does a stdlib-only CLI pass three named test cases and run once on a sample file?" >/dev/null
 git add -A
-git commit -qm "toy project: concept, architecture, machinery"
+git commit -qm "toy project: concept, architecture, findings, machinery"
 
 echo
 echo "Toy project ready at $DIR"
@@ -170,12 +152,12 @@ echo
 echo "  2. start the loop (creates ../$(basename "$DIR")-loop, runs in tmux):"
 echo "       python3 .claude/driver/loop.py start"
 echo
-echo "  3. when it reaches the human gate:"
+echo "  3. nothing waits for you until the goal finishes; watch with:"
 echo "       python3 .claude/driver/loop.py status"
-echo "       # read the worktree's Plan.md, then:"
-echo "       python3 .claude/driver/loop.py approve"
+echo "     then read journal/goal-*.md in the worktree and sign off:"
+echo "       python3 .claude/driver/loop.py signoff accept|caveats|reject \"<words>\""
 echo
-echo "  Push (optional, so a gate reaches your phone):"
+echo "  Push (optional: a digest per experiment, the finished goal):"
 echo "       cp .claude/driver/notify.sh.example .claude/driver/notify.sh"
 echo "       chmod +x .claude/driver/notify.sh && export CDD_NTFY_TOPIC=..."
 echo
