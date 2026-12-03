@@ -23,10 +23,12 @@ changelog, commit messages MUST be detailed.
 - **Retro Session:** does NOT commit code. May commit its `journal/`
   summary.
 - **Loop mode:** the driver is the only committer. `plan(loop):` for
-  everything the plan phase produced, committed the moment its human
-  gate clears; `feat(loop):` per passed ticket (verdict + evidence in
-  the body); `wip(loop):` before a replan or on escalation. Sessions
-  never commit inside a loop.
+  everything the plan phase produced, committed the moment its gate
+  clears; `feat(loop):` per passed ticket (verdict + evidence in the
+  body); `wip(loop):` before a replan or an ending; `exp(loop):` at
+  each experiment's close-out (outcome, what Findings gained);
+  `goal(loop):` when the goal finishes and when the user signs off.
+  Sessions never commit inside a loop.
 - Commit messages must be detailed and informative — they ARE the
   project's changelog. Include what was built, which files changed,
   and any notable decisions.
@@ -75,10 +77,10 @@ commands to `logs/latest.log` is governed by
 
 - Write tests before application logic. TDD catches regressions and
   proves basic functionality; the user is the final evaluator.
-- **No permanent test reads the live loop contract** (`goal.json`,
-  `Goal.md`) or any other ephemeral loop artifact. Fixtures carry their
-  own copy under another name (`goal.fixture.json`): the hook protects
-  those two names in every directory.
+- **No permanent test reads the live loop contract** (`Goal.md`,
+  `Experiment.md`) or any other ephemeral loop artifact. Fixtures carry
+  their own copy under another name (`goal.fixture.md`): the hook
+  protects those names in every directory.
 - **No test writes under a criterion's `source` tree** (`results/` or
   whatever the goal names). Every default output path a writer has is
   redirected by an autouse fixture into the test's own tmp dir, and no
@@ -88,21 +90,22 @@ commands to `logs/latest.log` is governed by
 
 | File | Lifecycle | Purpose |
 |---|---|---|
-| `Concept.md` | Persistent; changes with direction | Vision, scope, principles. Status goes to `docs/status.md` |
-| `Architecture.md` | Persistent; the current system (layered) | System design source of truth |
-| `README.md` | Persistent, evolving | User-facing: install, run, test, use |
+| `Concept.md` | Persistent; the user's, changed in `[init]`/`[discuss]` | The direction: vague and aspirational on purpose. No status, no experiments |
+| `Findings.md` | Persistent; the driver writes it at each close-out | What the project knows now: Known / Ruled out / Open / History |
+| `Architecture.md` | Persistent; the current SHARED system, rewritten not appended | System design source of truth. A component enters when a second experiment reuses it |
+| `README.md` | Persistent, evolving | User-facing: install, run, test, use the shared system |
 | `Plan.md` | **Ephemeral** — deleted after full loop | Task tickets |
 | `Triage.md` | **Ephemeral** — deleted after full loop | Bug hypotheses |
 | `Architecture-<source>.md` / `Merge-Analysis.md` | **Ephemeral** — `[merge]` working artifacts | Per-source models + conflict map |
-| `Evaluation.md` | **Ephemeral** — deleted after user signs off | Evaluator verdict + audits |
-| `Goal.md` + `goal.json` | **Ephemeral** — frozen at loop start, deleted by `close` | User-owned goal contract |
-| `ledger.jsonl` | **Ephemeral** — copied to `journal/raw/<record>/` by `close`, then deleted | Trial memory for REPLANs (driver-written) |
-| `loop-state.json` / `events.jsonl` | Ephemeral, gitignored | Driver state (crash resume) + event feed |
+| `Evaluation.md` | **Ephemeral** — kept in `journal/raw/<record>/` | Evaluator verdict + audits |
+| `Goal.md` | **Ephemeral** — frozen when the goal starts, archived at sign-off | The user's goal contract (`## Contract` block) |
+| `Experiment.md` / `strategy.json` | **Ephemeral** — the Strategist's; archived at each close-out | One experiment's contract / a declaration |
+| `ledger.jsonl` | **Ephemeral** — copied to `journal/raw/<record>/` at close-out, then deleted | Trial memory for REPLANs (driver-written) |
+| `loop-state.json` / `goal-state.json` / `events.jsonl` | Ephemeral, gitignored | Driver state (crash resume) + event feed |
 | `verdict.json` | **Ephemeral** | Machine verdict (Evaluator → driver) |
-| `journal/*.md` | Persistent | Per-loop session records + user feedback (for `[retro]`) |
+| `journal/*.md` | Persistent | Per-experiment records; `journal/goal-*.md` the final evaluation + sign-off (for `[retro]`) |
 | `journal/traces/*.jsonl` | Persistent, gitignored; written into the PRIMARY tree | Full raw session transcripts (Tier 2, Claude Code hook) |
-| `journal/raw/<record>/` | Persistent | `ledger.jsonl` + `events.jsonl` of a closed loop |
-| `journal/backlog.md` | Persistent; `close`/`[retro]` append, Ask prunes | Open findings |
+| `journal/raw/<record>/` | Persistent | An experiment's own spec (`Experiment.md`, `Plan.md`), audits and machine records |
 | `skills/` | Persistent, evolving | Execution patterns and rules |
 | `**/CLAUDE.md` (nested) | Persistent, evolving | Module-specific conventions (Planner-maintained) |
 | `docs/*.md` | Persistent, user-maintained | External reference docs (immutable to agents) |
@@ -111,8 +114,8 @@ commands to `logs/latest.log` is governed by
 | `logs/latest.log` | Ephemeral, gitignored | Most recent run's stdout/stderr |
 | `logs/denials.log` | Ephemeral, gitignored | Every PreToolUse authority denial |
 
-Only one of Plan.md or Triage.md exists at a time; `close` deletes it
-and any `Evaluation.md` (in manual mode, the user does).
+Only one of Plan.md or Triage.md exists at a time; the close-out
+deletes it and any `Evaluation.md` (in manual mode, the user does).
 
 ## 6. Session Journal (development-process tracking)
 
@@ -120,55 +123,28 @@ and any `Evaluation.md` (in manual mode, the user does).
 so `[retro]` can improve the framework. Two tiers:
 
 **Tier 1 — curated summary (`journal/*.md`, primary).** A short record
-per loop: decisions, not every tool call.
+per experiment: decisions, not every tool call.
 
-- One file per pipeline loop: `journal/YYYYMMDD-HHMMSS-<mode>.md`.
+- One file per experiment: `journal/YYYYMMDD-HHMMSS-<type>.md`.
 - **In loop mode the DRIVER writes it** from `ledger.jsonl` +
   `loop-state.json` + `events.jsonl`, on every terminal exit, and
-  rewrites it on resume. Sessions inside a loop append nothing. The
-  driver never touches the `## Feedback` block.
+  rewrites it on resume. Sessions inside a loop append nothing.
+- **One file per goal: `journal/goal-YYYYMMDD-HHMMSS.md`**, the final
+  evaluation — the answer and its audit, what Findings learned, the
+  samples to inspect, the chain of experiments, spend. Its `## Sign-off`
+  is the user's verdict in their own words (`loop.py signoff`); nothing
+  closes a goal without it.
 - **In manual sessions each session appends its own record**: the
   Planner what it planned and why; the Generator what it built, commit
   SHAs, stops/retries; the Evaluator its verdict.
-- **The `## Feedback` block** is filled at loop end: `Filled by:
-  user | operator under delegation`, a rating (good / ok / bad), the
-  user's own words (verbatim, dated) or `none given`, what went well,
-  and any *instruction that was not followed*. `loop.py close` refuses
-  a template block or a blank words line.
 - Keep records short and factual.
 
 **Tier 2 — full raw trace (`journal/traces/*.jsonl`, Claude Code
-only).** The complete transcript, captured by the `SessionEnd` hook
-(`.claude/hooks/archive_transcript.py`) into the PRIMARY tree's
-`journal/traces/` even when the session ran in a worktree. Gitignored
-(large, possibly sensitive). The agent never writes Tier-2 files.
+only)**, captured by the `SessionEnd` hook into the PRIMARY tree's
+`journal/traces/`. Gitignored; the agent never writes it.
 
-Suggested per-loop skeleton:
-
-```markdown
-# Session Journal — <mode> — <date>
-
-## Request
-[What the user asked for]
-
-## Planner
-[Key decisions, files written, open questions]
-
-## Generator
-[Tickets executed, commits (SHAs), stops/retries, run-log notes]
-
-## Evaluator
-[Verdict + top findings, or "skipped"]
-
-## Feedback
-- Filled by: [user | operator under delegation]
-- Rating: [good | ok | bad]
-- User's words (verbatim + date, or "none given"):
-- What went well:
-- Instruction(s) not followed:
-- Notes:
-
-## Full trace
-[journal/traces/<timestamp>-<session>.jsonl — auto-archived by the
-SessionEnd hook, Claude Code only. "none" if running under Cursor.]
-```
+Suggested skeleton for a manual session's record: `## Request`,
+`## Planner`, `## Generator` (tickets, SHAs, stops), `## Evaluator`
+(verdict + top findings), `## Feedback (manual sessions)` (the user's
+words verbatim + date, or "none given"; any instruction not followed),
+`## Full trace` (the trace path, or "none" under Cursor).

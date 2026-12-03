@@ -19,7 +19,7 @@ Core Principles (`.claude/rules/principles.md`), and Phase Authority
 
 | File | Retro |
 |---|---|
-| `journal/*.md` | Read / Write (retro summary; appends to `journal/backlog.md`) |
+| `journal/*.md` | Read / Write (retro summary) |
 | everything else (`Concept`, `Architecture`, `skills`, `docs`, `src`, `tests`) | **Read only** |
 
 Retro changes nothing but the journal. It recommends; the user (via
@@ -41,11 +41,15 @@ User types `[retro]` — optionally scoped:
   with evidence (a commit, a `file:line`, or the loop where it showed).
   This table opens your summary. A recommendation that did not land is
   a finding in its own right.
-- Read the relevant `journal/*.md` **summaries** (Tier 1). Each has:
-  Request, Planner, Generator, Evaluator, a **Feedback** block (rating,
-  who filled it, the user's own words or `none given`, what went well,
-  instruction-not-followed, notes), a **Backlog**, and a **Full trace**
-  pointer. Count the records whose user's words are `none given`.
+- Read the relevant `journal/*.md` **summaries** (Tier 1): one record
+  per experiment (Outcome, tickets, iterations, notable events), and
+  per goal a `journal/goal-*.md` final evaluation — the answer, the
+  conclusion audit, what Findings learned, the chain of experiments
+  and the user's **sign-off in their own words**. The sign-offs are
+  the only place the user's judgement is recorded: read every one.
+  Older records (before 8.4) carry a delegated Feedback block instead.
+- Read `Findings.md` and its History: what the goals learned, and
+  which experiments the Strategist chose to learn it.
 - Work from the summaries first — they are the high-signal layer.
 - **Drill into Tier 2 only when needed:** for a loop the user rated
   "bad" or flagged "instruction not followed", open its
@@ -71,10 +75,10 @@ Look across loops for:
 Quantify where you can ("3 of the last 5 modify loops flagged Boundary
 overreach"). Cite the specific journal entries. The driver's Outcome
 block now carries the counts a retro used to reconstruct by hand —
-review rounds, Monitor polls and non-HEALTHY verdicts, GPU-hours, each
-trial's wall time, `Filled by:` on the Feedback block — and
-`journal/raw/<record>/` keeps the ledger and events of every closed
-loop; read them before opening a trace.
+review rounds, trial checks and kills, GPU-hours, each trial's wall
+time, where the time went (trials, sessions, GPU utilisation) — and
+`journal/raw/<record>/` keeps each experiment's own spec, audits,
+ledger and events; read them before opening a trace.
 
 ### Step 2b: Harness staleness check (every retro; mandatory on a new model generation)
 
@@ -89,10 +93,13 @@ Components: the deterministic gates (`check_criteria`, evidence gate,
 `plan_problems`, preflight); the contract review (Mode 1); the
 per-ticket and first-green audits (Mode 2); stop, cap and trial
 adjudication (Mode 3); the output gate, retry cap and no-op backstop;
-the Monitor and the driver's stall clock; the Deadline arithmetic; the
-PreToolUse hook (denials: true positives vs false); the human gate
-(approved by whom, after how long); the budgets (what tripped, what
-was raised). For each role: model, effort, sessions, spend, and the
+the driver's trial checks (stall clock, `kill_on:`); the Deadline
+arithmetic; the PreToolUse hook (denials: true positives vs false; the
+logged shell writes in `logs/bash-writes.log`: any that should have
+been denied?); the self-clearing gates (what a CRITERIA CONCERN ended);
+the Strategist (experiments chosen, how many answered their unknown,
+how many repeated a Ruled out entry); the declarations (confirmed vs
+rejected); the budgets (what tripped, what was raised). For each role: model, effort, sessions, spend, and the
 verdicts that CHANGED an outcome. Read the verdict column honestly —
 "load-bearing", "not exercised", "stale as written" — and send a
 component to `[discuss]` only when the record shows it idle or
@@ -162,9 +169,9 @@ Append a summary to `journal/` (e.g. `journal/retro-YYYYMMDD.md`):
 - Summarize the top 1–3 recommendations to the user.
 - Point them to the mode that applies each: framework/doc changes via
   `[discuss]`; skill/architecture changes via a Planner mode.
-- Append each recommendation that has not landed — this retro's and the
-  previous one's — to `journal/backlog.md` as one line naming this
-  retro's file. The next `[loop]` Ask phase reads it.
+- List each recommendation that has not landed — this retro's and the
+  previous one's — at the end of this retro's file. The next retro
+  opens with that table (Step 1).
 
 ## Hard Rules
 - DO ground every finding in journal entries (and git/logs) — cite them.

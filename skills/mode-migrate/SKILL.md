@@ -62,8 +62,8 @@ Core Principles (`.claude/rules/principles.md`).
 
 **Step 4: Halt**
 - Output questions. STOP. Loop until user says **"proceed to spec"**.
-- *(Loop mode: skip it — you are headless. `Goal.md` is the Ask phase's
-  output; unanswered questions become Assumptions in the plan. See
+- *(Loop mode: skip it — you are headless. `Experiment.md` is the
+  contract; unanswered questions become Assumptions in the plan. See
   `.claude/agents/cdd-planner.md` § "In loop mode there is no Ask phase
   and no halt".)*
 

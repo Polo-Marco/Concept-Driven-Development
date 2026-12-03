@@ -3,7 +3,9 @@
 ## Core Principle
 
 Authority is determined by the active session type, not the model.
-The Planner Session has full authority over core files.
+The user owns the direction (`Concept.md`) and the goal (`Goal.md`).
+The Strategist writes only the next experiment's contract.
+The Planner Session has full authority over the other core files.
 The Generator Session has zero authority over core files.
 The Evaluator Session has zero authority over everything except
 `Evaluation.md`.
@@ -13,7 +15,7 @@ The Discuss and Retro Sessions never touch code (see below).
 
 | File | Planner | Generator | Evaluator |
 |---|---|---|---|
-| `Concept.md` | Read / Write | **Read only** | **Read only** |
+| `Concept.md` | **Read only** | **Read only** | **Read only** |
 | `Architecture.md` | Read / Write | **Read only** (selective) | **Read only** |
 | `README.md` | Read / Write | **Read only** | **Read only** |
 | `Plan.md` / `Triage.md` | Read / Write | **Read only** (mark `[x]`) | **Read only** |
@@ -25,10 +27,12 @@ The Discuss and Retro Sessions never touch code (see below).
 | `journal/*.md` | Append | Append | Append |
 | `src/`, `tests/` | — | Read / Write (within Boundary) | **Read only** (may run) |
 
-Loop additions: `Goal.md`, `goal.json`, `ledger.jsonl`,
-`loop-state.json`, `events.jsonl` are **read-only to ALL sessions**
-(user- or driver-owned; hook-enforced). `verdict.json` is
-Evaluator-writable only. `.claude/**` and `.git/**` — the hook, the
+Loop additions: `Goal.md`, `Findings.md`, `ledger.jsonl`,
+`loop-state.json`, `goal-state.json`, `events.jsonl` are **read-only
+to ALL sessions** (user- or driver-owned; hook-enforced).
+`Experiment.md` and `strategy.json` are the **Strategist's** — the only
+files it may write, before the contract review freezes them.
+`verdict.json` is Evaluator-writable only. `.claude/**` and `.git/**` — the hook, the
 driver, settings, git hooks — are read-only to ALL sessions. In loop
 mode git commits are DRIVER-only, and so is `journal/`: no session
 commits or appends, including the Planner.
@@ -37,20 +41,25 @@ There is no `CHANGELOG.md` — git history is the changelog.
 `docs/` originals are user-maintained; only the user (and the Discuss
 Session, with confirmation) edits them.
 
-## Discuss & Retro Session Authority
+## Init, Discuss & Retro Session Authority
 
-These two sessions exist to *think*, not to build. Neither touches
-`src/`, `tests/`, `Plan.md`, or `Triage.md`.
+These sessions exist to *think* and to set direction, not to build.
+None touches `src/`, `tests/`, `Plan.md`, or `Triage.md`.
 
-| File | Discuss | Retro |
-|---|---|---|
-| `Concept.md` | Read / Write (with user confirmation) | **Read only** |
-| `docs/*.md`, `docs/inbox.md` | Read / Write (with user confirmation) | **Read only** |
-| `docs/DEVIATIONS.md` | Read / Append | **Read only** |
-| `Architecture.md` | **Read only** | **Read only** |
-| `README.md`, `skills/`, `**/CLAUDE.md` | **Read only** | **Read only** |
-| `journal/*.md` | **Read only** | Read / Write (retro summary) |
-| `src/`, `tests/` | **Read only** | **Read only** |
+| File | Init | Discuss | Retro |
+|---|---|---|---|
+| `Concept.md` | Read / Write (with the user) | Read / Write (with user confirmation) | **Read only** |
+| `docs/*.md`, `docs/inbox.md` | Read / Write (migration archive) | Read / Write (with user confirmation) | **Read only** |
+| `Findings.md` | Seed via `loop.py findings add` (with the user) | **Read only** | **Read only** |
+| `Architecture.md`, `README.md`, `**/CLAUDE.md` | Read / Write (migration, with the user) | **Read only** | **Read only** |
+| `skills/` | **Read only** | **Read only** | **Read only** |
+| `journal/*.md` | **Read only** | **Read only** | Read / Write (retro summary) |
+| `src/`, `tests/` | **Read only** | **Read only** | **Read only** |
+
+- **Init** runs once per project, with the user present: the direction,
+  the setup, and on an existing project the migration of its core
+  documents (`skills/mode-init/SKILL.md`). It deletes nothing a
+  migration moves: it goes to `docs/archive/`.
 
 - **Discuss** is the only agent session (besides the user) allowed to
   edit `docs/`. It applies edits only after the user confirms them, and
@@ -58,13 +67,13 @@ These two sessions exist to *think*, not to build. Neither touches
 - **Retro** reads `journal/` to surface patterns; it may write a retro
   summary into `journal/` but changes nothing else.
 
-## Monitor Session Authority
+## Strategist Session Authority
 
-The Monitor (`.claude/agents/cdd-monitor.md`) is spawned by the driver
-while a trial runs. It may READ the trial log, metrics files, and
-process/GPU state. It writes NOTHING and kills NOTHING — it returns a
-classification JSON and stops. All action on its verdict belongs to
-the driver.
+The Strategist (`.claude/agents/cdd-strategist.md`) runs between
+experiments. It may READ everything and run read-only probes. It
+writes ONLY `Experiment.md` or `strategy.json`, never code, never a
+core file, never `Goal.md` or `Findings.md`. It chooses HOW the goal is
+pursued, never WHAT counts as reached.
 
 ## Generator Boundary Rules
 

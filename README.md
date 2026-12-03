@@ -1,11 +1,17 @@
-# Concept-Driven Development (CDD) 8.3.3
+# Concept-Driven Development (CDD) 8.4.0-preview.1
 
-A session-based AI development pipeline that runs itself. You state a
-goal whose success criteria a machine can check, approve one plan, and a
-deterministic driver orchestrates fresh Planner / Generator / Evaluator /
-Monitor sessions until those criteria are met — or it escalates to you.
-Every line of code traces back to a **Concept** and an **Architecture**
-agreed before building. Git is the checkpoint system and the changelog.
+A session-based AI development pipeline that runs itself. You set a
+**direction**, agree a **goal** toward it, and a deterministic driver
+runs one experiment after another — fresh Strategist / Planner /
+Generator / Evaluator sessions each — until the goal is reached or
+shown impossible. Then it hands you one page to judge. Every line of
+code traces back to a **Concept**; everything learned on the way is in
+**Findings**. Git is the checkpoint system and the changelog.
+
+> **Preview.** 8.4.0-preview.1 changes how a project is driven (a goal
+> runs as a chain of experiments with no human gate between). It lives
+> on the `cdd-8.4-preview` branch; deployments stay on 8.3.x until it
+> is promoted.
 
 **Works with Claude Code and Cursor**; `[loop]` runs on the Claude Code
 CLI, and any role can run on Cursor's `agent` or Antigravity's `agy`
@@ -16,64 +22,66 @@ Generator's blind spots.
 
 AI coding agents forget their own decisions, invent architecture, grade
 their own work, drift from external contracts, over-engineer, and hand
-control back to you at every step. CDD answers this with a strict
-pipeline, structured files as external memory, hook-enforced authority
-per session role, always-on engineering principles, and — since 8.0 — a
-driver in place of your keyboard: success criteria are read off disk by
-code rather than judged by a model, and the goal contract is mechanically
-frozen so no session can move its own goalposts.
+control back to you at every step. CDD answers this with a north star
+the agents cannot move, structured files as external memory,
+hook-enforced authority per session role, always-on engineering
+principles, and a driver in place of your keyboard: success is read off
+disk by code rather than judged by a model, and the goal is frozen so
+no session can move its own goalposts.
 
-## The Three Commands
+## The Four Commands
 
 | Command | Persona | Purpose |
 |---|---|---|
-| `[discuss]` | The Thinking Partner | Think. Align direction; edit docs/Concept with confirmation. No code. |
-| `[loop] <goal>` | The Goal Setter | Do. Measurable goal in → driver-orchestrated Plan / Generate / Monitor / Evaluate → answer out. |
+| `[init]` | The Opener | Once per project: the direction (`Concept.md`), the setup, an empty `Findings.md` — or the migration of an existing project's core documents. |
+| `[discuss]` | The Thinking Partner | Think. Change the direction with you; no code. |
+| `[loop] <goal>` | The Goal Setter | Do. A goal written with you → experiments until reached or impossible → you sign off. |
 | `[retro]` | The Coach | Improve. Review journals; tune the framework and your habits. |
 
-Build, modify, migrate and merge are **goal types** inside `[loop]`. The
-7.0 mode skills in `skills/` remain directly invocable as an escape hatch
-under the same authority rules.
+## The North Star
 
-## How the Loop Works
+| File | What it is | Who writes it |
+|---|---|---|
+| `Concept.md` | The direction — vague and aspirational on purpose. "Raise the model on PinchBench." | You, in `[init]` / `[discuss]` |
+| `Goal.md` | What you want reached now, and how you will know: "+0.02", "verify this claim either way", "100 PDFs converted, I check 3". Frozen. | You, with the Goal Setter |
+| `Experiment.md` | One experiment toward the goal: the unknown it answers, what each outcome would mean, its criteria. | The Strategist |
+| `Findings.md` | What the project knows now: Known, Ruled out, Open, History. | The driver, from each experiment's close-out |
+| `Architecture.md` | The shared system: a component enters when a second experiment reuses it. | The Planner |
+
+## How a Goal Runs
 
 ```
 [loop] <goal>
   │
-  ├─ Ask phase (interactive): interrogate until every success criterion
-  │  is metric + comparison + threshold + the file carrying the number
-  │  → Goal.md + goal.json, frozen the moment you confirm them
+  ├─ Ask phase (interactive): what Findings learned since you last
+  │  looked → the goal with you: reached, impossible, budgets, models,
+  │  what you will inspect at the end → Goal.md, frozen
   │
   └─ driver (.claude/driver/loop.py — a state machine, not a model)
-       gates: machinery · contract shape · worktree isolation · preflight · evidence
-         ↓       nothing is planned and nothing is spent until all pass
-       Planner ──→ Evaluator contract review (bounded by rounds, money,
-         ↓                                    and a per-loop cap)
-       ══ HUMAN GATE ══  approve once — from the terminal or your phone
-         ↓                              then: plan(loop): commit
-       per ticket:  Generator → driver launches the trial ← Monitor polls
-                      → output gate + criteria gate (code, fail-closed)
-                      → Evaluator → verdict.json
-                    PASS → commit · RETRY ≤3 · REPLAN → back to the gate
-                                              · ESCALATE → you
+       Strategist → Experiment.md (answers an Open entry)
+                  or "reached" / "impossible" → an Evaluator confirms
          ↓
-       final: every goal.json criterion re-checked, then a provenance audit
+       Planner → Evaluator contract review → the gate clears itself
+         ↓        (a CRITERIA CONCERN ends the experiment instead)
+       per ticket: Generator → trial → output gate + criteria gate
+                   → Evaluator → PASS · RETRY ≤3 · REPLAN · ESCALATE
          ↓
-       loop.py close: journal record, housekeeping, one commit
+       close-out: what it taught → Findings.md; a digest to your phone
+         ↓
+       next experiment … until Goal.md's `reached` reads green, a
+       declaration is confirmed, or the goal's budget is spent
+         ↓
+       final evaluation: journal/goal-*.md → you sign off in your words
 ```
 
-Three human contact points, all event-driven: approve the plan, answer
-an escalation, sign off. Budgets (iterations, replans, USD, GPU-hours,
-driver runtime) are circuit breakers that bite without you watching.
-Each role runs on the model and reasoning effort you name in
-`goal.json`; `status` and the journal show each role's model, effort,
-session count, minutes and spend; the journal also says where the
-time went: hours the trials held the GPU against driver runtime, each
-role's hours outside trials, gate waits, driver downtime, and the GPU's
-mean utilisation during trials (`nvidia-smi`, about once a minute;
-machine-wide, so other processes on the same GPU count too).
-Timestamps are on the project's
-clock (`.claude/cdd.json`, else the system's).
+**You are at the front and at the end, nowhere in between.** The one
+exception is a machine that cannot continue — a dead host, a lapsed
+login, a full disk — which alerts you and resumes on `start`. Budgets
+are circuit breakers that bite without you watching: per goal
+(`max_usd`, `max_experiments`) and per experiment. Each record says
+where the time went: trials against driver runtime, each role's hours,
+and the GPU's mean utilisation during trials (machine-wide). Timestamps
+are on the project's clock (`.claude/cdd.json`, else the system's).
 
 Full protocol: `.claude/rules/loop-protocol.md`. Authority matrix:
 `.claude/rules/phase-authority.md`. Ticket format:
@@ -90,8 +98,14 @@ mkdir my-project && cd my-project && git init
 # Copy CLAUDE.md, .claude/ and skills/ into the project root — all three
 printf 'logs/\njournal/traces/\n' >> .gitignore
 python3 .claude/driver/test_loop.py      # the driver's own suite, offline
-python3 .claude/driver/loop.py init      # asks this project's defaults, checks the CLIs; commit what it writes
 ```
+
+Then open Claude Code in the project and type **`[init]`**. It talks
+the direction through with you, writes `Concept.md`, `.claude/cdd.json`
+and an empty `Findings.md`, and checks every CLI. On an existing CDD
+project it migrates the core documents instead: Concept back to a
+direction, what the journals learned into Findings, Architecture back
+to the shared system — every original copied to `docs/archive/` first.
 
 `.claude/settings.json` wires two hooks that Claude Code asks you to
 approve on first run: `PreToolUse → enforce_authority.py` (the authority
@@ -101,35 +115,21 @@ matrix, mechanically enforced — do not remove it) and
 
 ### Project defaults: `.claude/cdd.json`
 
-At a terminal `loop.py init` asks for each key: time zone (default:
-the system's), the CLIs your roles run on, each role's model and
-effort, budgets, the gate reminder. Enter keeps the value shown, `-`
-clears one; an answer equal to the built-in default is not written, so
-a later release can still move it. `--yes` (or a pipe) asks nothing and
-writes the time zone. Rerunning updates the file key by key and never
-drops a key you set; `--force` only replaces a hook file or a
-`cdd.json` that does not parse. It then checks every CLI the way
-`start` will (installed, logged in, hook wired and answering) and
-exits 1 on a `NOT READY` line, so a missing CLI shows up now, not at
-the first loop. Nothing in the framework assumes your settings. Every
-key is optional, `goal.json` overrides
-each one, and an upgrade never touches the file:
+`timezone`, and the default `models` / `effort` per role and `budgets`
+the Ask phase proposes. Every key is optional, `Goal.md` overrides each
+one, and an upgrade never touches the file. `loop.py init` at a
+terminal asks for each key (Enter keeps the value shown, `-` clears
+one; `--yes` asks nothing), updates the file key by key, and checks
+every CLI the way `start` will, exiting 1 on a `NOT READY` line.
 
 ```json
 {
   "timezone": "Europe/Berlin",
   "models": {"evaluator": "claude-opus-5-5", "evaluator_audit": "claude-sonnet-5-5"},
   "effort": {"generator": "medium"},
-  "budgets": {"max_wall_hours": 24, "max_iterations": 20},
-  "gate_remind_hours": 4
+  "budgets": {"max_wall_hours": 24, "max_iterations": 20}
 }
 ```
-
-`timezone` stamps events, journal names, the denials log and traces
-(default: the system's). `models` / `effort` are what the `[loop]` Ask
-phase proposes; `budgets` fill caps `goal.json` leaves out (`max_usd`
-must still be in `goal.json`); `gate_remind_hours` paces the
-`approval_waiting` reminder. The driver refuses a file it cannot read.
 
 ### Roles on Cursor or Antigravity
 
@@ -149,41 +149,41 @@ Write a role's model as `cursor:<model>` or `agy:<model>`, exactly as
   have one).
 
 The driver checks the wiring and runs the hook as each CLI calls it
-before anything starts. What differs from a Claude role: neither CLI
-reports cost, so those sessions show `$0.00 (unmetered)` and
-`budgets.max_iterations` is required; there is no per-session spend
-cap; Cursor takes effort from the model ID (`grok-4.7-high`), agy from
-`--effort`; the Monitor runs in the CLI's read-only mode; no Tier-2
-trace is archived. `.claude/driver/cli_contract.sh cursor|agy`
-re-measures all of this after a CLI upgrade.
+before anything starts. Neither CLI reports cost, so those sessions
+show `$0.00 (unmetered)` and every experiment then needs
+`budgets.max_iterations`; Cursor takes effort from the model ID, agy
+from `--effort`; no Tier-2 trace is archived.
+`.claude/driver/cli_contract.sh cursor|agy` re-measures all of this
+after a CLI upgrade.
 
-## Running a Loop
+## Running a Goal
 
 ```
-You:     [loop] Get the eval harness running against our endpoint and
-         report accuracy on the social-science split.
-Agent:   [interrogates: which file carries the number, what threshold,
-          what must be true before the loop starts, which model and
-          effort per role, budgets]
-         "I will check `acc` in results/<loop-id>/eval.json is > 0 …
-          Nothing else is checked. Correct?"
+You:     [loop] Verify the paper's claim that X improves Y on
+         Gemma-4-e2b-it.
+Agent:   [shows what Findings learned since your last sign-off; asks
+          what counts as verified, what as refuted, the budget, the
+          models, what you will inspect at the end]
+         "The goal is reached when an experiment shows the effect or
+          rules it out at the pre-registered power; it stops at $150
+          or 6 experiments; at the end I ask you to inspect 2
+          transcripts. Nothing else decides it. Correct?"
 You:     yes
-Agent:   [writes Goal.md + goal.json; runs `loop.py start`: worktree +
-          tmux; tells you where to watch]
-Driver:  == HUMAN GATE ==  Plan.md ready. Contract review: OK.
-You:     [read Plan.md]  python3 .claude/driver/loop.py approve
-         …per ticket: generate → run → criteria checked off disk →
-          evaluate → commit. Hours pass. You are elsewhere…
-Driver:  done — every criterion green, journal written.
-You:     [fill the ## Feedback block in journal/; read a sample of diffs]
-         python3 .claude/driver/loop.py close
+Agent:   [writes Goal.md; runs `loop.py start`: worktree + tmux]
+Driver:  experiment 1 (reproduce the baseline): done — K3 baseline 0.41
+         experiment 2 (the claimed setting): answered — X2 no effect
+         at n=400 … goal_finished: impossible, confirmed by the
+         Evaluator — read journal/goal-….md
+You:     [read the page, inspect the 2 transcripts it chose]
+         python3 .claude/driver/loop.py signoff accept "refuted on
+         this model; the paper's setting differs in batch size"
 ```
 
-Driver commands: `start`, `status`, `check`, `approve`,
-`replan "<reason>"`, `pause-after "<ticket>"`, `note "<text>"`, `close`. Keep an interactive session in tmux with
-Remote Control on as your control tower and `status` / `approve` from
-your phone. Copy `.claude/driver/notify.sh.example` to `notify.sh` for
-push notifications; a gate that waits re-announces itself every 4 h.
+Driver commands: `start`, `status`, `check`, `findings`,
+`pause-after "<ticket>"`, `note "<text>"`, `signoff`. Copy
+`.claude/driver/notify.sh.example` to `notify.sh` for push
+notifications: `experiment_done`, `goal_finished` and
+`machine_stopped` are the three you read.
 
 ## File Structure
 
@@ -192,17 +192,18 @@ your-project/
 ├── CLAUDE.md                 ← Router (auto-loaded by Claude Code & Cursor)
 ├── .claude/
 │   ├── settings.json         ← PreToolUse (authority) + SessionEnd (trace) hooks
-│   ├── agents/cdd-*.md       ← Planner / Generator / Evaluator / Monitor roles
-│   ├── driver/loop.py        ← The deterministic loop driver (+ test_loop.py)
+│   ├── agents/cdd-*.md       ← Strategist / Planner / Generator / Evaluator
+│   ├── driver/loop.py        ← The deterministic driver (+ test_loop.py)
 │   ├── hooks/                ← enforce_authority.py, archive_transcript.py
 │   └── rules/                ← loop-protocol, principles, governance,
 │                                phase-authority, task-ticket-format, …
-├── skills/mode-*/SKILL.md    ← loop, discuss, retro, and the goal-type skills
-├── Concept.md, Architecture.md, README.md   ← persistent core files
-├── docs/                     ← User-maintained reference docs + DEVIATIONS.md
-├── journal/                  ← Per-loop records + your Feedback (traces/ gitignored)
-├── logs/                     ← latest.log, driver.log, denials.log (gitignored)
-└── Goal.md, goal.json, Plan.md, Evaluation.md   ← ephemeral loop artifacts
+├── skills/mode-*/SKILL.md    ← init, loop, discuss, retro, and the experiment-type skills
+├── Concept.md, Findings.md   ← the direction and what is known
+├── Architecture.md, README.md← the shared system
+├── docs/                     ← User-maintained reference docs (+ archive/)
+├── journal/                  ← Experiment records, goal-*.md final evaluations (traces/ gitignored)
+├── logs/                     ← latest.log, driver.log, denials.log, bash-writes.log (gitignored)
+└── Goal.md, Experiment.md, Plan.md   ← ephemeral, archived in journal/raw/
 ```
 
 ## Improving the Framework (this repo)
@@ -211,7 +212,7 @@ The framework repo is itself a CDD project: retros and feedback from
 real projects go into `journal/`, `[retro] all` surfaces patterns, and a
 Maintainer session applies accepted recommendations, bumps the version
 and tags a release. Deployed projects upgrade by diffing tags
-(`git diff v8.2.8..v8.3.3 -- CLAUDE.md .claude/ skills/`) and
+(`git diff v8.3.3..v8.4.0-preview.1 -- CLAUDE.md .claude/ skills/`) and
 re-copying — never by patching template files in place. Git history is
 the changelog. Playbook: [`MAINTENANCE.md`](MAINTENANCE.md).
 

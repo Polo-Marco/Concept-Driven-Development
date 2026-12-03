@@ -1175,7 +1175,8 @@ changed — 173 cases, 39 of them decided differently from 8.2.1.
 
 - **The project's own defaults, in `.claude/cdd.json`.** The clock was
   hard-wired to `Asia/Taipei` in the driver and both hooks (v8.1.17
-  made it one clock, at the maintainer's request; the value was his).
+  made it one clock, at the maintainer's request; the value was the
+  maintainer's).
   Now it is the file's `timezone`, else the system's, and `start` prints
   which. The system zone is not a safe default for every machine -- a
   rented GPU host is usually UTC, which is why it was pinned -- so the
@@ -1367,3 +1368,179 @@ still under discussion):
 - This is not parallel loops: one `<repo>-loop` worktree per project
   still means one loop at a time. It makes the single-loop rule
   enforced instead of assumed, which parallel loops will need anyway.
+
+### 8.4.0-preview.1 the north star (maintainer discussion with the user, 2026-12-03; PREVIEW, not promoted)
+
+**Why.** The user asked for an evaluation of CDD against its own scope:
+the core documents as the north star, goals reached quickly. The
+evaluation found the execution half strong and the north-star half the
+weakest. Across the retros:
+
+- the core documents became ledgers: PinchBench's Architecture.md grew
+  to 2 MB and its Concept.md to 80 KB, of which 1.5 KB was the vision;
+  opd-pipe's Architecture grew from 239 to 7,217 lines;
+- Concept went stale or became a status board;
+- nothing guarded the step from Concept to Goal;
+- human gates were cleared by an operator in a median of 36 seconds
+  (opd 22/22, PB 77/77);
+- Feedback was 100 % delegated.
+
+Four months of releases had invested almost entirely in the driver
+(`loop.py` 1,123 → 5,392 lines). The decisions below were made one at a
+time in that discussion; each is recorded with the user's choice.
+
+**The model.**
+
+- **A1. Concept.md is the direction, vague on purpose.** The user
+  rejected a structured Concept: "the more precise, the more it is a
+  spec; the spec is discussed out later." mode-build's own wording
+  ("vague and aspirational — the north star") was the original intent.
+  The 8.2.x rule "the goal must be in Concept" pushed experiment ids
+  into it and was replaced. The Planner may no longer write Concept.
+- **A5. Human effort only at the front and at the end.** The user: "直到
+  goal reached or goal impossible 才需要 human 介入，每個 loop 都要介入太
+  耗時". A goal (`Goal.md`, frozen) runs as a chain of experiments. A
+  Strategist session reads Concept, Goal and Findings and writes each
+  `Experiment.md`, or declares the goal reached or impossible
+  (`strategy.json`). The outer driver (run_goal()) runs them one at a
+  time.
+- **A2/D5. Findings.md is what the project knows**: Known, Ruled out,
+  Open, History, with permanent ids. A close-out Evaluator (Mode 4)
+  drafts each experiment's delta and the driver writes it
+  (apply_findings()); no session edits the file. Ruled out never moves.
+  `journal/backlog.md` merged into Open. The Ask phase opens with what
+  is new since the last sign-off (`loop.py findings`).
+- **A3. An experiment is tied to the north star.** `Experiment.md`
+  opens with "From the direction to this experiment": the direction in
+  its own words, what it builds on, the Open entry it answers, and what
+  each outcome means, the negative included. experiment_problems()
+  checks the section and the ids. An outcome inside a pre-registered
+  scenario ends the experiment as ANSWERED, not failed.
+- **A4. Agents change HOW, never WHAT.**
+  - Gates clear themselves on an OK review (auto_gate()).
+  - A CRITERIA CONCERN or OPEN ASSUMPTION ends the experiment and is
+    filed; it does not wait for a person.
+  - An unanticipated result is adjudicated and replanned inside the
+    same experiment.
+  - A contract defect, a budget or a repeated breach ends the
+    experiment, and the chain goes on.
+- **A6/D4. Reached or impossible.**
+  - `Goal.md`'s `reached` criteria are checked after every experiment.
+  - A Strategist declaration stands only if an independent Evaluator
+    confirms it (Mode 5): giving up early is self-grading too.
+  - A spent goal budget ends the goal.
+  - The one exception to "nothing in between" is a machine that cannot
+    continue: `machine_stopped`, and `start` resumes.
+- **A7. The final evaluation** (`journal/goal-*.md`, write_goal_packet())
+  has five parts: the answer with a conclusion audit (Mode 6), what
+  Findings learned, samples chosen within the human-effort budget, the
+  chain of experiments and why each was chosen, and spend. It ends in
+  the user's sign-off in their own words (`loop.py signoff`), which
+  replaces the delegated Feedback block.
+- **A8. Promote on reuse.** A component enters Architecture.md or a
+  nested CLAUDE.md when a second experiment reuses it, rewritten, never
+  appended. An experiment's own spec is archived with its record in
+  `journal/raw/<record>/`.
+- **A9. One file per level.** `Goal.md` and `Experiment.md` each carry
+  one `## Contract` json block (read_contract(), strict). There is no
+  goal.json.
+- **[init].** A fourth command, by the user's own decision over the
+  "must be demanded by a retro" scope guard. It opens a project with a
+  direction, the setup and an empty Findings. On an existing CDD
+  project it migrates the core documents (A10): every original is
+  copied to `docs/archive/` and nothing is deleted.
+- **D1–D10** (derived, each confirmed):
+  - D1: the preview is the new mode only; deployments stay on 8.3.x.
+  - D2: one worktree per goal.
+  - D3: self-clearing gates.
+  - D4: symmetric declarations.
+  - D5: a close-out on every experiment.
+  - D6: experiment budgets clamped to the goal's remainder.
+  - D7: English section names.
+  - D8: no LLM Monitor.
+  - D9: the outcome mapping in classify().
+  - D10: `signoff accept|caveats|reject "<words>"`.
+
+**Subtraction (S1–S4, the user's "照建議").**
+
+- No LLM Monitor (~2,600 polls with no decision across seven
+  deployments). The driver kills on the stall clock and on a Profile's
+  `kill_on:` string.
+- `Deadline:` is optional.
+- The hook LOGS a shell write outside the matrix to
+  `logs/bash-writes.log` instead of denying it. About five true
+  positives against about thirty false, seven of which killed an audit.
+  Core files, protected files, `journal/`, the machinery and git writes
+  stay denied. This overrides the user's 2026-11-10 ruling; the
+  user confirmed the change.
+- The stall clock is kept.
+
+**Added in the build.**
+
+- The hook denies a role it does not know before any other decision.
+- `journal/` writes are hard-denied.
+- A logged write says so on stderr.
+- The record's monitor line became "trial checks".
+- bill() writes launch totals plus elapsed time (from 8.3.2).
+
+**Tests**: 568 → 548. Removed with their features: the human gates,
+`approve`, `close`, `replan`, the Feedback block, the Monitor's memory.
+Added: 29 acceptance tests named by decision (TestPreview*), each
+running the whole chain offline with every role stubbed to write what
+that role writes.
+
+**Live, 2026-12-03** (all roles `claude-sonnet-5-5` at medium; USD 20.32
+on the Claude side against the agreed cap of 60):
+
+- **T1, a build goal (`toy_project.sh`): reached.** One experiment,
+  USD 3.33, 6 minutes. The gate cleared itself. The goal ended when
+  `Goal.md`'s `reached` criteria read green. The conclusion audit said
+  the bar was too weak: `tests_passed >= 3` does not show a green suite
+  (Findings K2), and the CLI was checked on one ASCII sample. Findings
+  gained K1, K2, U2 and U3, and U1 was answered. The sign-off was
+  exercised, its words labelled as a maintainer test.
+- **T2, a verification goal whose honest answer is "no"
+  (`toy_experiment.sh`).** Four experiments, USD 15.16, 1.8 h. It found
+  three defects, all fixed in this release:
+  1. Experiment 2 ENDED on a protocol breach: a Generator printed the
+     harness source the Goal forbade, because the goal's constraints
+     never reached a Generator dispatch. Every dispatch now carries
+     `Goal.md`'s `## Constraints` (goal_constraints()).
+  2. The Strategist declared the claim refuted after 13 positive
+     learning rates. The Mode 5 review REJECTED it: a probe at
+     lr = −0.01 reached 0.0418, under the bar. The synthetic curve has
+     a negative-lr hole nobody had seen. This is the case D4 exists for.
+  3. Experiment 4 banked the negative run as the last allowed
+     experiment, and the budget check then ended the goal "impossible"
+     before the Strategist could declare. With money left the
+     Strategist now gets one last word: a declaration only, reviewed.
+
+  The final evaluation put the open question to the user — does a
+  negative value count as a learning rate? — and disclosed the breach.
+  `kill_on:` never fired live: the Planner's own sweep relaunched the
+  cold-start NaN arm instead, a legitimate design, so that path is
+  covered by the unit tests only.
+- **T3, `[init]` on a COPY of tauJudgeExp.** USD 1.83, 41 turns. Word
+  counts:
+
+  | File | Before | After |
+  |---|---|---|
+  | Concept.md | 4,349 | 506 |
+  | Architecture.md | 64,856 | 1,103 |
+  | README.md | 5,526 | 421 |
+  | nested CLAUDE.md (two files) | 10,331 | 918 |
+
+  Findings came from 22 journal records: 27 Known, 13 Ruled out and 17
+  Open, every entry citing its record. Each original is archived byte
+  for byte, only `.md` files changed, and the original repository was
+  untouched. Found: two report templates quote `Concept.md` by line
+  number, so a migration can break code that depends on a core
+  document's layout. `findings add --source <record>` was added so
+  migrated entries name their record instead of "discussion".
+- **Also from the runs:**
+  - The inner event `goal_reached` was renamed `experiment_passed`.
+  - The sign-off message now says to merge the goal branch before the
+    next goal, because `Findings.md` lives on that branch.
+  - The `[loop]` Ask phase checks for an unmerged goal branch.
+  - A truncated "why" ends on a word.
+  - Tests: 548 → 551.

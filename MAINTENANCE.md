@@ -81,8 +81,8 @@ direct framework edit), the agent acts as the **Framework Maintainer**:
   to `docs/loop-orchestration-design.md` §17 (one entry per rule) and
   to the commit message. Code is the exception: a comment in
   `loop.py` or the hook keeps the incident beside the line it explains. The always-loaded set (`CLAUDE.md` + every
-  `.claude/rules/*.md`) is read by EVERY session including each Monitor
-  poll; in one deployment it was ~15,000 words × 660 sessions.
+  `.claude/rules/*.md`) is read by EVERY session; in one deployment it
+  was ~15,000 words × 660 sessions.
 - **Word caps, checked before a release** (8.1.21):
   `wc -w CLAUDE.md .claude/rules/*.md .claude/agents/*.md
   skills/*/SKILL.md` (`test_loop.py` checks them: `TestDocsTruth`). Each rule
@@ -91,7 +91,8 @@ direct framework edit), the agent acts as the **Framework Maintainer**:
   one-Trial-per-decision rule); `CLAUDE.md` ≤ 1,200; each agent file
   ≤ 1,000 except `cdd-evaluator.md` ≤ 1,850 (1,800 until 8.2.6, which
   added the carry ids and the backlog; 1,700 until 8.1.21, which added
-  four Mode 1/2 checks); `skills/mode-loop/SKILL.md`
+  four Mode 1/2 checks; 8.4.0-preview added Modes 4–6 within it);
+  `skills/mode-loop/SKILL.md`
   ≤ 3,500, every other `skills/*/SKILL.md` ≤ 2,000. A rule that needs more
   words than the cap allows is two rules, or one rule and a register
   entry. Growing a cap is a release decision, named in the commit.

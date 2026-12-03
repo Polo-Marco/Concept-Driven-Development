@@ -106,30 +106,27 @@ For `experiment` goals, tickets REPLACE the Test Contract with:
 to logs/trial-<n>.log]
 **Metrics Contract:** [metric names + the exact file each is written
 to, e.g. results/<loop>/gate1.json]
-**Success Threshold:** [metric vs value; maps 1:1 to goal.json criteria]
-**Monitor Profile:** [known failure signatures; the run's known benign
-noise listed as non-actionable; `stall_min: N`; `writes: <path>[, …]`]
-**Deadline:** [`K × measured min/iteration × 1.5 = N min`, naming the
-file the measurement came from]
+**Success Threshold:** [metric vs value; maps 1:1 to the Contract's criteria]
+**Monitor Profile:** [`kill_on: <log text that means the run is dead>[, …]`;
+`stall_min: N`; `writes: <path>[, …]`; the run's benign noise]
+**Deadline:** [optional: `K × measured min/iteration × 1.5 = N min`]
 **GPUs:** [N — the driver bills GPU-hours as wall time × N; default 1]
 **Disk:** [bytes written per iteration/step, and what the trial deletes
 as it goes]
 
 All other fields are unchanged. Rules:
 
-- **The Monitor Profile is where false kills are prevented.** Enumerate
-  the run's own noise (per-call cost lines, a URL printed every call, a
-  constant-zero task) as non-actionable, against the run's scar tissue,
-  not a generic list.
+- **The driver kills on what it can read, no model watches.** `kill_on:`
+  strings are exact log text of a dead run (`CUDA out of memory`,
+  `Traceback`); never text a healthy run also prints — check the
+  run's own noise.
 - **`stall` is the driver's clock.** `stall_min` is sized from the run's
   longest legitimate silence (an eval pass, a checkpoint write), padded;
   `writes:` lists what the trial writes as it progresses. Without
   `stall_min` the driver never kills on stall.
-- **`Deadline:` is arithmetic on a measured number, never a round one**;
-  per domain when the mix changes the per-iteration time. A first run
-  sizes from the smoke and says so. The driver reads it to size the
-  poll and to warn, never to kill. The journal's `## Trials` section
-  records each launch's actual wall time for the next Deadline.
+- **`Deadline:` is optional, and arithmetic on a measured number when
+  given.** The driver reads it to size the poll and to warn, never to
+  kill; `## Trials` in the record gives the next one its measurement.
 - **A shared-fate trial writes its infrastructure errors.** When the
   trial pulls from a registry, a hub, a mirror or a gateway, the Metrics
   Contract names `n_infra_error` and `infra_error_rate`, and the Goal
@@ -164,7 +161,7 @@ Before ending the Planner session, verify for each ticket:
   banked evidence depend on the ticket that PROVES the replacement?
 - Can each Spec step be executed with only the inputs available at
   that point?
-- Does some ticket's **Run Command** actually WRITE each `goal.json`
+- Does some ticket's **Run Command** actually WRITE each Contract
   criterion's `source` file? Is each `source` writable by **at most
   one** ticket, whose Boundary names the FILE, not its directory
   (`plan_problems()` enforces this)? Zero owners is legal on an
@@ -176,7 +173,7 @@ Before ending the Planner session, verify for each ticket:
 - Any Run Command over ~5 minutes is a `Trial:` or launched detached.
 - **Every number** a Test Contract, tolerance, routing rule or Spec
   premise depends on names its probe (`probe: <command> → <output>` in
-  `Goal.md`, or one you ran). A tolerance states its dtype and comes
+  the Contract or `Findings.md`, or one you ran). A tolerance states its dtype and comes
   from a measured noise floor; a time bar for a path this loop has not
   run is `smoke × 1.5` at the run's actual concurrency; a buffer or
   tensor the Spec implies is sized (shape × dtype) against the device.
@@ -194,10 +191,10 @@ Before ending the Planner session, verify for each ticket:
   disk left behind on PASS and on a stop.
 - For every **Parallel Group**: Boundaries pairwise disjoint, no
   intra-group dependency, Environment Setup kept out, grouping worth it?
-- For experiment tickets: every Success Threshold maps to a `goal.json`
-  criterion; the Metrics Contract names the exact file; `Deadline:` is
-  K × MEASURED × 1.5 with its source; `GPUs:` matches the Trial's
-  device count; the Profile carries `stall_min` and `writes:`; `Disk:`
+- For experiment tickets: every Success Threshold maps to a Contract
+  criterion; the Metrics Contract names the exact file; a `Deadline:`
+  is K × MEASURED × 1.5; `GPUs:` matches the Trial's device count; the
+  Profile carries `kill_on:`, `stall_min` and `writes:`; `Disk:`
   arithmetic fits `df` or the trial rotates.
 
 Every gap becomes a potential Generator hallucination.
@@ -208,4 +205,4 @@ Placed by the user after reviewing Plan.md, never by the Planner. The
 manual Generator (`start execution`) commits current work and stops at
 a flagged ticket. **Loop mode ignores these flags**: the driver stops by
 event (criteria gate, regression guard, budget caps, ESCALATE,
-`pause-after`) and declares preconditions in `Goal.md`'s `Preflight`.
+`pause-after`) and declares preconditions in the Contract's `preflight`.

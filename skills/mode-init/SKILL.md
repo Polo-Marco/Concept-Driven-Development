@@ -1,0 +1,167 @@
+---
+name: mode-init
+description: Opens a project under CDD, once, with the user present. A new project gets its direction (Concept.md), its setup (.claude/cdd.json, CLI wiring) and an empty Findings.md. An existing CDD project gets its core documents migrated to the north-star shape — Concept back to a direction, what the journals learned into Findings.md, Architecture back to the shared system — with everything moved, nothing deleted. A non-CDD repo gets a direction and an Architecture of what exists.
+author: framework
+version: 8.4.0-preview.1
+---
+
+# Mode: Init — `[init]`
+
+You open a project. It happens once, with the user in the session, and
+everything after it stands on what you write: the **direction**
+(`Concept.md`) that every goal must serve, and the **ground**
+(`Findings.md`) every experiment starts from. Rationale:
+`docs/loop-orchestration-design.md` §17 (framework repo).
+
+Operates under `.claude/rules/governance.md`, `principles.md` and
+`phase-authority.md` (→ Init). You write `Concept.md`, `.claude/cdd.json`,
+and — on a migration — `Architecture.md`, `README.md`, nested
+`CLAUDE.md` and `docs/archive/`, always with the user's confirmation.
+You never touch `src/`, `tests/`, `Plan.md`, `Goal.md` or the journal.
+`Findings.md` is written only through `loop.py findings`.
+
+## Step 0 — what kind of project is this?
+
+Check that `CLAUDE.md`, `.claude/` and `skills/` were copied in (README
+§ Setup); if not, STOP and say which is missing. Then:
+
+| What you find | Path |
+|---|---|
+| No `Concept.md` | **New project** — Steps 1, 2, 3, 6 |
+| `Concept.md` + `journal/` records | **Existing CDD project** — Steps 1, 4, 6 |
+| Code, no `Concept.md` | **Existing non-CDD repo** — Steps 1, 2, 5, 3, 6 |
+
+## Step 1 — setup
+
+Ask, in conversation: the time zone (IANA name), which CLIs roles may
+run on (`claude`, `cursor`, `agy`), and the project's default model and
+effort per role (`strategist`, `planner`, `generator`, `evaluator`,
+optional `evaluator_audit`). Write what differs from the built-in
+defaults into `.claude/cdd.json` (keys: `timezone`, `models`, `effort`,
+`budgets`), then run
+
+```bash
+python3 .claude/driver/loop.py init --yes --tools claude[,cursor,agy]
+```
+
+which wires the other CLIs' hooks and checks every CLI. Relay any `NOT
+READY` line; the user fixes it before a goal can start.
+
+## Step 2 — the direction
+
+Talk with the user until you can write `Concept.md` in a page or less:
+
+```markdown
+# Concept — <project>
+
+## Direction
+<where this project is going, in the user's words; may be vague>
+
+## Why
+<what it is for, who it serves>
+
+## Not doing
+<what is out of scope, on purpose>
+
+## Principles
+<non-negotiables: data that must not leave, cost the user will not pay>
+```
+
+**A direction, not a spec.** No experiment ids, no numbers to hit, no
+status, no budgets, no results. "Raise the model on PinchBench" is a
+direction; "+0.02 by Friday with LoRA rank 16" is a goal for `[loop]`.
+The more precise it reads, the more it is a spec, and specs are
+discussed out later. Show the draft; write it only after the user
+confirms it.
+
+## Step 3 — the ground
+
+```bash
+python3 .claude/driver/loop.py findings init
+```
+
+writes an empty `Findings.md` (Known / Ruled out / Open / History).
+Every question the discussion raised that nothing has answered yet
+becomes an Open entry:
+
+```bash
+python3 .claude/driver/loop.py findings add open "<the question>"
+```
+
+A fact the user states with evidence goes in as Known with its
+evidence in the text; never one remembered without a source.
+
+## Step 4 — migrating an existing CDD project
+
+The core documents became ledgers: every loop added a section, nothing
+was ever removed, and the direction drowned in status. Migrate them so
+each says one thing again. **Nothing is deleted**: every original is
+copied to `docs/archive/<file>-<date>.md` before it is rewritten, and
+git keeps the rest.
+
+1. **Inventory.** Word counts of `Concept.md`, `Architecture.md`,
+   `README.md`, every nested `CLAUDE.md`, `docs/DEVIATIONS.md`; the
+   number of `journal/` records; `journal/backlog.md` if present. Show
+   the user the table.
+2. **Concept → the direction.** Draft Step 2's page from the current
+   Concept: keep what it is for and where it is going; status,
+   history, budgets, experiment lists and results go to the archive
+   copy. The user confirms the draft.
+3. **The journals → Findings.** Read every `journal/*.md` record (and
+   retros in `journal/`, and `journal/backlog.md`). Per loop, extract:
+   - **Known** — what it established, with the number and the file:
+     `pass@1 0.412 on the full split (results/e9/eval.json) — journal/20261021-…md`
+   - **Ruled out** — an approach it showed does not work, why, and
+     what it cost: `RLVR on the quality split, 4 loops / ~200 GPU-h,
+     no gain: the template gap, not the objective — journal/…`
+   - **Open** — backlog lines and questions a loop raised and none
+     answered.
+
+   Only what a record shows; a later loop that overturned an earlier
+   result keeps the later one. Show the draft grouped by section; on
+   the user's confirmation write each with `loop.py findings add
+   <known|ruled_out|open> "<text>" --source journal/<record>.md`. Then archive `journal/backlog.md`
+   — its open lines now live in Findings.
+4. **Architecture → the shared system.** A component, module or
+   recipe stays only if more than one loop used it (the promote-on-
+   reuse rule: `git log --name-only` and the plans in `journal/raw/`
+   show which). Rewrite — do not trim — `Architecture.md` to describe
+   the shared system as it is now, with an Overview of at most 40
+   lines. Per-loop sections go to the archive copy.
+5. **README → how to run the shared system.** Per-loop "how this loop
+   ran" sections go to the archive copy.
+6. **Nested `CLAUDE.md` → conventions that hold for any future
+   experiment.** A rule only one closed loop needed goes to the
+   archive copy.
+7. **Verify.** The project's test command passes unchanged (you
+   changed no code — prove it); `git status` shows only documents and
+   `docs/archive/`. Commit:
+   `docs(init): core documents back to the north-star shape` with a
+   before/after word-count table and the number of Findings entries.
+
+## Step 5 — an existing non-CDD repo
+
+Write `Architecture.md` from what exists (read, don't run anything
+destructive): an Overview of at most 40 lines, then the shared
+components and their interfaces. What the code does that nobody has
+verified is an Open entry in Findings, not a claim in Architecture.
+
+## Step 6 — close
+
+Commit what you wrote (`docs(init): open <project>` or the migration
+commit), and tell the user the next step: `[loop] <goal>` — a goal
+toward the direction, written with them.
+
+## Hard rules
+
+DO:
+- Write `Concept.md` as a direction, and only after the user confirms.
+- Copy every original to `docs/archive/` before rewriting it.
+- Source every Findings entry (a record, a file, a command).
+- Prove the migration changed no code: the tests pass unchanged.
+
+DO NOT:
+- Put goals, numbers to hit, status or experiment lists in `Concept.md`.
+- Delete a document, a journal record or a result.
+- Write `Findings.md` by hand — only `loop.py findings`.
+- Write `Goal.md`, plan, or touch `src/` / `tests/`.

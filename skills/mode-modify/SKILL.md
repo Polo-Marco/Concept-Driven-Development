@@ -87,8 +87,8 @@ four loops found something real the previous one had claimed done.
   compatibility, test coverage needed.
 - **Halt:** Output analysis and questions. STOP. Loop until user says
   **"proceed to spec"**.
-  *(Loop mode: skip the halt — you are headless. `Goal.md` is the Ask
-  phase's output; conflicts you would have raised become Assumptions in
+  *(Loop mode: skip the halt — you are headless. `Experiment.md` is the
+  Strategist's contract; conflicts you would have raised become Assumptions in
   `Plan.md`. See `.claude/agents/cdd-planner.md` § "In loop mode there
   is no Ask phase and no halt".)*
 
@@ -193,7 +193,7 @@ This absorbs the former `[debug]` mode. Use `Triage.md`, not `Plan.md`.
 
 **Step 4: Halt** — Output questions. STOP. Loop until **"proceed to spec"**.
 *(Loop mode: skip it. Reproduction details you would have asked for
-come from `Goal.md` and `logs/`; what is missing becomes an Assumption
+come from `Experiment.md` and `logs/`; what is missing becomes an Assumption
 in `Triage.md`. See `.claude/agents/cdd-planner.md` § "In loop mode
 there is no Ask phase and no halt".)*
 

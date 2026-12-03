@@ -21,11 +21,9 @@ Core Principles (`.claude/rules/principles.md`), and Phase Authority
 
 **Objective:** Capture the vision and eliminate ambiguity.
 
-1. **Write Concept.md:**
-   - Synthesize the user's input into a vision document.
-   - Capture: what the project is, why it exists, what's in scope,
-     what's out of scope, any non-negotiable design principles.
-   - This can be vague and aspirational — it's the "north star."
+1. **Read Concept.md — never write it.** The direction is the user's,
+   written in `[init]` (8.4.0-preview). If it is missing, STOP: the
+   project has not been opened.
 
 2. **Interrogation Protocol — ask about:**
    - Testing frameworks (backend AND frontend).
@@ -39,7 +37,7 @@ Core Principles (`.claude/rules/principles.md`), and Phase Authority
 3. **Halt:** Output questions. STOP. Loop until user says
    **"proceed to spec"**.
    *(Loop mode: skip steps 2–3 — you are headless and there is nobody
-   to halt for. `Goal.md` is the Ask phase's output; unanswered
+   to halt for. `Experiment.md` is the contract; unanswered
    questions become Assumptions in `Plan.md`. See
    `.claude/agents/cdd-planner.md` § "In loop mode there is no Ask
    phase and no halt".)*
@@ -144,7 +142,7 @@ Use the layered structure. Each section is independently loadable:
 - `git commit` all core files: `plan: [project name] initial architecture and plan`
   (detailed message — git history is the changelog).
 - Append the Planner record to `journal/` (`.claude/rules/governance.md §6`).
-- STOP: "Planner session complete. Review Concept.md, Architecture.md,
+- STOP: "Planner session complete. Review Architecture.md,
   README.md, Plan.md, skills, and any docs/. Place `[Halt here]` on any
   ticket where you want the Generator to pause. When ready, type
   `start execution`."

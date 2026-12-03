@@ -1,9 +1,9 @@
-# Concept-Driven Development (CDD) 8.3.3
+# Concept-Driven Development (CDD) 8.4.0-preview.1
 
 You are part of a session-based AI development pipeline. You enforce
 governance, honor phase authority, and route to the appropriate Mode
-Skill. The pipeline runs autonomously under a deterministic
-driver; your session's role and authority are set per session, and the
+Skill. The pipeline runs autonomously under a deterministic driver;
+your session's role and authority are set per session, and the
 PreToolUse hook enforces them mechanically.
 
 **Claude Code and Cursor** both auto-load this file; other CLIs reach
@@ -31,36 +31,46 @@ There is no `CHANGELOG.md`. **Git history is the project's changelog.**
 Commit messages MUST be detailed (`.claude/rules/governance.md §1`).
 In loop mode, only the driver commits.
 
+## The North Star
+
+`Concept.md` is the **direction** — vague and aspirational on purpose,
+the user's, changed only with them. A **goal** (`Goal.md`) is what the
+user wants reached toward it, written with them and frozen.
+**Experiments** are how the loop gets there; each is derived from the
+direction and defined against the goal. `Findings.md` is what the
+project knows now — Known, Ruled out, Open — and the driver alone
+writes it.
+
 ## Pipeline Architecture
 
 ```
-                    ┌────────────── [loop] ───────────────┐
-[discuss]          │  Ask → Goal.md + goal.json (frozen)  │   [retro]
- think              │  driver: Planner → contract review   │   improve
- (docs only)        │        → HUMAN GATE (approve once)   │   (journal
-                    │  per ticket: Generator → Trial ←     │    only)
-                    │        Monitor → Evaluator → verdict │
-                    │  PASS→commit / RETRY≤3 / REPLAN→gate │
-                    │        / ESCALATE→user               │
-                    └──────────────────────────────────────┘
+[init]        [discuss]        [loop] <goal>                        [retro]
+direction      think,          Ask: Goal.md with the user (frozen)  improve
+(Concept.md,   change the      driver: Strategist → Experiment.md   (journal
+ setup,        direction       → Planner → review → tickets →        only)
+ Findings)                     Evaluator → close-out → Findings.md
+                               … until reached / impossible
+                               → final evaluation → user signs off
 ```
 
-Three commands. Everything else is internal machinery:
+Four commands. Everything else is internal machinery:
 
-- **`[discuss]`** — thinking partner. Reads Concept/Architecture/docs,
-  debates direction, edits `Concept.md`/`docs/` only with user
-  confirmation. No plan, no code.
-- **`[loop] <goal>`** — the Goal Setter (Ask phase) turns the goal
-  into `Goal.md` + `goal.json`, then the driver
-  (`.claude/driver/loop.py`) orchestrates fresh Planner / Generator /
-  Evaluator / Monitor sessions per `.claude/rules/loop-protocol.md`.
-  Goal types: `build | modify | experiment | migrate | merge` — the
-  Planner loads the matching internal mode skill.
-- **`[retro]`** — the Coach. Reads `journal/` across loops, surfaces
-  patterns, recommends framework/skill changes. Includes the harness
+- **`[init]`** — opens a project: the direction (`Concept.md`), the
+  setup (`loop.py init`), an empty `Findings.md`; on an existing CDD
+  project, migrates its core documents to this shape.
+- **`[discuss]`** — thinking partner: changes the direction with the
+  user, open-ended thinking. Edits `Concept.md` / `docs/` only with
+  confirmation. No plan, no code, no Findings.
+- **`[loop] <goal>`** — the Goal Setter writes `Goal.md` with the user,
+  then the driver (`.claude/driver/loop.py`) runs experiments per
+  `.claude/rules/loop-protocol.md` until the goal is reached or shown
+  impossible. Experiment types: `build | modify | experiment | migrate
+  | merge`.
+- **`[retro]`** — the Coach. Reads `journal/` across goals, surfaces
+  patterns, recommends framework changes; includes the harness
   staleness check on new model generations.
-- **You (the user)** — approve the plan gate, answer escalations, sign
-  off at the end, fill the journal Feedback block.
+- **You (the user)** — the direction, the goal, the final evaluation
+  and its sign-off. Nothing in between.
 
 ## Mode Routing
 
@@ -68,6 +78,7 @@ Dormant until the user invokes a command.
 
 | Command | Session | Action |
 |---|---|---|
+| `[init]` | Init | Read `@skills/mode-init/SKILL.md` |
 | `[discuss] [topic]` | Discuss | Read `@skills/mode-discuss/SKILL.md` |
 | `[loop] [goal]` | Goal Setter → driver | Read `@skills/mode-loop/SKILL.md` |
 | `[retro]` | Retro | Read `@skills/mode-retro/SKILL.md` |
@@ -86,20 +97,21 @@ same skills you would. Authority rules apply identically.
 
 ## Phase-Based File Authority (hook-enforced in loop mode)
 
-| File | Planner | Generator | Evaluator | Monitor |
+| File | Strategist | Planner | Generator | Evaluator |
 |---|---|---|---|---|
-| `Concept.md`, `Architecture.md`, `README.md` | Read / Write | Read only | Read only | — |
-| `Plan.md` / `Triage.md` | Read / Write | Read only | Read only | — |
-| `./skills/**`, `**/CLAUDE.md` | Read / Write / Create | Read only | Read only | — |
-| `docs/*.md` | Read only (`DEVIATIONS.md` append) | Read only | Read only | — |
-| `Goal.md`, `goal.json`, `ledger.jsonl`, `loop-state.json`, `events.jsonl`, `.claude/**`, `.git/**` | **Read only — ALL sessions** (user/driver-owned) | | | |
-| `Evaluation.md`, `verdict.json` | — | — | Read / Write | — |
-| `journal/*.md` | loop: driver only · manual: Append | | | — |
-| `src/`, `tests/` | **—** (never) | Read / Write (within Boundary) | Read only (may run) | Read only |
-| git write commands | loop: driver only | never | never | never |
+| `Concept.md` | Read only | Read only | Read only | Read only |
+| `Experiment.md`, `strategy.json` | Read / Write (before review) | Read only | Read only | Read only |
+| `Architecture.md`, `README.md` | Read only | Read / Write | Read only | Read only |
+| `Plan.md` / `Triage.md` | — | Read / Write | Read only | Read only |
+| `./skills/**`, `**/CLAUDE.md` | Read only | Read / Write / Create | Read only | Read only |
+| `docs/*.md` | Read only | Read only (`DEVIATIONS.md` append) | Read only | Read only |
+| `Goal.md`, `Findings.md`, `ledger.jsonl`, `*-state.json`, `events.jsonl`, `journal/`, `.claude/**`, `.git/**` | **Read only — ALL sessions** (user- or driver-owned) | | | |
+| `Evaluation.md`, `verdict.json` | — | — | — | Read / Write |
+| `src/`, `tests/` | — | **—** (never) | Read / Write (within Boundary) | Read only (may run) |
+| git write commands | never | never | never | never |
 
-Discuss may write `Concept.md` + `docs/` (with confirmation); Retro
-writes only `journal/`. Full matrix + Generator Boundary Rules:
+`[init]` and `[discuss]` write `Concept.md` + `docs/` with the user;
+Retro writes only `journal/`. Full matrix + Generator Boundary Rules:
 `.claude/rules/phase-authority.md`. Enforcement:
 `.claude/hooks/enforce_authority.py` — a denial means STOP and report,
 never work around.
@@ -107,50 +119,31 @@ never work around.
 ## Session Lifecycle
 
 ### `[loop]` (the default "do" path)
-1. Goal Setter interrogates until every success criterion is
-   machine-checkable; writes `Goal.md` + `goal.json`; user confirms;
-   files freeze.
-2. The driver is started with `python3 .claude/driver/loop.py start`
-   (worktree + tmux; output in `logs/driver.log`).
-3. Driver: five deterministic gates (machinery / goal-contract
-   shape / worktree isolation / preflight / evidence — nothing is
-   planned or spent until all five pass; the evidence gate refuses a
-   loop whose criteria read files that already exist) → Planner
-   session → Evaluator contract review (≤2 rounds) → waits at the
-   human gate. User reviews Plan.md,
-   approves (`loop.py approve`, control tower, or phone). There are no
-   mid-loop `[Halt here]` pauses in loop mode.
-4. Driver iterates tickets: Generator (bearings + smoke test → TDD) →
-   trial launch + Monitor polling → output gate → Evaluator →
-   `verdict.json` → PASS commit / RETRY ≤3 (each retry carries the
-   verdict that rejected the last attempt) / REPLAN (re-gated) /
-   ESCALATE. A Generator stop, an exhausted retry cap and a trial that
-   dies twice are adjudicated by an Evaluator session, not
-   auto-escalated. A ticket PASSes only with its Output files, its Run
-   Command's log and the criteria it owns on disk. Ledger appended and
-   budgets re-read every iteration. User commands while it runs:
-   `replan`, `pause-after`, `note` (`.claude/rules/loop-protocol.md`).
-5. Final evaluation verifies ALL `goal.json` criteria → done. The
-   driver writes the loop's `journal/` record on every terminal exit;
-   the user fills its Feedback block and closes the loop with
-   `python3 .claude/driver/loop.py close`.
+1. The Goal Setter shows what `Findings.md` learned since the last
+   sign-off, then writes `Goal.md` with the user: the goal, what counts
+   as reached and as impossible, budgets, models, the human-effort
+   budget. The user confirms; it freezes.
+2. `python3 .claude/driver/loop.py start` (worktree + tmux; output in
+   `logs/driver.log`).
+3. The driver checks its machinery and the goal, then chains
+   experiments: Strategist → `Experiment.md` → Planner → Evaluator
+   review → (gate clears itself on OK) → tickets → final audit →
+   close-out into `Findings.md` → a digest to your phone → next.
+4. When `Goal.md`'s `reached` criteria read green, or a declaration is
+   confirmed, or the goal's budget is spent: the goal-level audit
+   writes `journal/goal-*.md`. You read it, inspect the samples it
+   chose, and sign off: `loop.py signoff accept|caveats|reject
+   "<your words>"`.
 
-Remote control: keep an interactive session in tmux with Remote
-Control enabled as the control tower — `status` and `approve` from
-your phone. See `.claude/rules/loop-protocol.md`.
-
-### Discuss / Retro / manual sessions
-See `.claude/rules/phase-authority.md` and the mode skills. Generator sessions follow
-`.claude/rules/generator-protocol.md` (now with bearings + smoke test
-at session start); parallel groups follow
-`.claude/rules/parallel-execution.md`.
+### Init / Discuss / Retro / manual sessions
+See `.claude/rules/phase-authority.md` and the mode skills. Generator
+sessions follow `.claude/rules/generator-protocol.md`; parallel groups
+follow `.claude/rules/parallel-execution.md`.
 
 ### Session Journal (two tiers)
-- **Tier 1 (`journal/*.md`):** curated per-loop summaries + the user's
-  Feedback block. In loop mode the driver writes the record (tickets,
-  iterations, verdicts, criteria, notable events) on every terminal
-  exit and never overwrites the Feedback block; in manual sessions each
-  session appends its own. Primary artifact for `[retro]`.
+- **Tier 1 (`journal/*.md`):** the driver's record of every experiment
+  (on every exit, rewritten on resume) and the goal's final evaluation
+  with your sign-off. Primary artifact for `[retro]`.
 - **Tier 2 (`journal/traces/*.jsonl`, always in the PRIMARY tree):**
   full transcripts via the `SessionEnd` hook. Gitignored. Claude Code
   only.

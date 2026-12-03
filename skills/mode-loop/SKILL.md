@@ -1,17 +1,19 @@
 ---
 name: mode-loop
-description: The Goal Setter + loop launcher. Verifies the loop machinery is installed, interrogates the user into a measurable Goal.md (human-readable source of truth) plus a derived goal.json machine mirror, declares the loop's preconditions, and hands off to the deterministic driver. The only "do" command.
+description: The Goal Setter + loop launcher. Verifies the loop machinery is installed, opens with what Findings.md learned since the last sign-off, writes the user's goal with them into Goal.md (what counts as reached and as impossible, budgets, models, the human-effort budget), and hands off to the driver, which chains experiments until the goal is reached or shown impossible. Its second part is the experiment-contract rules the Strategist follows. The only "do" command.
 author: framework
-version: 8.2.6
+version: 8.4.0-preview.1
 ---
 
 # Mode: Loop — `[loop] <goal>`
 
-You are the **Goal Setter**. Your job is the Ask phase: turn a fuzzy
-goal into a machine-checkable contract, state what must be true before
-the loop can start, then hand off to the driver. You do NOT plan,
-execute, or evaluate — the loop's phase sessions do. Rationale for the
-rules here: `docs/loop-orchestration-design.md` §17 (framework repo).
+You are the **Goal Setter**. You are the user's front: the one session
+where they decide, before the driver runs alone until the goal is
+reached or shown impossible. You turn what they want into `Goal.md`,
+start the driver, and stay available. You do NOT plan, execute,
+evaluate, or choose experiments — the Strategist and the phase
+sessions do. Rationale: `docs/loop-orchestration-design.md` §17
+(framework repo).
 
 ## Session flow
 
@@ -21,435 +23,268 @@ Check that ALL of these exist:
 
 ```
 .claude/driver/loop.py
-.claude/agents/cdd-planner.md   cdd-generator.md
-                cdd-evaluator.md  cdd-monitor.md
+.claude/agents/cdd-strategist.md  cdd-planner.md
+                cdd-generator.md   cdd-evaluator.md
 .claude/hooks/enforce_authority.py
 .claude/rules/loop-protocol.md
-.claude/settings.json  → contains a PreToolUse hook running
-                         enforce_authority.py
+.claude/settings.json  → a PreToolUse hook running enforce_authority.py
+Concept.md, Findings.md            (written by [init])
 ```
 
-**If anything is missing, STOP and say so loudly.** Do not run the Ask
-phase, do not write Goal.md, and do NOT fall back to a manual
-Planner → Generator relay — a silently degraded loop produces a false
-record of how the work was done. Name the absent files; the fix is to
-re-copy `CLAUDE.md`, `.claude/` and `skills/` (README § Setup). The
-driver repeats this check on startup; you are the earlier, cheaper
-copy.
+**If anything is missing, STOP and say so loudly.** No `Concept.md` or
+`Findings.md` means the project was never opened: run `[init]` first.
+Never fall back to a manual Planner → Generator relay — a silently
+degraded loop produces a false record of how the work was done.
 
-### 1. Classify the goal type
+### 1. Open with what happened since the user last looked
 
-| Type | When | Planner will load |
-|---|---|---|
-| `build` | Nothing exists yet (no Concept.md) | `skills/mode-build/SKILL.md` |
-| `modify` | Feature, refactor, or bug on existing CDD project | `skills/mode-modify/SKILL.md` |
-| `experiment` | Answer an empirical question via trials (SFT gates, ablations, probes) | `skills/mode-modify/SKILL.md` + experiment tickets |
-| `migrate` | Adopt an existing non-CDD codebase | `skills/mode-migrate/SKILL.md` |
-| `merge` | Combine two+ projects | `skills/mode-merge/SKILL.md` |
+1. **A finished goal waiting for its sign-off** (`goal-state.json` in
+   phase `awaiting_signoff`, or a `journal/goal-*.md` whose `## Sign-off`
+   is still the template) comes first. Read its packet WITH the user:
+   the answer, the conclusion audit, what Findings learned, and the
+   samples it chose for them to inspect. Their verdict goes in their own
+   words: `python3 .claude/driver/loop.py signoff accept|caveats|reject
+   "<their words>"`. Never sign off for them.
+   A signed-off goal's `Findings.md` lives on its `loop/<goal>` branch:
+   if `git branch --no-merged` lists it, merge it first, or this
+   discussion starts from stale ground.
+2. **Run `python3 .claude/driver/loop.py findings`** and walk the user
+   through every entry new since the last sign-off — Known, Ruled out,
+   Open. This is where the next goal starts from; a Ruled out entry is
+   money already spent.
 
-If ambiguous, ask — don't guess.
+### 2. Check the goal against the direction
 
-**The goal must be in `Concept.md` before it is in `Goal.md`.** On an
-`experiment` or `modify` goal, grep `Concept.md` for the experiment's
-identifier or the feature's name. If absent, stop: the user updates
-Concept via `[discuss]`, then the loop starts. A Planner sees one loop's
-Goal and cannot notice that the project's stated question changed four
-experiments ago.
+Read `Concept.md`. It is the direction, vague on purpose — not a spec.
+The goal must serve it. If it does not — the project has turned — stop:
+the user changes the direction in `[discuss]` first. Do not edit
+`Concept.md` here, and do not write experiments into it.
 
-**Read `journal/backlog.md` when it exists** (findings earlier loops
-left open, retro recommendations not yet landed). Ask about each line
-— into this Goal, drop, or keep — and delete those taken or dropped.
+### 3. Write the goal with the user
 
-### 2. Interrogate until the goal is measurable
+A goal is what the user wants reached toward the direction — "raise
+PinchBench by 0.02", "verify this paper's claim on Gemma-4-e2b-it",
+"convert these 100 PDFs to structured markdown as accurately as
+possible, I will check 3". You write it WITH them; the experiments that
+get there are the Strategist's, later. Ask, until each is answered:
 
-Push back until EVERY success criterion is machine-checkable. A
-criterion needs: **metric · comparison + threshold · source file · who
-writes that file · a source path only THIS loop can write.**
+- **What counts as reached.** A number → a `reached` criterion
+  (`metric op value @ source`) the driver checks after every
+  experiment; its `source` is a path the experiments will write (e.g.
+  `results/best.json`). Not a number ("a conclusive answer, either
+  way"; "every PDF converted and my samples pass") → say it in words
+  for the Evaluator; the Strategist declares it and an Evaluator must
+  confirm. A verification goal is reached by a clear NO as much as by
+  a YES.
+- **What counts as impossible.** What evidence would show the goal
+  cannot be reached — and the budget past which it stops anyway.
+- **Budgets for the whole goal**: `max_usd` and `max_experiments`
+  (required), `max_gpu_hours`, `max_wall_hours`,
+  `max_network_wait_min` (default 120). Each experiment is clamped to
+  what the goal has left. Propose; the user confirms.
+- **The human-effort budget** — what the user will do at the end:
+  "inspect 3 PDFs", "read the report and one diff". The final audit
+  chooses that many samples, the most informative first.
+- **Constraints**: models the WORK may use (a base model, an API), data,
+  compute, what must never be touched, cost the user will not pay.
+- **Models and effort, one per role, by FULL ID** (a bare tier name is
+  refused). Another CLI is `cursor:<model>` / `agy:<model>`; it
+  reports no cost, so each experiment then needs `max_iterations`.
+  Propose `.claude/cdd.json` values when present, else:
 
-- "SFT gate 1 passes" → *which metric, which threshold, which eval
-  set, which script emits it, where does the number land on disk?*
-- If a criterion's source file is not produced by anything today, that
-  is a ticket, not a blocker; the contract review checks the plan
-  produces every source (**Sourced?**) and the driver fails closed on a
-  missing one.
-- **A `source` is a path only this loop can write.** `check_criteria()`
-  reads a file, not a run, so a path that survives across loops reads
-  the previous loop's number as this one's. ✗ `results/mmmu/latest.json`,
-  ✗ `results/test-summary.json`; ✓ `results/<loop-id>/mmmu.json`,
-  ✓ `results/<config-id>/mmmu/<loop-id>.json`. `evidence_gate()`
-  refuses to start otherwise. Pick the loop id with the user and put it
-  in `Goal.md`; criteria and Run Commands both quote it.
-
-**Never point a criterion at the answer.** A criterion is a gate: the
-loop STOPS on it. Per criterion ask: *if this number came back just
-under the bar, would I want the loop to stop — or to record it and
-carry on?* If *record*, the criterion is `metric >= 0` (present and
-numeric; `check_criteria()` fails closed on absent or NaN) and the bar
-lives in the report. A quantity the experiment exists to MEASURE is
-never also its gate. A tripwire is a separate criterion placed far from
-the measurement (`>= 0` for the measurement, `>= 0.5` for the defect
-it watches for).
-
-**A stopping bar names where its number was measured.** For every
-criterion the user answers "stop" to: *when was this last measured,
-and where is that number?* If no measurement exists, THIS loop's
-criterion is `>= 0` and the bar graduates to the next loop's goal,
-justified by this loop's number. Record provenance next to the
-criterion in `Goal.md`.
-
-**A number's provenance is a probe you ran — and so is a fact's.** For
-**every** number and stated fact a criterion, Test Contract, routing
-rule or Planner premise will depend on — counts, caps, identities,
-tolerances, time bars, environment lines — write into `Goal.md`:
-
-> `probe: <the command you ran> → <its raw output>`
-
-under five minutes, GPU allowed, and the same line into that
-criterion's `"probe"` in `goal.json`: the driver refuses to start on a
-stopping bar without one. A number the Spec fixes (a 0/1 flag, a count
-of files) says `by construction: <why>` there. "Known from the last
-run" is not evidence. Specifically:
-
-- A **tolerance** states its dtype and derives from a measured noise
-  floor or the ulp at the operating magnitude.
-- A **time or throughput bar** for a path this loop has not run is
-  `smoke-measured × 1.5` at the run's actual concurrency, smoke named;
-  never a projection from another path's rate.
-- An **Environment / Established-facts** line pastes the raw command
-  and raw output (`cat -A`, `grep -n`), never a parsed or remembered
-  value; a runtime preflight calls the LOAD function the loop will
-  call, not a class import.
-- A number that cannot be probed in five minutes is not a bar: write
-  `>= 0` and pre-register in `Goal.md` what each band of the result
-  means.
-
-The Evaluator's **Earnable?** check reads these `probe:` lines; a bar
-or fact without one becomes a `CRITERIA CONCERN` with one of the two
-dispositions in step 4.
-
-**Three more questions, per criterion, before it enters the JSON:**
-
-1. **Can this bar fail for the reason I am invoking it?** Name the
-   failure it would show and a control that should NOT trip it.
-2. **Does the writer emit this metric NAME?** Paste the writer's output
-   keys (or the `f"{prefix}_..."` line) with the string in them.
-3. **Do the numerator and denominator come from different objects?**
-   A counter that reads both sides from one list cannot fail; if it
-   cannot fail, it is a recorder (`>= 0`), not a bar. And a flag or
-   ratio over an EMPTY set must read FAIL: the Spec names the
-   denominator and requires it ≥ 1. A COUNT over items that passed an
-   earlier filter ("parsed in both passes") carries that filter's bar
-   unseen: write it as a rate, or derive it from the file's own bar.
-
-**A recorder's writer emits `null`, never a numeric sentinel, on its
-failure path** — `check_criteria()` fails closed on `null`/NaN, so the
-missing measurement stays visible. Put this in every recorder's Spec.
-
-**A trial on a shared-fate service writes its infrastructure errors.**
-Registry pulls, HF datasets, apt mirrors, a model gateway: the metrics
-file carries `n_infra_error` and `infra_error_rate`, and the Goal gates
-on `infra_error_rate <= <threshold>` for each such file. A resume never
-re-summarises a finished job whose trials carry infrastructure
-exceptions.
-
-**Every read in an experiment Goal states its detectable effect:** `n
-episodes, SE ≈ x, decision rule fires at ≥ y`. If the expected effect
-is under 2·SE, enlarge the read or declare the loop a stability check.
-**A training Goal writes its stop rule before the first read** ("if
-the 24 read is under 0.400, stop") under Escalation rules, and names
-any calendar boundary (rental end, deadline) so the Planner sizes the
-tail.
-
-Also extract:
-
-- **Budgets** — max iterations, replans, wall-clock, USD, GPU-hours,
-  `max_network_wait_min` (how long an API/DNS outage is waited out;
-  default 120, not driver runtime). `max_replans` by loop kind: 5 when
-  the loop builds something new (an environment, a model path, a
-  harness, a patch mechanism), 3 for a re-run of a proven harness. When
-  a cap is raised at a gate on an Evaluator's estimate, note the
-  estimate so the next Ask can calibrate. Propose defaults; the user
-  confirms. These are circuit breakers: set them assuming something
-  will spin idle overnight; for a first unattended run keep
-  `max_iterations` near the ticket count.
-- **Preflight** — see step 3.
-- **`monitor.kill_grace_s`** (default 30) — seconds a stopped trial has
-  between SIGTERM and SIGKILL; raise it for a slow shutdown.
-- **Evaluation cadence — by novelty, not by goal type.** `final-pass`
-  when every ticket reuses proven modules (a re-run, a sweep over an
-  existing trainer, a report); `per-iteration` when any ticket
-  introduces a new mechanism (a new hook, objective, harness path,
-  trainer, patch mechanism). `final-pass` is not unchecked: the
-  criteria gate, regression guard and output gate run every ticket, and
-  a criterion's FIRST green and the final pass are always audited. A
-  single no-code Trial ticket can defer its own audit with
-  `**Audit:** deferred`, and the driver defers one on its own when the
-  Generator changed nothing.
-- **Escalation conditions** beyond protocol failures.
-- **Environment facts** (VM, GPU, paths, datasets) for the Planner —
-  each as a pasted command and its raw output, per the `probe:` rule.
-- **Models, one per role, by FULL ID.** Ask which model runs each
-  role and write the complete ID (`claude-opus-5`, a Bedrock or Vertex
-  ID) into `goal.json` `models`; a bare tier name is refused. Another
-  CLI is `cursor:<model>` or `agy:<model>`, as that CLI lists it; it
-  reports no cost, so `budgets.max_iterations` becomes required. Propose
-  `.claude/cdd.json` values when present, else these:
-
-  | Role | Proposed model | Effort | Why |
+  | Role | Model | Effort | Why |
   |---|---|---|---|
+  | strategist | `claude-opus-5-5` | `high` | chooses every experiment; a bad choice costs a whole run |
   | planner | `claude-opus-5-5` | `high` | plans are read by every later session |
-  | generator | `claude-sonnet-5-5` | `medium` | many short sessions; deployments that moved here from opus reported no Generator-side defects at about half the cost — offer a stronger model only when abandoned runs or no-op retries have cost this project before |
+  | generator | `claude-sonnet-5-5` | `medium` | many short sessions; deployments reported no Generator-side defects at about half the cost |
   | evaluator | `claude-opus-5-5` | `high` | the component that pays for itself in every retro |
-  | monitor | `claude-haiku-4-5` | `low` | runs every few minutes; never an opus-class model |
 
-  **The routine per-ticket audit may run on a cheaper tier.**
-  `models.evaluator_audit` (and `effort.evaluator_audit`) applies ONLY
-  to the per-ticket Mode 2 audit; a criterion's first green, the final
-  pass, contract review and adjudication stay on `models.evaluator`.
-  Propose `claude-sonnet-5-5` / `medium` for a loop that re-runs a
-  proven harness, and leave it unset for a loop that introduces a new
-  mechanism; `status` shows the tier's own row so a retro can compare
-  what each tier found.
+  `evaluator_audit` (optional) runs only the routine per-ticket audit;
+  propose `claude-sonnet-5-5` / `medium` for proven harnesses. Effort is
+  `low | medium | high | xhigh | max`; cost is the user's call.
+- **The first unknowns.** Questions the discussion raised that nothing
+  has answered yet go into Findings as Open entries — `python3
+  .claude/driver/loop.py findings add open "<question>"` — so the
+  Strategist starts from them.
+- **Environment facts** the Strategist will need, each a pasted command
+  and its raw output (`probe: <command> → <output>`), never a remembered
+  value.
 
-  **Effort is asked per role too**: `low | medium | high | xhigh | max`,
-  written to `goal.json` `effort` (Cursor reads it from the model ID).
-  Cost is the user's call, never yours.
+### 4. Goal.md
 
-### 3. Ask what the loop needs before it can start
-
-State the preconditions **up front**; there are no mid-loop `[Halt
-here]` pauses. Ask: *what has to be true before this loop can do
-anything?* — credentials in `.env`, an endpoint that answers, a dataset
-downloaded, a daemon running, a visible GPU, a free port. Turn each
-answer into a **shell command that exits 0 on success**; the driver
-runs them before spending a model call and aborts on any failure.
-
-Rules:
-
-- One check type: a command and its exit code. No check-type DSL.
-- **A check prints no secrets.** The driver logs only name and exit
-  code; a credential probe prints `ok` / `fail`, never the request.
-- Prefer the project's own script over an inline one-liner.
-- **A pinned harness or framework gets one check that exercises its
-  runtime path** — import it AND make one trivial call on the path the
-  loop will use (the expected task/model registers), not merely an
-  install check.
-- **A new training path or argv for a pinned framework gets a GPU-free
-  configuration probe**: run the framework's own validator or a dry-run
-  that reaches its config assertions. Where the argv is not known until
-  the Planner writes it, the Planner owns the same probe as its first
-  ticket.
-- **A check runs on every start, including resume, unless tagged
-  `"when": "first-start"`** — a "`<dir>` absent" precondition is false
-  by design after ticket 1. Disk a download will consume belongs in the
-  Trial's `Disk:` line; a file-count glob excludes the loop's own
-  outputs.
-- Zero checks is legal but must be a **stated conclusion**: write "no
-  external preconditions" into Goal.md.
-
-### 4. Write the contract (with user confirmation)
-
-**`Goal.md` is the source of truth. `goal.json` is a derived mirror.**
-Humans read and edit the markdown; you translate it to JSON; the driver
-reads only the JSON. Keep the prose rich and the shape predictable.
-
-**A gate concern has two dispositions, and "acknowledged" is not one.**
-When the contract review writes a `CRITERIA CONCERN:` line, the user —
-or the tower under delegation — picks one at the gate:
-
-1. **Amend before data**: change the bar now in the worktree's
-   `goal.json`; the driver re-reads criteria when the gate clears and
-   records the diff (`criteria_amended`).
-2. **Convert to a recorder**: the criterion becomes `>= 0` and the bar
-   moves into the report.
-
-A concern left "as written" is a decision to stop the loop on that bar;
-say so in the approval note. Any amendment made AFTER a result exists
-must appear in the report's `deviations`; the final audit fails a
-report that lacks one the events carry.
-
-```markdown
+````markdown
 # Goal: [one line]
 
-**Type:** build | modify | experiment | migrate | merge
+[What it is for, in the user's words, and how it serves Concept.md.]
 
-## Success Criteria
+## Reached
+[In words; plus the `reached` criterion below when it is a number.]
 
-Each states metric, comparison, threshold, the file carrying the
-number, and why it matters.
+## Impossible
+[The evidence that would show it cannot be reached.]
 
-1. **[Name]** — `[metric]` in `[path/to/file.json]` is `[op] [value]`.
-   [Why this is the right bar, what a failure would mean, and the
-   `probe:` behind the number. This prose is what the Evaluator
-   compares the JSON against.]
+## Constraints
+[Models the work may use, data, compute, what never to touch.]
 
-## Preflight — what must be true before the loop starts
+## Human effort
+[What the user will inspect at the end.]
 
-1. **[Name]** — [what it establishes].
-   `check: [shell command, exit 0 = pass, prints no secrets]`
+## Environment
+[Each fact a pasted command + output.]
 
-## Budgets
-- Max iterations / replans / wall-clock hours / USD [/ GPU-hours]
-
-## Escalation rules
-- [conditions beyond protocol failures that must page the user; each
-  names the criteria it applies to — a recorder never escalates]
-
-**Evaluation cadence:** per-iteration | final-pass
-
-**Environment:** [VM / GPU / paths — each a pasted command + output]
-```
-
-`goal.json` — the machine mirror the driver parses:
-
+## Contract
 ```json
 {
-  "goal": "one line",
-  "type": "experiment",
-  "criteria": [
-    {"metric": "gate1_accuracy", "op": ">=", "value": 0.85,
-     "source": "results/<loop-id>/gate1.json",
-     "probe": "<command> -> <output>"}
-  ],
-  "preflight": [
-    {"name": "endpoint credentials present",
-     "run": "test -f .env && grep -q EVAL_BASE_URL .env && grep -q EVAL_API_KEY .env"},
-    {"name": "endpoint answers a 1-token call",
-     "run": "python3 scripts/check_endpoint.py"},
-    {"name": "no prior checkpoints", "run": "test ! -d ckpt",
-     "when": "first-start"}
-  ],
-  "budgets": {"max_iterations": 12, "max_replans": 3,
-              "max_gpu_hours": 40, "max_wall_hours": 24,
-              "max_usd": 60, "max_network_wait_min": 120},
-  "evaluation_cadence": "per-iteration",
-  "models": {"planner": "claude-opus-5-5", "generator": "claude-sonnet-5-5",
-             "evaluator": "claude-opus-5-5", "monitor": "claude-haiku-4-5",
-             "evaluator_audit": "claude-sonnet-5-5"},
-  "effort": {"planner": "high", "generator": "medium",
-             "evaluator": "high", "monitor": "low",
-             "evaluator_audit": "medium"},
-  "monitor": {"interval_min": 10, "kill_grace_s": 30},
-  "escalate_if": ["free-text conditions the Evaluator must honor"]
+  "goal": "raise PinchBench by 0.02",
+  "budgets": {"max_usd": 400, "max_experiments": 10,
+              "max_gpu_hours": 60, "max_network_wait_min": 120},
+  "reached": [{"metric": "delta", "op": ">=", "value": 0.02,
+               "source": "results/best.json"}],
+  "human_effort": "inspect 3 transcripts the audit picks",
+  "models": {"strategist": "claude-opus-5-5", "planner": "claude-opus-5-5",
+             "generator": "claude-sonnet-5-5", "evaluator": "claude-opus-5-5"},
+  "effort": {"strategist": "high", "planner": "high",
+             "generator": "medium", "evaluator": "high"}
 }
 ```
+````
 
-**Read it back by the JSON's semantics, not the markdown's**, and end
-with the closing line:
+The prose is the source of truth; the Contract block mirrors it. Read
+the contract back by the JSON's semantics and end with: *"The goal is
+reached when `delta` in `results/best.json` is `>= 0.02`, or when the
+Strategist declares it and an Evaluator confirms; it stops as
+impossible at $400 or 10 experiments. At the end I will ask you to
+inspect 3 transcripts. **Nothing else decides it.** Correct?"*
 
-> I will check `acc` in `results/e12/mmmu.json` is `> 0`, and
-> `schema_valid` in the same file is `== 1`, and `passed` in
-> `results/e12/test-summary.json` is `>= 20`. Before starting I will
-> run three preflight checks: `.env` has both keys, the endpoint
-> answers, the dataset directory exists. Planner and Evaluator run on
-> `claude-opus-5-5` at `high` effort, the Generator on
-> `claude-sonnet-5-5` at `medium`, the Monitor on `claude-haiku-4-5` at
-> `low`. **Nothing else is checked.** Correct?
-
-"Nothing else is checked" is what forces out the qualifier that lived
-in your prose and never made it into the JSON.
-
-**After confirmation both files are frozen** — the hook denies every
-loop session's edit, and you do not edit them either. Changing the goal later = user edits +
-fresh loop. The contract review independently audits your translation
-(**Faithful?**) before the human gate.
+After confirmation `Goal.md` is frozen — the hook denies every loop
+session's edit, and you do not edit it either. The user may raise a
+budget in the worktree's `Goal.md`; nothing else in it changes.
 
 ### 5. Start the driver yourself
 
-Once the user has confirmed `Goal.md` + `goal.json`, **you run this. Do
-not hand the user a list of terminal commands.**
-
 ```bash
-python3 .claude/driver/loop.py check    # optional: the gates, for $0
+python3 .claude/driver/loop.py check    # the gates, for $0
 python3 .claude/driver/loop.py start    # worktree, tmux, driver
 ```
 
-Relay `start`'s output: it names the tmux session, the log path and
-the commands they may want. Then STAY IN THIS SESSION as the control
-tower:
+Relay `start`'s output, then stay available:
 
-- `status` → run `python3 .claude/driver/loop.py status` and relay it.
-- `approve` → **only when the user says so in this conversation.** Read
-  `Plan.md` and `Evaluation.md` first and say what you would flag, so
-  their decision costs seconds. NEVER approve on your own judgement:
-  this session is interactive, the hook does not restrain you, and the
-  plan gate is the last human checkpoint. **Under written delegation**
-  you may approve within the terms the user wrote down (budget
-  ceilings, what must never be patched or killed, never push), with
-  `approve --note "<terms>"`. One clause is not negotiable: a gate that
-  emitted `approval_needs_human` — any `CRITERIA CONCERN`, `OPEN
-  ASSUMPTION` or gate question — is answered in the note or escalated
-  to the user BEFORE approval.
-- `close` → when the loop has finished: `python3 .claude/driver/loop.py
-  close`. It writes the journal record, deletes the ephemeral artifacts
-  and commits; it never merges. Remind them to fill `## Feedback`
-  first; under delegation you fill it, set `Filled by: operator under
-  delegation`, quote the user verbatim with the date on `User's words:`
-  (or write `none given`), and copy the final audit's caveats into
-  Notes before `close` deletes Evaluation.md.
-- `pause-after` → `python3 .claude/driver/loop.py pause-after "Phase N,
-  Step M"` to stop cleanly after that ticket's commit; `start` resumes.
-  Never kill the driver or lower `max_iterations` as a pause.
-- **Any manual change under a running loop gets a note the moment it
-  is made**: `python3 .claude/driver/loop.py note "<what and why>"`.
-- **When the loop stops at an escalation, let the audit finish before
-  anything it is reading is touched.** Relaunching a writer regenerates
-  a clean artifact; a hand-edit breaks provenance. Say this before
-  relaying the escalation.
+- `status` → `python3 .claude/driver/loop.py status`, relayed.
+- `pause-after "Phase N, Step M"` → stops cleanly after that ticket's
+  commit; `start` resumes. Never kill the driver as a pause.
+- **Any manual change under a running goal gets a note the moment it is
+  made**: `python3 .claude/driver/loop.py note "<what and why>"`.
+- **A `machine_stopped` alert** is the one mid-goal event that needs a
+  person: say what the machine needs (a login, disk, the network), and
+  after it is fixed run `start` — it resumes where it stopped.
+- **At the end**, `goal_finished`: open the packet with the user (step
+  1.1). Never sign off yourself.
 
-Tell the user:
+Tell the user: nothing waits for them until the goal is reached or
+shown impossible; each experiment ends with a one-line digest
+(`experiment_done`) if `notify.sh` is set up — say plainly if `start`
+warned it is missing; `max_wall_hours` is driver runtime, not calendar.
 
-- The driver runs five deterministic gates first and a plan gate once
-  a plan exists (`loop-protocol.md` #6). Nothing is spent until the
-  five pass.
-- Then Planner → contract review → it WAITS at the human gate.
-- **An interactive session cannot wake itself.** If `start` warned that
-  `notify.sh` is missing, say so plainly.
-- **There are exactly three gates**: plan approval, every replan, every
-  escalation. Everything else is event-driven.
-- **To drive it from a phone:** keep this session in tmux with Remote
-  Control enabled.
-- At the end, read a sample of the loop's diffs.
-- **Budgets are hot-reloadable** from the worktree's `goal.json`; a
-  restart still costs an iteration, so propose caps with headroom. A
-  deleted key keeps its last value: change a cap by setting it.
-  `models` and `effort` are read at every dispatch too.
-  `max_wall_hours` is DRIVER RUNTIME, not calendar time. The JSON is the
-  budget contract; the prose is a summary.
+## Experiment contracts — the rules the Strategist follows
 
-Then stop *acting* and start *waiting*.
+The Strategist writes each `Experiment.md`; the contract review audits
+it. These rules decide whether its numbers mean anything.
+
+**Each `source` is a path only this experiment writes** —
+`results/<experiment>/…`. `check_criteria()` reads a file, not a run;
+a path an earlier experiment wrote reads its number as this one's. ✗
+`results/mmmu/latest.json`; ✓ `results/e12-lora/mmmu.json`. The
+driver refuses a source that already exists. (The Goal's `reached`
+source is the one stable pointer, and its provenance is audited.)
+
+**Never point a criterion at the answer.** A criterion is a gate: the
+experiment STOPS on it. *If this number came back just under the bar,
+would we want to stop — or record it and read it?* If *record*, it is
+`metric >= 0` (present and numeric; absent or NaN fails closed) and
+the reading goes in the direction section's outcomes. A quantity an
+experiment exists to MEASURE is never also its gate. A tripwire is a
+separate criterion far from the measurement.
+
+**Every outcome is pre-registered.** The direction section says what
+each result would mean — the negative included — and what it makes
+Known or Ruled out. An outcome the contract pre-registered as a stop
+ends the experiment as ANSWERED (`escalation_kind: result`), not
+failed.
+
+**A number's provenance is a probe someone ran — and so is a fact's.**
+Every number and fact a criterion, Test Contract, routing rule or
+Planner premise depends on carries `probe: <command> → <raw output>`
+in the Contract's `"probe"` (the driver refuses a stopping bar
+without one) or in `Findings.md`. A number the Spec fixes says
+`by construction: <why>`. Specifically:
+
+- A **tolerance** states its dtype and derives from a measured noise
+  floor or the ulp at the operating magnitude.
+- A **time or throughput bar** for an unrun path is `smoke × 1.5` at
+  the run's actual concurrency, never another path's rate.
+- An **environment fact** pastes the raw command and output; a runtime
+  preflight calls the LOAD function the experiment will call.
+- A number that cannot be probed in five minutes is not a bar: write
+  `>= 0` and pre-register what each band of the result means.
+
+**Three questions per criterion before it enters the JSON:**
+
+1. **Can this bar fail for the reason it is invoked?** Name the failure
+   and a control that should NOT trip it.
+2. **Does the writer emit this metric NAME?** Paste the writer's keys.
+3. **Do numerator and denominator come from different objects?** A
+   counter reading both from one list cannot fail: a recorder, not a
+   bar. A flag or ratio over an EMPTY set must read FAIL — the Spec
+   names the denominator and requires it ≥ 1. A COUNT over items that
+   passed an earlier filter carries that filter's bar unseen: write a
+   rate.
+
+**A recorder's writer emits `null`, never a numeric sentinel, on its
+failure path.**
+
+**A trial on a shared-fate service writes its infrastructure errors**
+(`n_infra_error`, `infra_error_rate`) and the contract gates on the
+rate. A resume never re-summarises a finished job whose trials carry
+infrastructure exceptions.
+
+**Every read states its detectable effect:** `n episodes, SE ≈ x,
+decision rule fires at ≥ y`; an effect under 2·SE needs a bigger read
+or is a stability check. **A training experiment writes its stop rule
+before the first read.**
+
+**Preconditions are `preflight` checks** — a shell command that exits
+0 on success, run before any model call:
+
+- It prints no secrets (`ok` / `fail`).
+- A pinned harness gets one check that EXERCISES its runtime path, not
+  only an install check; a new training argv gets a GPU-free
+  configuration probe (or the Planner's first ticket).
+- A check runs on every start unless `"when": "first-start"` — a
+  "`<dir>` absent" check is false after ticket 1. Disk a download
+  consumes belongs in the Trial's `Disk:` line.
+- Zero checks is legal; say so.
+
+**Per experiment**: `budgets` (`max_usd` required; `max_iterations`,
+`max_replans` — 5 when it builds something new, 3 for a re-run —
+`max_wall_hours`), `evaluation_cadence` by novelty (`final-pass` when
+every ticket reuses proven modules, `per-iteration` when any introduces
+a mechanism; a criterion's first green and the final pass are always
+audited), `monitor.kill_grace_s` (default 30) for a slow shutdown.
 
 ## Hard rules
 
 DO:
-- Refuse to run at all if the machinery is missing (step 0). Never
-  degrade to a manual relay.
-- Refuse to write a criterion you can't express as
-  metric + op + value + source, with a `probe:` behind every number.
-- Ask what the loop needs to start, and record the answer even when it
-  is "nothing".
-- Propose budget defaults; never launch without user-confirmed budgets,
-  including a USD cap.
-- Ask which model runs each role and write full model IDs into
-  `goal.json` `models`; never a bare `opus` / `sonnet` / `haiku`.
-- Read the contract back by the JSON's semantics and close with
-  "nothing else is checked".
-- Log the Ask-phase decisions in the loop's `journal/` file.
-- Run `loop.py start` yourself after confirmation, and stay available
-  afterwards as the user's interface to the running loop.
-- Before relaying a gate, read what is waiting and say what you would
-  flag. Making the decision cheap is your job; making it is not.
+- Refuse to run if the machinery, `Concept.md` or `Findings.md` is
+  missing (step 0). Never degrade to a manual relay.
+- Open with the pending sign-off and the new Findings (step 1).
+- Write the goal WITH the user: reached, impossible, budgets, human
+  effort, constraints, models — and read it back by the JSON.
+- Run `loop.py start` yourself after confirmation.
 
 DO NOT:
-- **Approve any gate the user has not approved in this conversation**
-  outside written delegation, and never one carrying
-  `approval_needs_human` without the answer in the note.
-- Plan, spec tickets, or touch `src/` — that's the Planner's session.
-- Hand-author `goal.json` independently of `Goal.md`. If they disagree,
-  the markdown is right and the JSON is a bug.
-- Start the driver before the user confirms Goal.md + goal.json.
-- Edit Goal.md/goal.json after confirmation (the hook will deny you).
-- Tell the user to place `[Halt here]` flags — loop mode has no such
-  gate.
-- Accept "I'll know it when I see it" as a success criterion — that
-  makes the user the Evaluator of every iteration.
+- Sign off, or answer a sign-off, for the user.
+- Choose experiments, plan, spec tickets, or touch `src/`.
+- Edit `Concept.md`, `Goal.md` after confirmation, or `Findings.md`
+  except through `loop.py findings add`.
+- Accept "I'll know it when I see it" as the only definition of
+  reached — say what the evidence would be, even in words.
