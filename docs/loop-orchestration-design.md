@@ -1330,3 +1330,40 @@ still under discussion):
   Fixing it means proc.wait(timeout) in place of the fake-clock sleep
   the trial tests are built on, so it waits for the parallel-loops
   work.
+
+### 8.3.3 one driver per tree (found while designing parallel loops, 2026-12-03)
+
+- **The hazard.** Today's single-loop design already allowed this.
+  With loop A unfinished in `<repo>-loop` (running, or stopped at an
+  escalation), `start` for goal B:
+  1. reused that worktree;
+  2. kept A's goal.json there, since seed_goal_files() never
+     overwrites and only printed "differs and WINS";
+  3. found no tmux session under B's name;
+  4. launched a driver on A's loop-state.json.
+
+  If A's driver was alive, two processes now saved one state file. If
+  it was not, B's start silently resumed A.
+- **One driver per tree.** The driver takes an exclusive, non-blocking
+  `flock` on `cdd-driver.lock` before preflight (hold_driver_lock()):
+  - The file lives in the tree's own git dir (`git rev-parse
+    --absolute-git-dir`, `.git/worktrees/<name>/` for a linked
+    worktree), so it is never tracked and needs no .gitignore line.
+  - It carries `pid N since T`.
+  - The kernel releases it when the driver dies, so a crash leaves no
+    stale lock.
+- **`start` checks before it launches.** It refuses when:
+  - driver_running(target) names a holder;
+  - unfinished_other_goal() finds a loop-state.json beside a goal.json
+    whose slug is not this goal's.
+
+  Neither the same goal with edited budgets nor a closed loop (no
+  state file) is refused.
+- Verified with the real `loop.py start` in a scratch repo: A's
+  unfinished loop was refused, nothing was seeded over its goal.json,
+  and no tmux session was started. In a real linked worktree, a second
+  process saw the holder and could not take the lock, and the lock was
+  free once the holder exited. Tests 563 → 568.
+- This is not parallel loops: one `<repo>-loop` worktree per project
+  still means one loop at a time. It makes the single-loop rule
+  enforced instead of assumed, which parallel loops will need anyway.
