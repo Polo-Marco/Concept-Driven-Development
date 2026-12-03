@@ -129,11 +129,13 @@ import shutil
 import contextlib
 import importlib.util
 import io
+import itertools
 import subprocess
 import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 from datetime import datetime
 from pathlib import Path
 
@@ -166,6 +168,7 @@ hook = load_hook()
 # DriverCase stubs require_cli to keep the suite offline; keep a
 # handle on the real one so TestAuthGate can exercise it.
 REAL_REQUIRE_CLI = loop.require_cli
+GPU_UTIL_REAL = loop.gpu_util          # 8.3.2: DriverCase stubs it
 REAL_SH = loop.sh
 
 
@@ -241,13 +244,16 @@ class DriverCase(unittest.TestCase):
         for _n in ("claude", "git_commit", "subprocess", "sh",
                    "require_cli", "wait_approval", "flush_pregate",
                    "SESSION_RETRY_SECONDS", "NETWORK_PROBE_SECONDS",
-                   "MAX_NETWORK_WAIT_MIN", "network_up", "DIE_HEAD"):
+                   "MAX_NETWORK_WAIT_MIN", "network_up", "DIE_HEAD",
+                   "gpu_util"):
             self.addCleanup(setattr, loop, _n, getattr(loop, _n))
         # v8.1.13: the retry before a re-dispatch is a real 30s pause in
         # production and must be zero here -- set for EVERY case, not
         # only the ones about it, because any stub that returns
         # unparseable output now costs that pause twice.
         loop.SESSION_RETRY_SECONDS = 0
+        # 8.3.2: the suite never reads the host's GPU.
+        loop.gpu_util = lambda: None
         # v8.1.19: the suite is offline, so the connectivity wait is
         # zero by default (a stubbed 529 would otherwise probe the real
         # network and sleep for two hours); the B3 cases raise the cap
@@ -588,6 +594,76 @@ class TestRunTrial(DriverCase):
         loop.claude = lambda *a, **k: json.dumps(
             {"status": "KILL_ESCALATE", "evidence": "disk full"})
         self.assertFalse(loop.run_trial("T", body, st, cfg))
+
+
+class TestWhereTheTimeWent(DriverCase):
+    """8.3.2: the GPU's idle share was computed by hand once (opd-pipe:
+    trials 68.5 h of 126.4 h runtime) and never measured inside a trial."""
+
+    def test_a_trial_records_its_hours_and_gpu_utilisation(self):
+        loop.time = FakeClock(step=30.0)
+        samples = itertools.chain([40.0, 80.0], itertools.repeat(60.0))
+        loop.gpu_util = lambda: next(samples)
+        loop.claude = lambda *a, **k: '{"status": "HEALTHY"}'
+        st = {"iteration": 1}
+        body = "**Trial:** sleep 0.3\n**GPUs:** 2\n**Monitor Profile:** x"
+        self.assertTrue(loop.run_trial("T", body, st, self.write_goal()))
+        self.assertGreater(st["trial_hours"], 0)
+        self.assertAlmostEqual(st["gpu_hours"], 2 * st["trial_hours"],
+                               places=2)
+        self.assertGreaterEqual(st["gpu_util"]["n"], 2)
+        done = [e for e in self.events() if e["event"] == "trial_done"][0]
+        self.assertIsNotNone(done["gpu_util"])
+        self.assertIn("GPU util mean", done["detail"])
+
+    def test_no_gpu_means_no_samples_and_no_error(self):
+        loop.time = FakeClock(step=30.0)
+        loop.claude = lambda *a, **k: '{"status": "HEALTHY"}'
+        st = {"iteration": 1}
+        loop.run_trial("T", "**Trial:** sleep 0.2\n**Monitor Profile:** x",
+                       st, self.write_goal())
+        self.assertNotIn("gpu_util", st)
+        done = [e for e in self.events() if e["event"] == "trial_done"][0]
+        self.assertIsNone(done["gpu_util"])
+
+    def test_gpu_util_reads_nvidia_smi_and_skips_na(self):
+        real = GPU_UTIL_REAL
+        with mock.patch.object(loop.shutil, "which", lambda _: "/x"), \
+                mock.patch.object(loop.subprocess, "run", lambda *a, **k:
+                                  types.SimpleNamespace(
+                                      stdout="30\n[N/A]\n50\n")):
+            self.assertEqual(real(), 40.0)
+        with mock.patch.object(loop.shutil, "which", lambda _: None):
+            self.assertIsNone(real())
+
+    def test_a_gate_records_its_wait(self):
+        flag = self.tmp / "approvals" / "plan.approved"
+
+        class Clock(FakeClock):
+            def sleep(self, _sec):
+                self.t += 5400                  # 1.5 h, then approve
+                flag.touch()
+        loop.time = Clock()
+        st = {}
+        loop.wait_approval(st, "plan", "review it")
+        self.assertAlmostEqual(st["gate_hours"], 1.5, places=2)
+        ok = [e for e in self.events() if e["event"] == "approved"][0]
+        self.assertIn("after 1.5h", ok["detail"])
+
+    def test_the_journal_splits_runtime_and_calendar(self):
+        st = {"trial_hours": 6.0, "gate_hours": 2.0,
+              "gpu_util": {"sum": 140.0, "n": 2},
+              "roles": {"evaluator": {"minutes": 180},
+                        "generator": {"minutes": 60},
+                        "monitor": {"minutes": 30}}}
+        lines = loop.time_lines(st, 10.0, 15.0)
+        self.assertIn("trials held the GPU 6.0h (60 % of runtime)", lines[0])
+        self.assertIn("evaluator 3.0h", lines[0])
+        self.assertNotIn("monitor", lines[0])       # it runs in the trial
+        self.assertNotIn(" · driver", lines[0])     # 10 - 6 - 4 = 0
+        self.assertEqual(lines[1], "- not running: gates 2.0h · "
+                                   "driver down 3.0h")
+        self.assertIn("mean 70 %", lines[2])
 
 
 # ---------- contract review (fail-closed) -----------------------------

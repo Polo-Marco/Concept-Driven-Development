@@ -2398,6 +2398,29 @@ def gpu_count(body: str) -> int:
     return max(1, int(m.group())) if m else 1
 
 
+def gpu_util():
+    """The machine's mean GPU utilisation (%) right now, or None.
+
+    8.3.2: the driver knew how long a trial held the GPU, never how hard
+    it used it, so "the GPU sat idle 46 %" (docs/inbox.md 2026-10-25)
+    counted only the time between trials. Mean over every GPU
+    `nvidia-smi` lists; a device that reports `[N/A]` is skipped, and no
+    `nvidia-smi` (a CPU-only host) is None, never an error.
+    """
+    if not shutil.which("nvidia-smi"):
+        return None
+    try:
+        r = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu",
+                            "--format=csv,noheader,nounits"],
+                           stdin=subprocess.DEVNULL, text=True,
+                           capture_output=True, timeout=10)
+        vals = [float(v) for v in r.stdout.split()
+                if re.fullmatch(r"\d+(\.\d+)?", v)]
+    except Exception:
+        return None
+    return sum(vals) / len(vals) if vals else None
+
+
 OVERVIEW_MAX_LINES = 40
 
 
@@ -2464,13 +2487,18 @@ def wait_approval(st: dict, name: str, detail: str) -> None:
                          f"-- {detail}")
     flag.unlink()
     st["pending_gate"] = None
+    # 8.3.2: the gate's own wait, apart from the time the driver was
+    # simply down -- the journal's "waiting on a human" lumped the two.
+    waited_h = (time.time() - opened) / 3600
+    st["gate_hours"] = round(st.get("gate_hours", 0.0) + waited_h, 3)
     clock_start(st)                        # the driver is working again
     save(STATE, st)
     # detail, not just gate=: the console line and every events.jsonl
     # reader print `detail`, so this used to render as a bare
     # "approved:" -- the one event confirming a human acted named
     # nothing (journal/retro-20260731-toy-816.md, problem 1, minor).
-    event("approved", gate=name, detail=f"gate {name}")
+    event("approved", gate=name,
+          detail=f"gate {name} after {waited_h:.1f}h")
 
 
 # ---------- trials (experiment goals) ----------------------------------
@@ -2722,15 +2750,29 @@ def run_trial(tid: str, body: str, st: dict, cfg: dict,
     log.parent.mkdir(exist_ok=True)
     trial_start = time.time()             # v8.1: never reset by polling
     last_poll = trial_start
-    billed = [0.0]
+    # 8.3.2: billed as the totals at launch plus elapsed time, so the
+    # rounding is applied once, not accumulated -- rounding every
+    # once-a-minute increment to 3 decimals drifted ~0.02 h per 100 polls.
+    base_gpu = st.get("gpu_hours", 0.0)
+    base_trial = st.get("trial_hours", 0.0)
+    util = []                             # 8.3.2: GPU % samples, ~1/min
 
     def bill() -> None:
-        """Charge elapsed trial wall-clock once, idempotently."""
-        elapsed = (time.time() - trial_start) / 3600
-        delta = max(0.0, elapsed - billed[0])
-        billed[0] = elapsed
-        st["gpu_hours"] = round(st.get("gpu_hours", 0.0) + delta * gpus, 3)
+        """Charge elapsed trial wall-clock, idempotently."""
+        elapsed = max(0.0, (time.time() - trial_start) / 3600)
+        st["gpu_hours"] = round(base_gpu + elapsed * gpus, 3)
+        # 8.3.2: the hours the GPU was held, whatever the device count --
+        # the journal sets them against driver runtime.
+        st["trial_hours"] = round(base_trial + elapsed, 3)
         save(STATE, st)
+
+    def sample() -> None:
+        u = gpu_util()
+        if u is None:
+            return
+        util.append(u)
+        g = st.setdefault("gpu_util", {"sum": 0.0, "n": 0})
+        g["sum"], g["n"] = round(g["sum"] + u, 1), g["n"] + 1
 
     with log.open("w") as lf, contextlib.ExitStack() as guard:
         # start_new_session: the trial gets its own process group, so
@@ -2769,6 +2811,8 @@ def run_trial(tid: str, body: str, st: dict, cfg: dict,
         history = []               # last three Monitor verdicts
         while proc.poll() is None:
             time.sleep(min(interval, 60))
+            if proc.poll() is None:       # not an exited trial's 0 %
+                sample()
             if time.time() - last_poll < interval:
                 continue
             last_poll = time.time()
@@ -2903,9 +2947,12 @@ def run_trial(tid: str, body: str, st: dict, cfg: dict,
     event("trial_done",
           detail=f"{tid} attempt {attempt}: {(time.time() - trial_start) / 60:.0f} "
                  f"min wall, exit {proc.returncode}"
-                 + (f", Deadline {deadline:.0f} min" if deadline else ""),
+                 + (f", Deadline {deadline:.0f} min" if deadline else "")
+                 + (f", GPU util mean {sum(util) / len(util):.0f}% over "
+                    f"{len(util)} sample(s)" if util else ""),
           minutes=round((time.time() - trial_start) / 60, 1),
-          exit=proc.returncode)
+          exit=proc.returncode,
+          gpu_util=round(sum(util) / len(util), 1) if util else None)
     if proc.returncode != 0:
         event("trial_failed",
               detail=f"trial exited {proc.returncode} -- see "
@@ -4035,6 +4082,36 @@ def feedback_block(text: str) -> str:
     return text[heads[-1].start():] if heads else FEEDBACK_BLOCK
 
 
+def time_lines(st: dict, hours: float, cal: float) -> list:
+    """Where this loop's time went, for the journal's Outcome.
+
+    8.3.2: GPU idle was worked out by hand in one retro (opd-pipe, 20
+    loops: trials 68.5 h of 126.4 h runtime) and never again. Runtime is
+    split into trials and the sessions that run outside them -- the
+    Monitor runs during a trial, so it is not counted twice -- and the
+    calendar beyond runtime into gates and the driver being down.
+    """
+    trial = st.get("trial_hours", 0.0)
+    roles = st.get("roles", {})
+    sess = {r: roles.get(r, {}).get("minutes", 0.0) / 60
+            for r in list(ROLES) + list(MODEL_TIERS) if r != "monitor"}
+    other = max(0.0, hours - trial - sum(sess.values()))
+    busy = f" ({100 * trial / hours:.0f} % of runtime)" if hours else ""
+    parts = " · ".join(f"{r} {h:.1f}h" for r, h in sess.items()
+                       if h >= 0.05)
+    gate = st.get("gate_hours", 0.0)
+    down = max(0.0, cal - hours - gate)
+    out = [f"- time: trials held the GPU {trial:.1f}h{busy}; outside "
+           f"trials: {parts or 'no sessions'}"
+           + (f" · driver {other:.1f}h" if other >= 0.05 else ""),
+           f"- not running: gates {gate:.1f}h · driver down {down:.1f}h"]
+    g = st.get("gpu_util") or {}
+    if g.get("n"):
+        out.append(f"- GPU utilisation during trials: mean "
+                   f"{g['sum'] / g['n']:.0f} % over {g['n']} sample(s)")
+    return out
+
+
 def write_journal(cfg: dict, st: dict) -> Path:
     """Write this loop's Tier-1 journal record. Overwrites its own file.
 
@@ -4182,6 +4259,7 @@ def write_journal(cfg: dict, st: dict) -> Path:
            # v8.1.19 (C4)
            f"- gpu-hours: {st.get('gpu_hours', 0.0):.2f}"
            f" / {b.get('max_gpu_hours', '-')}",
+           ] + time_lines(st, hours, cal) + [
            f"- contract review: {len(st.get('review_log', []))} round(s)"
            f" bought, {st.get('review_rounds', 0)} of them re-reviews"
            f" after a REVISE (cap {b.get('max_review_rounds', MAX_REVIEW_ROUNDS)})",
