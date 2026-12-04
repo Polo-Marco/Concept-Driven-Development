@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from harness import (
-    DriverCase, FakeClock, HERE, HOOK, PLAN, hook, install_machinery, loop,
+    DriverCase, FakeClock, HERE, HOOK, PLAN, install_machinery, loop,
     md_contract, use_root)
 
 

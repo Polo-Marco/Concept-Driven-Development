@@ -7,10 +7,10 @@ import io
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent      # .claude/driver
@@ -254,23 +254,40 @@ PLAN = """# Plan
 """
 
 
-class HookCaller:
-    """Shared plumbing. Not a TestCase, so nothing here is collected
-    twice by the subclasses below."""
-
-    ALLOW, DENY = 0, 2
-    LOGGED = "logged"    # 8.4.0-preview S3: allowed, recorded, not denied
-
-    def call(self, role, tool, tool_input, boundary=""):
-        env = {**os.environ, "CDD_ROLE": role, "CDD_BOUNDARY": boundary,
-               "CLAUDE_PROJECT_DIR": "/repo"}
-        r = subprocess.run([sys.executable, str(HOOK)], env=env, text=True,
-                           input=json.dumps({"tool_name": tool,
-                                             "tool_input": tool_input}),
-                           capture_output=True)
-        if r.returncode == 0 and "CDD authority: LOGGED" in r.stderr:
-            return self.LOGGED
-        return r.returncode
+def hook_verdict(role, tool=None, tool_input=None, boundary="",
+                 root="/repo", raw=None):
+    """The hook's decision on one call, made in-process: "allow",
+    "deny", "logged" or "crash(...)". `role=None` leaves CDD_ROLE unset
+    (an interactive session); `raw` replaces the JSON envelope with
+    these exact stdin bytes. A subprocess per call cost ~20 ms; the
+    hook as a process is still run by TestHookAsAProcess."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CDD_")}
+    env["CLAUDE_PROJECT_DIR"] = root
+    if role is not None:
+        env["CDD_ROLE"] = role
+    if boundary is not None:
+        env["CDD_BOUNDARY"] = boundary
+    data = raw if raw is not None else json.dumps(
+        {"tool_name": tool, "tool_input": tool_input})
+    err = io.StringIO()
+    hook.VIA, hook.CALL_SUMMARY = "", ""
+    with mock.patch.dict(os.environ, env, clear=True), \
+            mock.patch.object(sys, "stdin", io.StringIO(data)), \
+            contextlib.redirect_stderr(err), \
+            contextlib.redirect_stdout(io.StringIO()):
+        try:
+            hook.run([])
+            code = 0
+        except SystemExit as done:
+            code = done.code or 0
+        except Exception as exc:          # the process would exit 1
+            return f"crash({type(exc).__name__})"
+    if code == 2:
+        return "deny"
+    if code == 0:
+        return "logged" if "CDD authority: LOGGED" in err.getvalue() \
+            else "allow"
+    return f"crash({code})"
 
 
 class LiveRunCase(DriverCase):

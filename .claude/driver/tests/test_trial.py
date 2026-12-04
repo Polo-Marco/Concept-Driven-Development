@@ -8,7 +8,7 @@ import subprocess
 import types
 from unittest import mock
 
-from harness import DriverCase, FakeClock, PLAN, VALID_GOAL, loop, member
+from harness import DriverCase, FakeClock, PLAN, VALID_GOAL, loop
 
 
 GPU_UTIL_REAL = loop.gpu_util          # 8.3.2: DriverCase stubs it

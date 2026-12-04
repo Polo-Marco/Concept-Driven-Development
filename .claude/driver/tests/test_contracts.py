@@ -8,8 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from harness import (
-    DriverCase, HERE, HookCaller, PLAN, VALID_GOAL, loop, md_contract)
+from harness import DriverCase, HERE, PLAN, VALID_GOAL, loop, md_contract
 
 
 class TestCheckCriteria(DriverCase):
@@ -1023,8 +1022,4 @@ class TestPreviewContracts(DriverCase):
         self.assertEqual(gs["caps"]["max_iterations"], 7)
         self.assertEqual(loop.experiment_cfg()["budgets"]["max_iterations"], 7)
 
-    def test_a1_the_planner_may_not_edit_the_direction(self):
-        self.assertEqual(HookCaller().call("planner", "Write",
-                                            {"file_path": "/repo/Concept.md"}),
-                         HookCaller.DENY)
 
