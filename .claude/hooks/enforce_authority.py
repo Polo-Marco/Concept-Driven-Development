@@ -1170,7 +1170,10 @@ def main() -> None:
     if why:
         # the command or path itself (the whole envelope cut at 300
         # characters lost the command in the first live denial)
-        CALL_SUMMARY = f"{raw_name}: " + json.dumps(raw_args)[:600]
+        # (whole: the log line is cut at 300, logs/denials/<stamp>.txt keeps
+        # the rest -- preview.4 live, a 600-character cut hid which part
+        # of a long audit command was denied)
+        CALL_SUMMARY = f"{raw_name}: " + json.dumps(raw_args)[:20000]
         deny(f"{why}. The user set it in the goal; it binds every "
              f"session.", net="forbid", token=why)
     if tool is None:

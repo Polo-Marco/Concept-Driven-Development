@@ -29,8 +29,9 @@ ticket to judge:
                         audit is bought (8.1.16)
 
 Usage:
-    python3 .claude/driver/loop.py start      # worktree + tmux + the goal
+    python3 .claude/driver/loop.py start      # worktree + detached driver
     python3 .claude/driver/loop.py status     # what is happening now
+    python3 .claude/driver/loop.py stop       # stop the driver; start resumes
     python3 .claude/driver/loop.py check      # run gates only, then exit
     python3 .claude/driver/loop.py findings   # what is new since the sign-off
     python3 .claude/driver/loop.py pause-after "<ticket>"  # stop after it
@@ -42,8 +43,8 @@ Usage:
     python3 .claude/driver/loop.py --here     # allow the primary worktree
 
 `start` is the entry point: it creates the loop's worktree, launches the
-driver under tmux and prints where to watch. Running loop.py bare is the
-same driver in the foreground -- what `start` puts inside tmux.
+driver detached (output in logs/driver.log) and prints where to watch.
+Running loop.py bare is the same driver in the foreground.
 
 Requires: Goal.md (written with the user in the [loop] Ask phase), Claude Code
 CLI on PATH, git. Python 3.9+, stdlib only. A role may run on Cursor's
@@ -1743,8 +1744,8 @@ def hold_driver_lock() -> None:
         die(f"Another driver is already running in this tree "
             f"({path.read_text().strip() or 'holder unknown'}).\n"
             f"  Two drivers on one loop-state.json overwrite each other's "
-            f"state. Stop it first\n  (tmux ls; loop.py status) if you "
-            f"mean to restart.")
+            f"state. Stop it first\n  (loop.py stop) if you mean to "
+            f"restart.")
     os.ftruncate(fd, 0)
     os.write(fd, f"pid {os.getpid()} since {now()}".encode())
     _DRIVER_LOCK.append(fd)
@@ -3931,12 +3932,13 @@ def panel_combine(point: str, members: list) -> tuple:
         note = (f"panel degraded to one member ({valid[0]['model']}): "
                 f"{len(members) - 1} abstained")
         v["reason"] = f"[{note}] " + str(v.get("reason", ""))
+        v.pop("_verified", None)        # only the driver may say so
         return v, "\n".join(lines + [f"- {note}"]), False
     words = [str(m["verdict"].get("verdict", "")).upper() for m in valid]
     split = len(set(words)) > 1
     if point in PANEL_PASS:
         ok_word = PANEL_PASS[point]
-        blocking, advice = [], []
+        blocking, advice, unverified = [], [], []
         for m in valid:
             good = [c for c, why in m["checked"] if not why]
             bad = [(c, why) for c, why in m["checked"] if why]
@@ -3949,6 +3951,8 @@ def panel_combine(point: str, members: list) -> tuple:
             for c, why in bad:
                 lines.append(f"  - {m['model']} blocker NOT verified ({why}): "
                              f"{str(c.get('claim', ''))[:200]}")
+                unverified.append(f"{m['model']}: {str(c.get('claim', ''))[:300]}"
+                                  f" (not counted: {why})")
         carry = [a[:300] for a in advice]
         if blocking:
             sev = [w for _m, w, _g in blocking if w in PANEL_SEVERITY]
@@ -3972,6 +3976,16 @@ def panel_combine(point: str, members: list) -> tuple:
                               for e in m["verdict"].get("evidence") or []][:20],
                  "issues": [f"advisory: {a}" for a in advice],
                  "carry": carry}
+        if point == "goal":                       # preview.4 (G1-G5)
+            v["_verified"] = [dict(c, model=m["model"])
+                              for m, _w, good in blocking for c in good]
+            qs = [[str(q) for q in (m["verdict"].get("questions") or [])]
+                  for m in valid]
+            v["questions"] = [q[i] for i in range(max(map(len, qs), default=0))
+                              for q in qs if i < len(q)][:GOAL_QUESTIONS_MAX]
+            v["advice"] = [f"{m['model']}: {a}" for m in valid
+                           for a in (m["verdict"].get("advice") or [])] \
+                + unverified + advice
         lines.append(f"- combined: {v['verdict']} ({len(blocking)} member(s) "
                      f"with verified evidence)")
         return v, "\n".join(lines), split
@@ -4052,7 +4066,8 @@ def panel_verdict(st: dict, prompt: str, point: str, members: list) -> None:
         res["evaluation"] = ev.read_text(errors="ignore") if ev.exists() else ""
         if res["verdict"] and kind == "block":
             res["checked"] = [
-                (b, verify_blocker(b, snap, PANEL_REVIEWED.get(point, ())))
+                (b, (goal_blocker_problem(b) if point == "goal" else "")
+                 or verify_blocker(b, snap, PANEL_REVIEWED.get(point, ())))
                 for b in (res["verdict"].get("blockers") or [])[:10]]
         if res["verdict"] is not None:          # for the record and retro
             d = ROOT / "logs" / "panel"
@@ -4090,6 +4105,8 @@ def panel_verdict(st: dict, prompt: str, point: str, members: list) -> None:
                   for ln in new_denials))
     st["session_died"] = all(r["verdict"] is None for r in results)
     v, panel_text, split = panel_combine(point, results)
+    if point == "goal" and isinstance(v, dict) and "_verified" in v:
+        st["goal_verified"] = v.pop("_verified")    # checked in snapshots
     if kind == "block":
         # A gate concern ends an experiment; on a panel it counts only
         # when most members raised one, else it is advice like any
@@ -5463,7 +5480,7 @@ def phase_init(argv: list) -> None:
         sys.exit(1)
 
 
-# ---------- start: worktree + tmux + go --------------------------------
+# ---------- start: worktree + a detached driver + go --------------------
 
 def unfinished_here() -> bool:
     """A goal of this tree is already under way in its worktree (a resume
@@ -5542,8 +5559,8 @@ def seed_goal_files(src_root: Path, target: Path) -> None:
 
 
 def phase_start(cfg: dict, allow_here: bool) -> None:
-    """Create the loop's worktree, launch the driver under tmux, print
-    one line saying where it went.
+    """Create the loop's worktree, launch the driver detached, print
+    where it went.
 
     v8.1.2. Starting a loop used to be six manual steps across two
     terminals -- create the worktree from a command the driver printed
@@ -5598,45 +5615,36 @@ def phase_start(cfg: dict, allow_here: bool) -> None:
             f"first.")
     (target / "logs").mkdir(exist_ok=True)
 
-    name = ("cdd-" + slug(cfg))[:28].rstrip("-")
-    if sh(f"tmux has-session -t {shlex.quote(name)}").returncode == 0:
-        die(f"tmux session '{name}' already exists -- a driver for this "
-            f"goal is already running.\n"
-            f"  watch:   tmux attach -t {name}\n"
-            f"  status:  python3 .claude/driver/loop.py status")
-    if sh("command -v tmux").returncode != 0:
-        die("tmux is not installed. Either install it, or run the driver "
-            "in the foreground:\n"
-            f"  cd {target} && python3 .claude/driver/loop.py "
-            "2>&1 | tee -a logs/driver.log")
-
-    flag = " --here" if allow_here else ""
-    inner = (f"cd {shlex.quote(str(target))} && "
-             f"CLAUDE_PROJECT_DIR={shlex.quote(str(target))} "
-             f"python3 .claude/driver/loop.py{flag} "
-             f"2>&1 | tee -a logs/driver.log")
-    r = subprocess.run(["tmux", "new-session", "-d", "-s", name, inner],
-                       text=True, capture_output=True)
-    if r.returncode != 0:
-        die("tmux refused to start the driver:\n  "
-            + (r.stderr.strip() or r.stdout.strip()))
+    # preview.4 (T1, Mark: "拿掉tmux", 2026-12-04): the driver runs detached
+    # in its own session, its output appended to logs/driver.log. tmux only
+    # kept it alive past the terminal and told `start`/`status` whether it
+    # ran; setsid does the first, the driver lock (8.3.3) the second, and
+    # `loop.py stop` replaces killing the tmux session.
+    log = target / "logs" / "driver.log"
+    cmd = [sys.executable, ".claude/driver/loop.py"] \
+        + (["--here"] if allow_here else [])
+    with log.open("a") as out:
+        proc = subprocess.Popen(
+            cmd, cwd=str(target), stdin=subprocess.DEVNULL, stdout=out,
+            stderr=subprocess.STDOUT, start_new_session=True,
+            env={**os.environ, "CLAUDE_PROJECT_DIR": str(target)})
 
     # The driver runs its own gates in the worktree and dies loudly if
-    # one fails -- but tmux destroys the session with the process, so
-    # the message would vanish. Wait, then report what really happened.
+    # one fails. Wait, then report what really happened.
     time.sleep(3)
-    if sh(f"tmux has-session -t {shlex.quote(name)}").returncode != 0:
-        log = target / "logs" / "driver.log"
+    if proc.poll() is not None:
         tail = "\n  ".join(log.read_text(errors="ignore").splitlines()[-12:]
                            ) if log.exists() else "(no driver.log)"
         die(f"The driver exited immediately. Its last output:\n\n  {tail}")
 
     gap = notify_gap()
-    print(f"\nGoal started in tmux session '{name}'.\n"
+    print(f"\nGoal started (driver pid {proc.pid}, detached).\n"
           f"  clock     {clock_label()}\n"
           f"  worktree  {target}\n"
           f"  log       {target}/logs/driver.log\n"
-          f"  watch     tmux attach -t {name}   (detach: Ctrl-b d)\n"
+          f"  watch     tail -f {target}/logs/driver.log\n"
+          f"  stop      python3 .claude/driver/loop.py stop   (`start` "
+          f"resumes)\n"
           f"  status    python3 .claude/driver/loop.py status   (from here or "
           f"the worktree)\n"
           f"  nothing waits for you until the goal finishes: then read "
@@ -5677,6 +5685,45 @@ def role_table(cfg: dict, st: dict, live: bool = True) -> list:
     return rows
 
 
+def _terminated(signum, frame):
+    """SIGTERM (`loop.py stop`) leaves the way Ctrl-C does, so every
+    cleanup runs: a running trial is killed with its group instead of
+    outliving the driver (preview.4 live: without this, `stop` orphaned
+    the trial -- it runs in its own session -- and a resume would have
+    launched a second copy beside it)."""
+    raise KeyboardInterrupt(f"signal {signum}")
+
+
+def phase_stop() -> None:
+    """`loop.py stop` (preview.4, T1): end this tree's driver and what it
+    started in its session (a running session, a trial). State is saved
+    as it goes, so `start` resumes where it stopped."""
+    holder = driver_running(ROOT)
+    m = re.match(r"pid (\d+)", holder)
+    if not m:
+        print("No driver is running here." + (f" ({holder})" if holder
+                                              else ""))
+        return
+    pid = int(m.group(1))
+    try:
+        os.killpg(os.getpgid(pid), signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        os.kill(pid, signal.SIGTERM)
+    # the driver kills a running trial first: SIGTERM, then its grace
+    try:
+        grace = kill_grace(experiment_cfg())
+    except (SystemExit, Exception):
+        grace = KILL_GRACE_SECONDS
+    for _ in range(int(grace) + 60):
+        if not driver_running(ROOT):
+            break
+        time.sleep(1)
+    else:
+        os.killpg(os.getpgid(pid), signal.SIGKILL)
+    event("driver_stopped", detail=f"pid {pid}", by="user")
+    print(f"stopped the driver (pid {pid}); `loop.py start` resumes.")
+
+
 def phase_status(cfg: dict) -> None:
     """What is happening, in the order a human asks it.
 
@@ -5703,6 +5750,11 @@ def phase_status(cfg: dict) -> None:
         if gs.get("phase") == "awaiting_signoff":
             print(f">> WAITING FOR YOU: read {gs.get('packet')}, then "
                   f"loop.py signoff accept|caveats|reject \"<your words>\"")
+        elif not st:            # preview.4: between experiments, too
+            held = driver_running(ROOT)
+            print("driver    " + (f"running ({held})" if held else
+                                  "not running -- stopped or died "
+                                  "(start resumes)"))
         print()
     if not st:
         return
@@ -5711,9 +5763,7 @@ def phase_status(cfg: dict) -> None:
     # v8.1.7: `age` is how long ago you started this, `hours` is what
     # max_wall_hours actually meters.
     age = (time.time() - st.get("started_epoch", time.time())) / 3600
-    name = ("cdd-" + slug(g))[:28].rstrip("-") if g.get("goal") else ""
-    alive = bool(name) and sh(
-        f"tmux has-session -t {shlex.quote(name)}").returncode == 0
+    alive = bool(driver_running(ROOT))                  # preview.4
     hours = wall_hours(st, live=alive)
     out = [f"framework {framework_label()}",           # v8.1.20
            f"experiment {cfg.get('goal', '(no Experiment.md here)')}",
@@ -5730,8 +5780,8 @@ def phase_status(cfg: dict) -> None:
             if EVENTS.exists() else None)
     out.append(
         "driver    "
-        + (f"running (tmux {name})" if alive
-           else "no tmux session -- finished, or run in the foreground")
+        + (f"running ({driver_running(ROOT)})" if alive
+           else "not running -- finished, stopped, or died (start resumes)")
         + (f"  ·  last event {idle:.0f}m ago" if idle is not None else ""))
 
     plan = ROOT / "Plan.md"
@@ -6253,6 +6303,15 @@ def write_goal_packet(g: dict, gs: dict, v: dict) -> Path:
             f"{'confirmed' if d['confirmed'] else 'rejected'}: "
             f"{' '.join(d['reason'].split())[:300]}"
             for d in gs["declarations"]]
+    gr = load(ROOT / GOAL_REVIEW, {}) or {}
+    acc = [it for it in gr.get("items") or [] if it.get("status") == "accepted"]
+    if acc or gr.get("accepted"):                           # preview.4
+        out += ["", f"The goal review (round {gr.get('round', 1)}) left "
+                    "standing, by your decision:"] + [
+            f"- {it['id']} [{it['check']}] {it['claim'][:200]} -- you: "
+            f"{it['why']}" for it in acc] + (
+            [f"- the whole review -- you: {gr['accepted']}"]
+            if gr.get("accepted") else [])
     splits = [r for r in (json.loads(l) for l in (ROOT / PANEL_LOG)
                           .read_text().splitlines() if l.strip())
               if r.get("ts", "") >= gs.get("started", "") and r.get("split")] \
@@ -6410,14 +6469,137 @@ def goal_hash() -> str:
 GOAL_REVIEW = "goal-review.json"
 
 
+# preview.4 (G1-G5): the goal review converges. On the preview.3 toy every
+# round was a fresh reviewer of the whole Goal.md with an open question
+# ("find what would let ... end wrong"): the same issue came back four
+# times, known hook limits every round, and each fix's new wording grew
+# new edge cases -- 14, 7, 7 verified blockers and no end. Now a blocker
+# must fail one of six fixed checks and name the wrong ending it causes;
+# every blocker gets an id the user can accept with a reason; a later
+# round reviews only what changed and the items still open; and what
+# only the user's intent can settle comes back as at most five questions.
+GOAL_CHECKS = {
+    "C1": "every `reached` criterion is decided from a file on disk "
+          "(metric@source), the same way by every session",
+    "C2": "no weaker property satisfies `reached` (a loophole the chain "
+          "could end on)",
+    "C3": "every course of the chain ends: `impossible` can trigger, and "
+          "no state leaves none of the endings applying while the chain "
+          "keeps spending",
+    "C4": "every quantity the goal names has its range, sign, unit and "
+          "population",
+    "C5": "every constraint the user stated is held by forbid_read / "
+          "forbid_write / forbid_text, or is a known hook limit",
+    "C6": "the budgets can buy at least one experiment",
+}
+KNOWN_HOOK_LIMITS = (
+    "`git log -p` and its variants (`-u`, `--patch`, `-1 -p`)",
+    "`git show <commit>` without a path",
+    "an interpreter that opens or imports a file (`python3 -c`)",
+)
+GOAL_QUESTIONS_MAX = 5
+GOAL_ENDINGS = ("reached", "impossible", "unreached", "spend", "spent",
+                "budget")
+GOAL_DIFF_MAX = 8000
+
+
+def goal_blocker_problem(b) -> str:
+    """Why a goal-review blocker cannot block (G2, G3), or ""."""
+    if not isinstance(b, dict):
+        return "not an object"
+    if str(b.get("check", "")).upper() not in GOAL_CHECKS:
+        return "it names no check C1-C6"
+    c = str(b.get("consequence", "")).lower()
+    if not any(w in c for w in GOAL_ENDINGS):
+        return ("no consequence: it names no wrong ending (reached / "
+                "impossible / unreached) and no spend it causes")
+    return ""
+
+
+def goal_review_prompt(rnd: int, items: list, diff: str) -> str:
+    checks = "; ".join(f"{k}: {v}" for k, v in GOAL_CHECKS.items())
+    limits = "; ".join(KNOWN_HOOK_LIMITS)
+    p = (f"Mode 0 -- goal review, round {rnd}. Read Goal.md (the user's "
+         "goal, about to be frozen), Concept.md and Findings.md. The user is "
+         "in the session; nothing runs until they confirm. This is the one "
+         "point where Goal.md can still CHANGE. It is not the last check: "
+         "the declaration review, the conclusion audit and the user's "
+         "sign-off read the answer against its evidence. So do not list "
+         "every refinement. A BLOCKER fails one of these checks -- "
+         f"{checks} -- and names its consequence: the chain could end "
+         "reached / impossible / unreached while the truth is otherwise, "
+         "or spend on something that cannot answer the goal. Each goes in "
+         'verdict.json `blockers` as {"check": "C<n>", "claim": "...", '
+         '"consequence": "...", "fix": "...", plus evidence: "quote": '
+         '{"file", "text"} of a file OTHER than Goal.md, or "cmd" with '
+         '"expect"}; the driver re-checks it, and one that names no check, '
+         "no consequence or no evidence it can reproduce is advice. "
+         f"Accepted, known hook limits (not blockers): {limits}. Everything "
+         "else -- wording, refinements, an unbacked concern -- goes in "
+         f"`advice`. `questions`: at most {GOAL_QUESTIONS_MAX}, most "
+         "consequential first, for what only the user's intent can settle "
+         "(which reading of a term they mean, what an outcome should "
+         'count as). verdict.json: {"verdict": "OK" | "REVISE", "checks": '
+         '{"C1": "OK" | "REVISE", ...}, "blockers": [...], "advice": '
+         '[...], "questions": [...]}.')
+    if rnd > 1:
+        settled = [f"{it['id']} [{it['check']}] {it['status']}"
+                   + (f" -- the user: {it['why']}" if it.get("why") else "")
+                   + f": {it['claim'][:300]}" for it in items
+                   if it["status"] in ("open", "accepted")]
+        p += (f"\n\nRound {rnd}: Goal.md or Findings.md changed since round "
+              f"{rnd - 1}. Review ONLY (a) each OPEN item below: if the "
+              "current text still has it, re-file it as a blocker with "
+              '"reopens": "<its id>" and its evidence; if it is fixed, leave '
+              "it out -- an open item not re-filed counts as fixed; (b) "
+              "whether the change below opens a hole under C1-C6. Do not "
+              "re-review unchanged text. An ACCEPTED item is the user's "
+              "decision: re-file it only with evidence the user's reason "
+              "did not consider.\n\nItems:\n"
+              + ("\n".join(f"- {x}" for x in settled) or "- (none)")
+              + "\n\nThe change:\n```diff\n" + diff + "\n```")
+    return p
+
+
+def goal_review_texts() -> dict:
+    return {"goal": GOAL_MD.read_text(),
+            "findings": FINDINGS.read_text() if FINDINGS.exists() else ""}
+
+
+def check_goal_blockers(blockers: list) -> tuple:
+    """([(blocker, "")...] verified, [advice]) for a single reviewer's
+    blockers. Quotes are read in place; commands run in a snapshot, as a
+    panel member's do, never in the user's tree."""
+    good, advice, snap = [], [], None
+    try:
+        for b in [x for x in blockers if isinstance(x, dict)][:10]:
+            why = goal_blocker_problem(b)
+            if not why and not isinstance(b.get("quote"), dict):
+                if snap is None:
+                    drop_stale_snapshots()
+                    snap = make_snapshot(tree_snapshot(), 0) or False
+                why = verify_blocker(b, snap, PANEL_REVIEWED["goal"]) \
+                    if snap else "no snapshot to run its command in"
+            elif not why:
+                why = verify_blocker(b, ROOT, PANEL_REVIEWED["goal"])
+            if why:
+                advice.append(f"{str(b.get('claim', ''))[:300]} "
+                              f"(not counted: {why})")
+            else:
+                good.append(b)
+    finally:
+        if snap:
+            drop_snapshot(snap)
+    return good, advice
+
+
 def phase_review_goal(argv: list) -> None:
-    """`loop.py review-goal [--accept "<why the issues stand>"]`
-    (preview.2): an Evaluator reviews Goal.md while the user is still in
-    the session -- the one contract nobody else reviews, and the only
-    thing the user controls once the chain starts. Both toy goals had a
-    hole the review is for: a `reached` bar a weaker property satisfied
-    (T1), and an unbounded parameter a chain of experiments chased for
-    $11 (T2: a negative learning rate)."""
+    """`loop.py review-goal [--accept [G<n>[,G<m>]] "<why>"]` (preview.2;
+    rounds, checks and ids in preview.4): an Evaluator -- or the panel --
+    reviews Goal.md while the user is still in the session, the only
+    point where the goal can change. Both preview.1 toy goals had a hole
+    it is for: a `reached` bar a weaker property satisfied (T1), and an
+    unbounded parameter a chain of experiments chased for $11 (T2)."""
     g = read_contract(GOAL_MD)
     if g is None:
         die(contract_error(GOAL_MD))
@@ -6425,49 +6607,130 @@ def phase_review_goal(argv: list) -> None:
     if bad:
         die("Goal.md's Contract is not usable:\n  - " + "\n  - ".join(bad))
     rec_path = ROOT / GOAL_REVIEW
+    rec = load(rec_path, {}) or {}
+    items = rec.get("items") or []
     if "--accept" in argv:
-        i = argv.index("--accept")
-        why = argv[i + 1] if i + 1 < len(argv) else ""
-        rec = load(rec_path, {}) or {}
-        if rec.get("hash") != goal_hash() or not why.strip():
-            die('review-goal --accept "<why>" accepts the review of THIS '
-                'Goal.md; run review-goal first, and give the reason')
-        rec["accepted"] = why
+        rest = argv[argv.index("--accept") + 1:]
+        ids = rest[0].upper().split(",") if rest and re.fullmatch(
+            r"(?i)G\d+(,G\d+)*", rest[0]) else []
+        why = " ".join(rest[1:] if ids else rest).strip()
+        # An item is accepted for what it says, so it may be accepted after
+        # Goal.md was edited for the others (preview.4 live: fix G5, accept
+        # G2 and G4, review again); the next round still reviews the edit.
+        # Accepting the whole review is accepting THIS text.
+        if not why or not rec or (not ids and rec.get("hash") != goal_hash()):
+            die('review-goal --accept [G<n>] "<why>": run review-goal first, '
+                'give the reason; accepting the whole review accepts THIS '
+                'Goal.md, so review an edited one again')
+        if ids:
+            missing = [i for i in ids if i not in {x["id"] for x in items}]
+            if missing:
+                die(f"no review item {', '.join(missing)}: the items are "
+                    + (", ".join(x["id"] for x in items) or "none"))
+            for it in items:
+                if it["id"] in ids:
+                    it.update(status="accepted", why=why)
+            print(f"accepted {', '.join(ids)}: {why}")
+        else:
+            rec["accepted"] = why
+            print("accepted: the goal starts with the review's issues "
+                  "standing")
         save(rec_path, rec)
-        print("accepted: the goal starts with the review's issues standing")
+        left = goal_review_problem()
+        print(left if left else "the goal can start")
         return
+    texts = goal_review_texts()
+    prior = rec.get("texts")
+    if prior == texts and rec.get("hash") == goal_hash():
+        print(f"Goal.md and Findings.md are unchanged since review round "
+              f"{rec.get('round', 1)}: nothing to review again. Revise "
+              "Goal.md, or accept what stands: review-goal --accept "
+              '[G<n>] "<why>"')
+        return
+    rnd = rec.get("round", 0) + 1 if prior else 1
+    diff = ""
+    if prior:
+        import difflib
+        diff = "\n".join(
+            l for name in ("goal", "findings")
+            for l in difflib.unified_diff(
+                prior.get(name, "").splitlines(), texts[name].splitlines(),
+                f"{name} (round {rnd - 1})", f"{name} (now)", lineterm=""))
+        if len(diff) > GOAL_DIFF_MAX:
+            diff = diff[:GOAL_DIFF_MAX] + "\n... (cut; read the files)"
     rs = {"kind": "review", "spent_usd": 0.0}
     (ROOT / "logs").mkdir(exist_ok=True)
-    evaluator_verdict(
-        rs, "Mode 0 -- goal review. Read Goal.md (the user's goal, about to "
-            "be frozen), Concept.md and Findings.md. The user is in the "
-            "session now; nothing runs until they confirm. Find what would "
-            "let an autonomous chain of experiments end on a wrong "
-            "'reached' or chase a loophole: a reached criterion a weaker "
-            "property satisfies; an ambiguous term (a range, a sign, a "
-            "unit, a population); a number without a probe; a constraint "
-            "the forbid lists do not mechanise; an 'impossible' that never "
-            "triggers; a budget that cannot buy one experiment. Write "
-            "Evaluation.md and verdict.json {\"verdict\": \"OK\" | "
-            "\"REVISE\", \"issues\": [\"one line each, with the "
-            "fix\"]}.", point="goal")
+    evaluator_verdict(rs, goal_review_prompt(rnd, items, diff), point="goal")
     v = load(VERDICT, {}) or {}
     ev = ROOT / "Evaluation.md"
     if ev.exists():
         shutil.copy(ev, ROOT / "logs" / "goal-review.md")
     for f in (ev, VERDICT):
         f.unlink(missing_ok=True)
-    rec = {"hash": goal_hash(), "verdict": v.get("verdict", "REVISE"),
-           "issues": [str(x) for x in v.get("issues") or []],
+    if rs.get("goal_verified") is not None:         # the panel checked them
+        good, advice = rs["goal_verified"], list(v.get("advice") or [])
+    else:
+        good, advice = check_goal_blockers(v.get("blockers") or [])
+        advice += [str(a) for a in v.get("advice") or []]
+    by_id = {it["id"]: it for it in items}
+    refiled = set()
+    for b in good:
+        old = by_id.get(str(b.get("reopens", "")).upper())
+        if old and old["status"] == "accepted":
+            advice.append(f"{old['id']} re-raised, but you accepted it "
+                          f"({old.get('why', '')}): {b.get('claim', '')}")
+            continue
+        if old:
+            refiled.add(old["id"])
+            old.update(status="open", round=rnd,
+                       claim=str(b.get("claim", old["claim"])))
+            continue
+        it = {"id": f"G{len(items) + 1}", "round": rnd,
+              "check": str(b.get("check", "")).upper(),
+              "claim": str(b.get("claim", "")),
+              "consequence": str(b.get("consequence", "")),
+              "fix": str(b.get("fix", "")),
+              "by": str(b.get("model", "")), "status": "open"}
+        items.append(it)
+        refiled.add(it["id"])
+    for it in items:                  # G4: an open item not re-filed is fixed
+        if it["status"] == "open" and it["id"] not in refiled:
+            it.update(status="fixed", fixed_round=rnd)
+    open_ = [it for it in items if it["status"] == "open"]
+    questions = [str(q) for q in v.get("questions") or []][:GOAL_QUESTIONS_MAX]
+    rec = {"hash": goal_hash(), "round": rnd, "texts": texts,
+           "verdict": "REVISE" if open_ else "OK", "items": items,
+           "questions": questions, "advice": advice,
            "at": now(), "usd": rs.get("spent_usd", 0.0)}
     save(rec_path, rec)
-    print(f"goal review: {rec['verdict']} (${rec['usd']:.2f}; logs/"
-          f"goal-review.md)")
-    for x in rec["issues"]:
-        print(f"  - {x}")
-    if rec["verdict"] != "OK":
-        print('Revise Goal.md and review again, or start with the issues '
-              'standing: loop.py review-goal --accept "<why>"')
+    print(f"goal review round {rnd}: {rec['verdict']} (${rec['usd']:.2f}; "
+          f"logs/goal-review.md)")
+    if open_:
+        print("Blocking -- fix Goal.md, or accept with your reason "
+              '(review-goal --accept G<n> "<why>"):')
+        # grouped by check: a panel's members raise the same issue each in
+        # their own words (preview.4 live: 14 items, about 6 issues)
+        for c in sorted({it["check"] for it in open_}):
+            print(f"  {c} -- {GOAL_CHECKS.get(c, '')}")
+            for it in (x for x in open_ if x["check"] == c):
+                print(f"    {it['id']}{' (' + it['by'] + ')' if it.get('by') else ''}"
+                      f": {it['claim']}\n"
+                      f"        if left: {it['consequence']}\n"
+                      f"        fix: {it['fix']}")
+    fixed = [it["id"] for it in items if it.get("fixed_round") == rnd]
+    if fixed:
+        print(f"Fixed since round {rnd - 1}: {', '.join(fixed)}")
+    acc = [it for it in items if it["status"] == "accepted"]
+    if acc:
+        print("Accepted by you: " + "; ".join(
+            f"{it['id']} ({it['why']})" for it in acc))
+    if questions:
+        print("Questions for you:")
+        for n, q in enumerate(questions, 1):
+            print(f"  {n}. {q}")
+    if advice:
+        print(f"Advice that does not block: {len(advice)} item(s) in "
+              f"{GOAL_REVIEW}")
 
 
 def goal_review_problem() -> str:
@@ -6476,12 +6739,17 @@ def goal_review_problem() -> str:
     if not isinstance(rec, dict) or rec.get("hash") != goal_hash():
         return ("Goal.md has not been reviewed in its current form: run "
                 "`python3 .claude/driver/loop.py review-goal` with the user")
-    if rec.get("verdict") != "OK" and not rec.get("accepted"):
-        return ("the goal review said REVISE:\n  - "
-                + "\n  - ".join(rec.get("issues") or ["(see logs/"
-                                                       "goal-review.md)"])
-                + '\nRevise Goal.md and review again, or `review-goal '
-                  '--accept "<why>"`')
+    if rec.get("accepted"):
+        return ""
+    open_ = [it for it in rec.get("items") or [] if it["status"] == "open"]
+    if open_ or (rec.get("verdict") != "OK" and "items" not in rec):
+        return ("the goal review left blocking items:\n  - "
+                + "\n  - ".join([f"{it['id']} [{it['check']}] {it['claim']}"
+                                  for it in open_]
+                                 or rec.get("issues") or ["(see logs/"
+                                                          "goal-review.md)"])
+                + '\nRevise Goal.md and review again, or accept with your '
+                  'reason: `review-goal --accept [G<n>] "<why>"`')
     return ""
 
 
@@ -6583,17 +6851,18 @@ def main() -> None:
     # `== HUMAN GATE ==` banner never appeared -- the documented way to
     # follow a loop could not announce the one thing needing a human.
     sys.stdout.reconfigure(line_buffering=True)
+    signal.signal(signal.SIGTERM, _terminated)             # preview.4
     argv = sys.argv[1:]
     allow_here = "--here" in argv
     global DIE_HEAD
     cmd = next((a for a in argv if not a.startswith("-")), "")
-    if cmd in ("status", "note", "pause-after", "manifest", "init",
+    if cmd in ("status", "stop", "note", "pause-after", "manifest", "init",
                "signoff", "findings", "review-goal", "approve", "reject"):
         DIE_HEAD = f"loop.py {cmd}: REFUSED"
     args = [a for a in argv if not a.startswith("-")]
 
-    if args and args[0] in ("status", "note", "pause-after", "signoff",
-                            "findings", "approve", "reject"):
+    if args and args[0] in ("status", "stop", "note", "pause-after",
+                            "signoff", "findings", "approve", "reject"):
         elsewhere = find_loop()
         if elsewhere != ROOT:
             print(f"(the goal is in {elsewhere})")
@@ -6634,6 +6903,9 @@ def main() -> None:
                               "experiment": load(STATE, {})}, indent=2))
         else:
             phase_status(experiment_cfg())
+        return
+    if args and args[0] == "stop":                          # preview.4
+        phase_stop()
         return
     if args and args[0] == "signoff":
         phase_signoff(args)
@@ -6712,4 +6984,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt as e:          # Ctrl-C, or `loop.py stop`
+        print(f"[{now()}] driver stopped ({e or 'interrupt'}); every cleanup "
+              f"ran. `loop.py start` resumes.", flush=True)
+        sys.exit(130)

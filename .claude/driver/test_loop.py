@@ -133,6 +133,7 @@ import itertools
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -1819,38 +1820,22 @@ class TestStart(DriverCase):
         (d / "loop.py").write_text("#")
         loop.time = FakeClock()                 # skip the liveness wait
 
-    def fake_sh(self, has_session=False, survives=True):
-        seen = {"n": 0}
-
-        def sh(cmd, **k):
-            if "tmux" not in cmd:
-                return REAL_SH(cmd, **k)        # preflight etc: for real
-            rc = 0
-            if "has-session" in cmd:
-                seen["n"] += 1
-                if seen["n"] == 1:              # pre-launch: free slot?
-                    rc = 0 if has_session else 1
-                else:                           # post-launch: alive?
-                    rc = 0 if survives else 1
-            return types.SimpleNamespace(returncode=rc, stdout="",
-                                         stderr="")
-        loop.sh = sh
-
-    def capture_tmux(self):
+    def capture_launch(self, survives=True):
+        """Intercept ONLY the driver's launch; preflight and git go
+        through subprocess for real."""
         seen = {}
         real = loop.subprocess
 
-        def run(cmd, **k):
-            # intercept ONLY the tmux launch; sh() goes through
-            # subprocess.run too, and preflight must really run.
-            if isinstance(cmd, list) and cmd[:1] == ["tmux"]:
-                seen["cmd"] = cmd
-                return types.SimpleNamespace(returncode=0, stdout="",
-                                             stderr="")
-            return real.run(cmd, **k)
+        def popen(cmd, **k):
+            if isinstance(cmd, list) and ".claude/driver/loop.py" in cmd:
+                seen.update(cmd=cmd, **k)
+                return types.SimpleNamespace(
+                    pid=4242, poll=lambda: None if survives else 1)
+            return real.Popen(cmd, **k)
         loop.subprocess = types.SimpleNamespace(
-            run=run, Popen=real.Popen, STDOUT=real.STDOUT,
+            run=real.run, Popen=popen, STDOUT=real.STDOUT,
             DEVNULL=real.DEVNULL, TimeoutExpired=real.TimeoutExpired)
+        self.addCleanup(setattr, loop, "subprocess", real)
         return seen
 
     def test_slug_is_branch_safe(self):
@@ -1865,34 +1850,36 @@ class TestStart(DriverCase):
         loop.NOTIFY.write_text("#")
         self.assertEqual(loop.notify_gap(), "")
 
-    def test_launches_tmux_with_the_project_dir_pinned(self):
-        self.fake_sh()
-        seen = self.capture_tmux()
-        with contextlib.redirect_stdout(io.StringIO()):
+    def test_launches_detached_with_the_project_dir_pinned(self):
+        """preview.4 (T1): no tmux -- its own session, output appended to
+        logs/driver.log, `tail -f` to watch, `loop.py stop` to stop."""
+        seen = self.capture_launch()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
             loop.phase_start({"goal": "toy goal"}, allow_here=True)
-        cmd = seen["cmd"]
-        self.assertEqual(cmd[:4], ["tmux", "new-session", "-d", "-s"])
-        self.assertEqual(cmd[4], "cdd-toy-goal")
+        self.assertEqual(seen["cmd"][1:], [".claude/driver/loop.py",
+                                           "--here"])
+        self.assertTrue(seen["start_new_session"])
+        self.assertEqual(seen["cwd"], str(self.tmp))
         # An inherited CLAUDE_PROJECT_DIR would point the child at the
         # PRIMARY tree, so it is pinned explicitly rather than inferred.
-        self.assertIn(f"CLAUDE_PROJECT_DIR={self.tmp}", cmd[5])
-        self.assertIn("tee -a logs/driver.log", cmd[5])
-        self.assertIn("--here", cmd[5])
+        self.assertEqual(seen["env"]["CLAUDE_PROJECT_DIR"], str(self.tmp))
+        self.assertTrue(seen["stdout"].name.endswith("logs/driver.log"))
+        self.assertIn("tail -f", out.getvalue())
+        self.assertIn("loop.py stop", out.getvalue())
+        self.assertNotIn("tmux", out.getvalue())
 
     def test_preflight_runs_before_anything_is_created(self):
         """`check` failing and `start` succeeding is a contradiction."""
-        self.fake_sh()
-        seen = self.capture_tmux()
+        seen = self.capture_launch()
         cfg = {"goal": "toy goal",
                "preflight": [{"name": "impossible", "run": "exit 1"}]}
         with self.assertRaises(SystemExit):
             with contextlib.redirect_stdout(io.StringIO()):
                 loop.phase_start(cfg, allow_here=True)
-        self.assertNotIn("cmd", seen, "tmux must not be reached")
+        self.assertNotIn("cmd", seen, "the driver must not be launched")
 
     def test_a_driver_that_dies_immediately_is_reported(self):
-        self.fake_sh(survives=False)
-        self.capture_tmux()
+        self.capture_launch(survives=False)
         (self.tmp / "logs").mkdir(exist_ok=True)
         (self.tmp / "logs" / "driver.log").write_text(
             "!! LOOP NOT STARTED\nPreflight failed.\n")
@@ -1901,29 +1888,60 @@ class TestStart(DriverCase):
             with contextlib.redirect_stdout(buf):
                 loop.phase_start({"goal": "toy goal"}, allow_here=True)
 
-    def test_session_name_has_no_trailing_hyphen(self):
-        self.fake_sh()
-        seen = self.capture_tmux()
-        with contextlib.redirect_stdout(io.StringIO()):
-            loop.phase_start(
-                {"goal": "wordfreq CLI with tests, end to end"},
-                allow_here=True)
-        self.assertEqual(seen["cmd"][4], "cdd-wordfreq-cli-with-tests")
-
-    def test_refuses_a_second_driver_for_the_same_goal(self):
-        self.fake_sh(has_session=True)
-        self.capture_tmux()
-        with self.assertRaises(SystemExit):
-            with contextlib.redirect_stdout(io.StringIO()):
-                loop.phase_start({"goal": "toy goal"}, allow_here=True)
-
     def test_refuses_a_target_without_the_machinery(self):
         (self.tmp / ".claude" / "driver" / "loop.py").unlink()
-        self.fake_sh()
-        self.capture_tmux()
+        self.capture_launch()
         with self.assertRaises(SystemExit):
             with contextlib.redirect_stdout(io.StringIO()):
                 loop.phase_start({"goal": "toy goal"}, allow_here=True)
+
+    def test_stop_ends_the_driver_and_its_session(self):
+        """preview.4 (T1): `loop.py stop` replaces killing the tmux
+        session; a real detached driver stand-in is stopped, and the
+        lock is free again for `start` to resume."""
+        code = ("import sys, time; sys.argv=['x']; sys.path.insert(0, %r); "
+                "import loop; loop.ROOT=loop.Path(%r); loop.hold_driver_lock();"
+                " print('up', flush=True); time.sleep(60)"
+                % (str(HERE), str(self.tmp)))
+        proc = subprocess.Popen([sys.executable, "-c", code], text=True,
+                                stdout=subprocess.PIPE,
+                                start_new_session=True)
+        self.addCleanup(proc.kill)
+        self.assertEqual(proc.stdout.readline().strip(), "up")
+        loop.time = time                        # the stop waits for real
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            loop.phase_stop()
+        self.assertIn(f"stopped the driver (pid {proc.pid})", out.getvalue())
+        self.assertIsNotNone(proc.wait(timeout=10))
+        self.assertEqual(loop.driver_running(), "")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            loop.phase_stop()
+        self.assertIn("No driver is running here", out.getvalue())
+
+    def test_stop_lets_the_driver_kill_its_trial(self):
+        """preview.4 live: a trial runs in its own session; SIGTERM must
+        unwind the driver like Ctrl-C so the trial is killed with it."""
+        code = ("import os, signal, subprocess, sys, time; sys.argv=['x'];"
+                " sys.path.insert(0, %r); import loop; loop.ROOT=loop.Path(%r);"
+                " signal.signal(signal.SIGTERM, loop._terminated);"
+                " loop.hold_driver_lock();"
+                " t = subprocess.Popen(['sleep', '120'], start_new_session=True)\n"
+                "try:\n print(t.pid, flush=True); time.sleep(120)\n"
+                "finally:\n os.killpg(t.pid, signal.SIGTERM)"
+                % (str(HERE), str(self.tmp)))
+        proc = subprocess.Popen([sys.executable, "-c", code], text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                start_new_session=True)
+        self.addCleanup(proc.kill)
+        trial = int(proc.stdout.readline())
+        loop.time = time
+        with contextlib.redirect_stdout(io.StringIO()):
+            loop.phase_stop()
+        proc.wait(timeout=10)
+        time.sleep(0.5)
+        alive = subprocess.run(["ps", "-o", "stat=", "-p", str(trial)],
+                               text=True, capture_output=True).stdout.strip()
+        self.assertTrue(alive == "" or alive.startswith("Z"), alive)
 
     # 8.3.3: one driver per tree
     def test_a_second_driver_in_the_same_tree_dies(self):
@@ -1947,19 +1965,17 @@ class TestStart(DriverCase):
         self.assertEqual(loop.driver_running(), "")
 
     def test_start_refuses_a_tree_whose_driver_is_running(self):
-        self.fake_sh()
-        seen = self.capture_tmux()
+        seen = self.capture_launch()
         loop.hold_driver_lock()
         with self.assertRaises(SystemExit), \
                 contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()) as err:
             loop.phase_start({"goal": "toy goal"}, allow_here=True)
         self.assertIn("already running", err.getvalue())
-        self.assertNotIn("cmd", seen, "tmux must not be reached")
+        self.assertNotIn("cmd", seen, "the driver must not be launched")
 
     def test_start_refuses_another_goals_unfinished_loop(self):
-        self.fake_sh()
-        seen = self.capture_tmux()
+        seen = self.capture_launch()
         target = self.tmp.parent / f"{self.tmp.name}-loop"
         target.mkdir()
         self.addCleanup(shutil.rmtree, target, ignore_errors=True)
@@ -1971,7 +1987,7 @@ class TestStart(DriverCase):
                 contextlib.redirect_stderr(io.StringIO()) as err:
             loop.phase_start({"goal": "goal B"}, allow_here=False)
         self.assertIn("'goal A'", err.getvalue())
-        self.assertNotIn("cmd", seen, "tmux must not be reached")
+        self.assertNotIn("cmd", seen, "the driver must not be launched")
         self.assertEqual((target / "Goal.md").read_text(), goal_a,
                          "nothing was seeded over it")
 
@@ -2154,25 +2170,23 @@ class TestObservability(DriverCase):
 
     def test_status_reports_a_dead_driver(self):
         cfg = self.write_goal()
-        loop.sh = lambda cmd, **k: types.SimpleNamespace(
-            returncode=1, stdout="", stderr="")     # no tmux session
         loop.save(loop.STATE, {"phase": "contract_review"})
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             loop.phase_status(cfg)
-        self.assertIn("no tmux session", buf.getvalue())
+        self.assertIn("not running", buf.getvalue())
 
     def test_status_reports_a_live_driver_and_its_idle_time(self):
         cfg = self.write_goal()
-        loop.sh = lambda cmd, **k: types.SimpleNamespace(
-            returncode=0, stdout="", stderr="")     # session is up
+        loop.hold_driver_lock()                       # the driver is up
+        self.addCleanup(self._drop_driver_locks)
         loop.save(loop.STATE, {"phase": "iterate"})
         loop.event("loop_start", detail="x")
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             loop.phase_status(cfg)
         out = buf.getvalue()
-        self.assertIn("running (tmux cdd-test-goal)", out)
+        self.assertIn(f"running (pid {os.getpid()} since", out)
         self.assertIn("last event 0m ago", out)
 
 
@@ -8494,13 +8508,19 @@ class TestPreview2(GoalWorld):
             self.assertTrue(prompt.startswith("Mode 0"))
             (self.tmp / "Evaluation.md").write_text("review\n")
             loop.VERDICT.write_text(json.dumps(
-                {"verdict": "REVISE", "issues": ["lr has no sign"]}))
+                {"verdict": "REVISE", "blockers": [{
+                    "check": "C4", "claim": "lr has no sign",
+                    "consequence": "the chain could end reached on a "
+                                   "negative lr",
+                    "fix": "lr > 0", "quote": {"file": "ref.md",
+                                               "text": "lr may be negative"}}]}))
             return "done"
+        (self.tmp / "ref.md").write_text("the harness: lr may be negative\n")
         self.script["evaluator"] = [review, review]
         with contextlib.redirect_stdout(io.StringIO()) as out:
             loop.phase_review_goal(["review-goal"])
         self.assertIn("lr has no sign", out.getvalue())
-        self.assertIn("REVISE", loop.goal_review_problem())
+        self.assertIn("G1", loop.goal_review_problem())
         self.assertTrue((self.tmp / "logs" / "goal-review.md").exists())
         self.assertFalse((self.tmp / "Evaluation.md").exists())
         with contextlib.redirect_stdout(io.StringIO()):
@@ -8616,6 +8636,15 @@ class TestPreview2Forbid(HookCaller, unittest.TestCase):
                 ({"pattern": "x", "glob": "**/Goal.md"}, A),
                 ({"pattern": "x", "path": "journal", "glob": "*.md"}, A)):
             self.assertEqual(self.decide("Grep", tin), want, str(tin))
+
+    def test_the_full_record_keeps_a_long_denied_command_whole(self):
+        """preview.4 live: the denied part of a 2 KB audit command was
+        past the 600-character cut, in the full record too."""
+        cmd = "echo " + "x" * 2000 + "; cat bench/train.py # THE-END"
+        self.assertEqual(self.decide("Bash", {"command": cmd}), self.DENY)
+        full = list(Path(self.root, "logs", "denials").glob("*.txt"))
+        self.assertTrue(full)
+        self.assertIn("THE-END", full[0].read_text())
 
     def test_it_binds_every_role(self):
         for role in ("strategist", "planner", "evaluator"):
@@ -8855,6 +8884,169 @@ class TestPreview3Evidence(DriverCase):
     def test_a_command_the_hook_denies_is_not_evidence(self):
         self.assertIn("hook denies", loop.verify_blocker(
             {"cmd": "git commit -qm x", "expect": "x"}, self.tmp))
+
+
+class TestPreview4GoalReview(GoalWorld):
+    """G1-G5: the goal review converges -- fixed checks, a consequence,
+    ids the user accepts, later rounds on the change only, <= 5
+    questions."""
+
+    def setUp(self):
+        super().setUp()
+        (self.tmp / "ref.md").write_text("the harness: lr may be negative; "
+                                         "a run can abort at step 3\n")
+        self.seen = []
+
+    def reviewer(self, blockers=(), questions=(), advice=()):
+        def review(st, prompt):
+            self.seen.append(prompt)
+            (self.tmp / "Evaluation.md").write_text("review\n")
+            loop.VERDICT.write_text(json.dumps({
+                "verdict": "REVISE" if blockers else "OK",
+                "blockers": list(blockers), "questions": list(questions),
+                "advice": list(advice)}))
+            return "done"
+        return review
+
+    @staticmethod
+    def blocker(claim, check="C3", text="a run can abort at step 3",
+                file="ref.md", **k):
+        return {"check": check, "claim": claim, "fix": "say so",
+                "consequence": "the chain could end impossible while it is "
+                               "not", "quote": {"file": file, "text": text},
+                **k}
+
+    def review(self, *argv):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            loop.phase_review_goal(["review-goal", *argv])
+        return out.getvalue()
+
+    def rec(self):
+        return json.loads((self.tmp / loop.GOAL_REVIEW).read_text())
+
+    def edit(self, line):
+        loop.GOAL_MD.write_text(loop.GOAL_MD.read_text() + f"\n{line}\n")
+
+    def test_g2_g3_a_blocker_names_a_check_a_consequence_and_evidence(self):
+        self.script["evaluator"] = [self.reviewer(blockers=[
+            self.blocker("abort leaves no ending"),
+            self.blocker("no check", check=""),
+            dict(self.blocker("no consequence"), consequence="unclear"),
+            self.blocker("quotes the goal", file="Goal.md", text="goal"),
+            self.blocker("misquotes", text="not in the file at all")],
+            questions=[f"q{i}" for i in range(7)])]
+        out = self.review()
+        r = self.rec()
+        self.assertEqual([(x["id"], x["claim"]) for x in r["items"]],
+                         [("G1", "abort leaves no ending")])
+        self.assertEqual(r["verdict"], "REVISE")
+        self.assertEqual(len(r["advice"]), 4)
+        self.assertEqual(r["questions"], ["q0", "q1", "q2", "q3", "q4"])
+        self.assertIn("Questions for you", out)
+        self.assertIn("if left: the chain could end impossible", out)
+        self.assertIn("C1:", self.seen[0])
+        self.assertIn("git log -p", self.seen[0])          # known limits
+        self.assertIn("G1", loop.goal_review_problem())
+
+    def test_g1_the_user_accepts_an_item_with_a_reason(self):
+        self.script["evaluator"] = [self.reviewer(blockers=[
+            self.blocker("a"), self.blocker("b")])]
+        self.review()
+        out = self.review("--accept", "G1", "a toy: aborts are rare")
+        self.assertIn("accepted G1", out)
+        self.assertIn("G2", loop.goal_review_problem())
+        self.review("--accept", "g2", "also fine")
+        self.assertEqual(loop.goal_review_problem(), "")
+        with self.assertRaises(SystemExit), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.review("--accept", "G9", "no such")
+
+    def test_g1_an_item_may_be_accepted_after_the_goal_was_edited(self):
+        """preview.4 live: fix one item in Goal.md, accept another, then
+        review again -- the acceptance is of the item, not the text."""
+        self.script["evaluator"] = [self.reviewer(blockers=[
+            self.blocker("a"), self.blocker("b")])]
+        self.review()
+        self.edit("fixes G1")
+        self.review("--accept", "G2", "my call")
+        self.assertEqual(self.rec()["items"][1]["status"], "accepted")
+        self.assertIn("not been reviewed", loop.goal_review_problem())
+        with self.assertRaises(SystemExit), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.review("--accept", "the whole thing")     # needs a review
+
+    def test_g4_a_later_round_reviews_the_change_and_the_open_items(self):
+        self.script["evaluator"] = [
+            self.reviewer(blockers=[self.blocker("a"), self.blocker("b")]),
+            self.reviewer(blockers=[self.blocker("a still", reopens="G1"),
+                                    self.blocker("new hole")]),
+            self.reviewer()]
+        self.review()
+        self.review("--accept", "G2", "my call")
+        self.edit("edited for G1")
+        self.review()
+        self.assertIn("round 2", self.seen[1])
+        self.assertIn("+edited for G1", self.seen[1])
+        self.assertIn("G2 [C3] accepted -- the user: my call", self.seen[1])
+        r = self.rec()
+        self.assertEqual({x["id"]: x["status"] for x in r["items"]},
+                         {"G1": "open", "G2": "accepted", "G3": "open"})
+        self.edit("edited again")
+        out = self.review()
+        r = self.rec()
+        self.assertEqual({x["id"]: x["status"] for x in r["items"]},
+                         {"G1": "fixed", "G2": "accepted", "G3": "fixed"})
+        self.assertEqual(r["verdict"], "OK")
+        self.assertIn("Fixed since round 2: G1, G3", out)
+        self.assertEqual(loop.goal_review_problem(), "")
+
+    def test_g4_an_unchanged_goal_is_not_reviewed_again(self):
+        self.script["evaluator"] = [self.reviewer(blockers=[
+            self.blocker("a")])]
+        self.review()
+        out = self.review()
+        self.assertEqual(len(self.seen), 1)
+        self.assertIn("unchanged since review round 1", out)
+
+    def test_g1_re_raising_an_accepted_item_does_not_block(self):
+        self.script["evaluator"] = [
+            self.reviewer(blockers=[self.blocker("a")]),
+            self.reviewer(blockers=[self.blocker("a again", reopens="G1")])]
+        self.review()
+        self.review("--accept", "G1", "decided")
+        self.edit("x")
+        self.review()
+        self.assertEqual(self.rec()["verdict"], "OK")
+        self.assertTrue(any("you accepted it" in a
+                            for a in self.rec()["advice"]))
+
+    def test_the_final_evaluation_names_what_the_user_accepted(self):
+        self.script["evaluator"] = [self.reviewer(blockers=[
+            self.blocker("aborts leave no ending")])]
+        self.review()
+        self.review("--accept", "G1", "a toy: aborts are rare")
+        self.script.pop("evaluator")
+        self.run_goal()
+        packet = next((self.tmp / "journal").glob("goal-*.md")).read_text()
+        self.assertIn("left standing, by your decision", packet)
+        self.assertIn("G1 [C3] aborts leave no ending -- you: a toy: "
+                      "aborts are rare", packet)
+
+    def test_a_panel_merges_questions_and_vouches_for_its_blockers(self):
+        good = self.blocker("x")
+        v, _t, _s = loop.panel_combine("goal", [
+            member("a", {"verdict": "REVISE", "blockers": [good],
+                         "questions": ["a1", "a2", "a3"]},
+                   checked=[(good, "")]),
+            member("b", {"verdict": "OK", "questions": ["b1", "b2", "b3"],
+                         "advice": ["wording"]})])
+        self.assertEqual(v["questions"], ["a1", "b1", "a2", "b2", "a3"])
+        self.assertEqual(v["_verified"][0]["model"], "a")
+        self.assertIn("b: wording", v["advice"])
+        v, _t, _s = loop.panel_combine("goal", [
+            member("a", {"verdict": "OK", "_verified": [good]}),
+            member("b", None)])
+        self.assertNotIn("_verified", v)       # a member cannot vouch
 
 
 class TestPreview3PanelRun(DriverCase):
