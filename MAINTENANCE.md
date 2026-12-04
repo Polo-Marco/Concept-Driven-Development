@@ -83,6 +83,12 @@ direct framework edit), the agent acts as the **Framework Maintainer**:
   `loop.py` or the hook keeps the incident beside the line it explains. The always-loaded set (`CLAUDE.md` + every
   `.claude/rules/*.md`) is read by EVERY session; in one deployment it
   was ~15,000 words × 660 sessions.
+- **Tests follow the same split** (8.4.0-preview.5): the suite is
+  `.claude/driver/tests/`, one file per component, each class and test
+  named for the behaviour it holds; the incident goes to the commit
+  message. A hook verdict is a line of `tests/hook_corpus.json`, not a
+  test method. A new case for a function that already has a table is a
+  row in that table.
 - **Word caps, checked before a release** (8.1.21):
   `wc -w CLAUDE.md .claude/rules/*.md .claude/agents/*.md
   skills/*/SKILL.md` (`TestDocsTruth` in `.claude/driver/tests/` checks

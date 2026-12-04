@@ -1845,3 +1845,35 @@ Live (2026-12-04):
 - A forbid denial cut the call at 600 characters, in its full record
   too, and hid which part of a long audit command was denied; the full
   record now keeps the whole call.
+
+### 8.4.0-preview.5 — the driver's suite, slimmed
+
+Mark (2026-12-04): "接下來討論把tests瘦身"; the proposal (D1-D9)
+accepted with D3 as several files and a preview of its own.
+
+The suite was one 9,182-line `test_loop.py` ordered by release and
+incident: one component's tests sat in up to fourteen classes, a
+passing run printed ~158,000 lines of driver log, and it took 41 s.
+
+- Split by component into `.claude/driver/tests/` (harness, hook,
+  contracts, plan, trial, iterate, dispatch, goal, cli, docs);
+  `test_loop.py` is a runner, so the README command is unchanged.
+- 79 hook tests that asserted only verdicts are 262 lines of
+  `hook_corpus.json`; `expect` gains `logged`. The hook is decided
+  in-process (`hook_verdict()`), checked first against the subprocess
+  on all 450 calls the suite made (0 disagreements); a few cases still
+  run the executable.
+- Fixed waits shortened or replaced by polls; one stub
+  (`DriverCase.script()`) for the scripted sessions; tests that checked
+  one function case by case are tables.
+- Measured before and after with coverage.py, hook subprocesses
+  included: `loop.py` 92 %, the hook 96 %, no line lost (two lines of
+  `group_alive()`'s /proc race are hit or missed run to run).
+- Found on the way: a runtime-clock test called `wait_approval()`,
+  removed in preview.1, and passed on a stub four other tests leaked;
+  `TestValidateGoal.assertDies` never checked its message, so six
+  refusals passed on any exit; an empty test class. All fixed or
+  deleted.
+
+597 tests, 9,182 lines, 41 s -> 311 tests, 5,755 lines (+ 455 lines of
+corpus data), 11.5 s; a passing run prints 5 lines.
