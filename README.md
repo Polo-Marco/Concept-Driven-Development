@@ -1,4 +1,4 @@
-# Concept-Driven Development (CDD) 8.4.0-preview.3
+# Concept-Driven Development (CDD) 8.4.0-preview.4
 
 A session-based AI development pipeline that runs itself. You set a
 **direction**, agree a **goal** toward it, and a deterministic driver
@@ -8,7 +8,7 @@ shown impossible. Then it hands you one page to judge. Every line of
 code traces back to a **Concept**; everything learned on the way is in
 **Findings**. Git is the checkpoint system and the changelog.
 
-> **Preview.** 8.4.0-preview.3 changes how a project is driven (a goal
+> **Preview.** 8.4.0-preview.4 changes how a project is driven (a goal
 > runs as a chain of experiments with no human gate between). It lives
 > on the `cdd-8.4-preview` branch; deployments stay on 8.3.x until it
 > is promoted.
@@ -91,7 +91,7 @@ Full protocol: `.claude/rules/loop-protocol.md`. Authority matrix:
 
 **Prerequisites:** Claude Code or Cursor with a Claude account; git
 with `user.name` / `user.email` set; for `[loop]`, Python 3 (standard
-library only), tmux, git `worktree`, and the Claude Code CLI on `PATH`.
+library only), git `worktree`, and the Claude Code CLI on `PATH`.
 
 ```bash
 mkdir my-project && cd my-project && git init
@@ -172,7 +172,7 @@ Agent:   [shows what Findings learned since your last sign-off; asks
           or 6 experiments; at the end I ask you to inspect 2
           transcripts. Nothing else decides it. Correct?"
 You:     yes
-Agent:   [writes Goal.md; runs `loop.py start`: worktree + tmux]
+Agent:   [writes Goal.md; runs `loop.py start`: worktree + driver]
 Driver:  experiment 1 (reproduce the baseline): done — K3 baseline 0.41
          experiment 2 (the claimed setting): answered — X2 no effect
          at n=400 … goal_finished: impossible, confirmed by the
@@ -182,7 +182,8 @@ You:     [read the page, inspect the 2 transcripts it chose]
          this model; the paper's setting differs in batch size"
 ```
 
-Driver commands: `review-goal`, `start`, `status`, `check`,
+Driver commands: `review-goal` (`--accept G<n> "<why>"`), `start`,
+`stop`, `status`, `check`,
 `findings`, `pause-after "<ticket>"`, `note "<text>"`, `signoff`, and
 `approve` / `reject "<why>"` for a goal that asked for a human gate on
 its first plan (`"human_gate": "first-plan"` — for constraints no
@@ -222,7 +223,7 @@ The framework repo is itself a CDD project: retros and feedback from
 real projects go into `journal/`, `[retro] all` surfaces patterns, and a
 Maintainer session applies accepted recommendations, bumps the version
 and tags a release. Deployed projects upgrade by diffing tags
-(`git diff v8.3.3..v8.4.0-preview.3 -- CLAUDE.md .claude/ skills/`) and
+(`git diff v8.3.3..v8.4.0-preview.4 -- CLAUDE.md .claude/ skills/`) and
 re-copying — never by patching template files in place. Git history is
 the changelog. Playbook: [`MAINTENANCE.md`](MAINTENANCE.md).
 

@@ -182,7 +182,9 @@ stops the driver.
 
 ```bash
 python3 .claude/driver/loop.py review-goal    # Mode 0, with the user
-python3 .claude/driver/loop.py start          # or resume
+python3 .claude/driver/loop.py review-goal --accept [G<n>] "<why>"
+python3 .claude/driver/loop.py start          # detached, or resume
+python3 .claude/driver/loop.py stop           # start resumes
 python3 .claude/driver/loop.py approve | reject "<why>"   # a human_gate
 python3 .claude/driver/loop.py status
 python3 .claude/driver/loop.py findings       # what is new since the last sign-off
@@ -191,6 +193,13 @@ python3 .claude/driver/loop.py note "<what you changed and why>"
 python3 .claude/driver/loop.py signoff accept|caveats|reject "<your words>"
 ```
 
+- `review-goal` blocks only on six fixed checks (C1–C6), each blocker
+  with the wrong ending it would cause and evidence the driver
+  reproduces; items get ids, the user accepts one with a reason, the
+  next round reviews only the change and the open items, and at most
+  five questions come back. What the user accepted is listed in the
+  final evaluation.
+- `start` runs the driver detached; its output is `logs/driver.log`.
 - `pause-after` stops cleanly after the named ticket PASSES and
   commits (`paused`); `start` resumes.
 - `note` records a manual change under a running goal when it is made.

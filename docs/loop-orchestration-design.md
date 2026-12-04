@@ -1777,3 +1777,71 @@ CONFIRM), the conclusion. Wall time per panel was the slowest member's
 - agy's member quoted `d714b93` (a `forbid_text` string) in its own
   Evaluation.md and was denied the write; it rewrote it and confirmed.
   The rule is mechanical by design.
+
+### 8.4.0-preview.4 — a goal review that converges; no tmux
+
+Mark (2026-12-04): the evidence rule as it stands ("A"); then G1-G5
+for a goal review that never ran out of findings, and T1, "拿掉tmux".
+
+Why it did not converge (the preview.3 toy, 14 -> 7 -> 7 verified
+blockers over four rounds, then `--accept`): every round was a fresh
+reviewer of the whole Goal.md, told "nothing will review it again" and
+asked an open question. The same issue came back four times (U1's range),
+the known hook limits every round, and each fix's new wording grew new
+edge cases.
+
+- G2 / G3: a blocker fails one of six fixed checks (`GOAL_CHECKS`,
+  C1-C6) and names its consequence -- a wrong reached / impossible /
+  unreached, or spend that cannot answer (`goal_blocker_problem()`). The
+  rest is advice. The evidence rule applies with or without a panel; a
+  single reviewer's commands run in a snapshot, never in the user's
+  tree (`check_goal_blockers()`).
+- G1: each blocker becomes an item `G<n>` in goal-review.json; the user
+  accepts one in their words (`review-goal --accept G<n> "<why>"`); the
+  known hook limits are accepted up front; the final evaluation lists
+  what was accepted. (The preview.2 report said it already did; it did
+  not.)
+- G4: round 2 on reviews only the diff of Goal.md and Findings.md and the
+  open items. An open item not re-filed counts as fixed; an unchanged
+  text is not reviewed again ($0).
+- G5: at most five questions, for what only the user's intent settles.
+- The Mode 0 text no longer claims nothing reviews the goal again.
+- T1: `start` launches the driver detached in its own session, output
+  appended to logs/driver.log; the driver lock (8.3.3) answers "is it
+  running" for `start` and `status`; `loop.py stop` replaces killing
+  the tmux session.
+
+Found live and fixed:
+- `stop` orphaned a running trial: the driver had no SIGTERM handler, so
+  no cleanup ran, and a trial runs in its own session. SIGTERM now
+  unwinds like Ctrl-C (`_terminated()`); the trial is killed with its
+  group and `stop` waits past the kill grace. A stop ends in one line,
+  not a traceback.
+- An item could not be accepted once Goal.md was edited for the others;
+  accepting an item is now independent of the text (accepting the whole
+  review still is not).
+- `status` said nothing about the driver between experiments.
+- A panel's items are printed grouped by check: members raise the same
+  issue in their own words.
+
+Live (2026-12-04):
+- Project toy (one reviewer, a four-part CLI goal): REVISE 4 -> REVISE
+  2 open + 1 new hole the edit made -> OK in round 3, $1.19; two items
+  accepted (maintainer test). The goal reached in one experiment
+  ($3.27): three tickets, the first two deferred under the milestone
+  cadence, the first-green audit told to cover them and running
+  `git diff <base>` over all three -- milestone deferral's first live
+  run.
+- Experiment toy (panel of three, the shipped vague goal): 14 -> 2 ->
+  OK in three rounds, nothing accepted; 13 items marked fixed in round
+  2. The same goal text drew 7 verified blockers in preview.3's last
+  round. The goal then reached in one experiment ($4.55): contract OK
+  in its first review (preview.3 needed a REVISE), the panel unanimous
+  at every point, the answer worded as the goal asked ("not reached at
+  the eight sampled learning rates"). `stop` was tried twice: during a
+  planner session (resumed into the plan) and during the sweep (the
+  trial killed in under a second, nothing orphaned; the resume re-ran
+  the Trial ticket and the sweep skipped its finished points).
+- A forbid denial cut the call at 600 characters, in its full record
+  too, and hid which part of a long audit command was denied; the full
+  record now keeps the whole call.

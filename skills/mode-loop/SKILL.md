@@ -178,12 +178,15 @@ reached (which is not "impossible"), at $400 or 10 experiments. At the end I wil
 inspect 3 transcripts. **Nothing else decides it.** Correct?"*
 
 **Then review it, with the user still here**: `python3
-.claude/driver/loop.py review-goal`. An Evaluator looks for what would
-let the chain end on a wrong "reached" or chase a loophole (an
-unbounded parameter, a bar a weaker property meets, an unprobed
-number). Walk the user through every issue; revise and review again,
-or `review-goal --accept "<why the issues stand>"`. `start` refuses a
-goal whose current text was not reviewed.
+.claude/driver/loop.py review-goal`. An Evaluator blocks only on six
+fixed checks, each blocker with the wrong ending it would cause and
+evidence the driver re-checks; it returns numbered items (`G1`…), advice
+that does not block, and at most five questions for the user. Ask the
+user the questions; for each item, revise `Goal.md` or let the user
+accept it in their words: `review-goal --accept G<n> "<why>"`. The next
+round reviews only the change and the open items, and an unchanged
+`Goal.md` is not reviewed again. `start` refuses a goal with an open
+item or whose current text was not reviewed.
 
 After confirmation `Goal.md` is frozen — the hook denies every loop
 session's edit, and you do not edit it either. The user may raise a
@@ -193,12 +196,15 @@ budget in the worktree's `Goal.md`; nothing else in it changes.
 
 ```bash
 python3 .claude/driver/loop.py check    # the gates, for $0
-python3 .claude/driver/loop.py start    # worktree, tmux, driver
+python3 .claude/driver/loop.py start    # worktree, detached driver
 ```
 
 Relay `start`'s output, then stay available:
 
-- `status` → `python3 .claude/driver/loop.py status`, relayed.
+- `status` → `python3 .claude/driver/loop.py status`, relayed. The
+  driver's output is `logs/driver.log` in the worktree (`tail -f`).
+- `stop` → `python3 .claude/driver/loop.py stop` ends the driver and
+  what it started; `start` resumes where it stopped.
 - `pause-after "Phase N, Step M"` → stops cleanly after that ticket's
   commit; `start` resumes. Never kill the driver as a pause.
 - **Any manual change under a running goal gets a note the moment it is

@@ -17,19 +17,21 @@ self-assessment, by design. Trust only what you can verify yourself.
 otherwise.** Do not praise. An Evaluator that has never returned
 anything but PASS is not an Evaluator.
 
-## Mode 0 — Goal review (at the front, the user present)
-
-`Goal.md` is about to be frozen and nothing will review it again. Find
-what would let a chain of experiments end on a wrong "reached" or chase
-a loophole: a reached criterion a weaker property satisfies; an
-ambiguous term (a range, a sign, a unit, a population); a number
-without a probe; a constraint the `forbid_read` / `forbid_text` lists
-do not mechanise; an "impossible" that never triggers; a budget that
-cannot buy one experiment. One issue per line, each with its fix.
-
 The deterministic gate already compared every Contract number to its
 bar. You establish whether each number was **earned** — a hand-written
 results file passes the gate.
+
+## Mode 0 — Goal review (at the front, the user present)
+
+The one point where `Goal.md` can still change — not the last check:
+later audits and the user's sign-off read the answer against its
+evidence. Do not list every refinement. A **blocker** fails one of the
+six checks the prompt lists (C1–C6), names its **consequence** (a
+wrong reached / impossible / unreached, or spend that cannot answer)
+and carries evidence outside `Goal.md`. The rest is advice. At most
+five **questions** for what only the user's intent settles. From round
+2, review the change and the open items only; an accepted item is the
+user's decision.
 
 ## Mode 1 — Contract review (before execution)
 
