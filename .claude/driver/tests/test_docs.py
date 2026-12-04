@@ -6,17 +6,8 @@ from harness import HERE, HOOK
 
 
 class TestLoopModeHasNoAskPhase(unittest.TestCase):
-    """v8.1.8: the mode skills are 7.0-era and open with an INTERACTIVE
-    Ask phase ending in "STOP. Loop until the user says 'proceed to
-    spec'" -- an instruction a headless loop Planner cannot follow and
-    cannot safely ignore. Nobody knew what it did when it read one,
-    because the only harness that could find out (the toy) copied no
-    skills/ at all (journal/retro-20260731-toy-816.md, problem 5).
-
-    The rule lives in cdd-planner.md, which the loop Planner always
-    reads; every skill that still tells someone to halt must point at
-    it, or a model reading the skill top-down hits the contradiction
-    with nothing to resolve it."""
+    """A headless Planner cannot stop for an Ask phase: cdd-planner.md
+    says so, and every mode skill that halts points at that rule."""
 
     REPO = HERE.parent.parent
     RULE = "In loop mode there is no Ask phase and no halt"
@@ -52,20 +43,8 @@ class TestLoopModeHasNoAskPhase(unittest.TestCase):
 
 
 class TestPlannerGoalTypeMapping(unittest.TestCase):
-    """v8.1.5: `phase_plan()` prompts the Planner with a goal TYPE --
-    "the mode skill for goal type 'experiment'" -- and cdd-planner.md
-    told it to load `skills/mode-*/SKILL.md`. Only `mode-loop/SKILL.md`
-    knows that `experiment` maps to `mode-modify`, and that file is the
-    interactive Ask-phase skill, which a headless Planner never reads.
-
-    Observed 2026-07-30, first experiment toy run: the Planner ran
-    `find . -iname "*mode-experiment*"`, got nothing, and compensated by
-    reading loop.py and enforce_authority.py in full to re-derive the
-    driver's contract from source. The mapping is now stated where the
-    Planner actually reads it, and these two cases keep it honest: every
-    goal type the loop accepts is mapped, and every skill the mapping
-    names exists on disk.
-    """
+    """cdd-planner.md maps every goal type the loop accepts to a mode
+    skill that exists."""
 
     REPO = HERE.parent.parent
     PLANNER = REPO / ".claude" / "agents" / "cdd-planner.md"
@@ -96,12 +75,8 @@ class TestPlannerGoalTypeMapping(unittest.TestCase):
 
 
 class TestDocsTruth(unittest.TestCase):
-    """8.2.3: the two things about the prose a machine can hold it to.
-
-    The 2026-10-29 audit found the rule files naming a gate count the
-    code did not run and behaviours the hook did not enforce. A sentence
-    cannot be tested; a function it names can, and so can its length.
-    """
+    """The prose names only functions that exist, and stays under its
+    word caps (MAINTENANCE.md)."""
 
     REPO = HERE.parent.parent
     PROSE = ["CLAUDE.md", "README.md", ".claude/rules", ".claude/agents",

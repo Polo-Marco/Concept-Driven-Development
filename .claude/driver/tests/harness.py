@@ -1,6 +1,6 @@
-"""Shared plumbing for the driver's offline suite: the throwaway
-project root every DriverCase builds, the stubs it restores, and the
-hook caller. Not a test module (no `test_` prefix)."""
+"""Shared plumbing for the driver's offline suite: the throwaway project
+root every DriverCase builds and the stubs it restores, the hook's
+verdict in-process, a goal world for chains. Not a test module."""
 import contextlib
 import importlib.util
 import io
@@ -24,16 +24,8 @@ import loop  # noqa: E402  (import after sys.path juggling)
 
 
 def load_hook():
-    """Import the hook as a module so its parser can be unit-tested.
-
-    v8.1.3: the hook lives outside any package and is named for its
-    executable role, so it cannot be `import`ed. Until now it was only
-    ever exercised end-to-end through subprocess, which proved the
-    verdicts but never the parsing beneath them -- and the 8.1.3 defect
-    lived in the parsing (see TestBoundaryParsing). Loading it here is
-    cheaper than moving or duplicating the file; `main()` stays inert
-    because the module name is not "__main__".
-    """
+    """The hook as a module (it is not a package): its parser for unit
+    tests, its run() for hook_verdict(). main() stays inert."""
     spec = importlib.util.spec_from_file_location("cdd_hook", HOOK)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -41,9 +33,6 @@ def load_hook():
 
 
 hook = load_hook()
-
-
-REAL_SH = loop.sh
 
 
 def use_root(tmp: Path) -> None:
@@ -131,10 +120,6 @@ class FakeClock:
 
     def sleep(self, _sec):
         self.t += self.step
-
-
-# 8.2.6: the Feedback line close refuses blank (USER_WORDS_BLANK).
-WORDS = "- User's words (verbatim + date, or \"none given\"):"
 
 
 # A minimal contract validate_goal() accepts.
@@ -237,6 +222,31 @@ class DriverCase(unittest.TestCase):
         return [json.loads(l) for l in
                 loop.LEDGER.read_text().splitlines() if l.strip()]
 
+    PASS = {"verdict": "PASS", "reason": "ok", "evidence": ["ran it"]}
+
+    def script(self, verdicts=None, generator=None, says="done"):
+        """loop.claude for a phase: the Generator calls generator(n) (its
+        n-th dispatch; a str it returns is the session's output); the
+        Evaluator writes the next of `verdicts` -- a dict, or a callable
+        prompt -> dict or None (writes nothing); the last one repeats.
+        Returns every (role, prompt)."""
+        calls, seq = [], list(verdicts or [self.PASS])
+
+        def fake(_st, role, prompt, *a, **k):
+            calls.append((role, prompt))
+            if role == "generator" and generator:
+                out = generator(sum(r == "generator" for r, _ in calls))
+                if isinstance(out, str):
+                    return out
+            if role == "evaluator":
+                v = seq.pop(0) if len(seq) > 1 else seq[0]
+                v = v(prompt) if callable(v) else v
+                if v is not None:
+                    loop.VERDICT.write_text(json.dumps(v))
+            return says
+        loop.claude = fake
+        return calls
+
     def dies(self, fn, *args, **kw) -> str:
         """fn(*args) must exit; returns what it printed to stderr."""
         with self.assertRaises(SystemExit), \
@@ -307,9 +317,7 @@ def hook_verdict(role, tool=None, tool_input=None, boundary="",
 
 
 class LiveRunCase(DriverCase):
-    """Shared setUp for the six defects the first live run exposed
-    (journal/from-tmmluplus-eval-retro-20260731.md). A real git repo,
-    because tree_fingerprint() is the evidence for two of them."""
+    """A DriverCase in a real git repo, for tree_fingerprint()."""
 
     def setUp(self):
         super().setUp()
