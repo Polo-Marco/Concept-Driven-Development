@@ -237,6 +237,13 @@ class DriverCase(unittest.TestCase):
         return [json.loads(l) for l in
                 loop.LEDGER.read_text().splitlines() if l.strip()]
 
+    def dies(self, fn, *args, **kw) -> str:
+        """fn(*args) must exit; returns what it printed to stderr."""
+        with self.assertRaises(SystemExit), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            fn(*args, **kw)
+        return err.getvalue()
+
     def run_cmd(self, *args):
         """`loop.py <args>` in-process; returns what it printed."""
         argv, sys.argv = sys.argv, ["loop.py", *args]
