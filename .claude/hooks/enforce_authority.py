@@ -1241,7 +1241,7 @@ def main() -> None:
         # Fails OPEN on `sh -c "git push"` and `eval "git add -A"`. That
         # is an interpreter escape, out of scope by the module docstring
         # exactly like `python3 -c`, and it is asserted as a known hole
-        # in test_loop.py rather than left to be discovered.
+        # in tests/test_hook.py rather than left to be discovered.
         #
         # v8.1.18: decided per segment, on the repository the command
         # acts on -- see git_write_denied(). The heredoc truncation and

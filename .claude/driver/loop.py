@@ -2576,8 +2576,8 @@ def wall_hours(st: dict, live: bool = True) -> float:
 
     The clock therefore runs only while this process is working:
     `run_hours` accumulates closed segments, `run_epoch` opens the
-    current one, and wait_approval() closes it while a human is the
-    bottleneck. `max_usd` never needed this -- spend does not accrue
+    current one, and a gate that waits for a human stops the driver,
+    so the segment closes with it. `max_usd` never needed this -- spend does not accrue
     while idle -- and `started_epoch` is kept for the calendar age
     `status` reports next to the start time.
 

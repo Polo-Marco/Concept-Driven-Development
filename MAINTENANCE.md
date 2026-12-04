@@ -85,8 +85,8 @@ direct framework edit), the agent acts as the **Framework Maintainer**:
   was ~15,000 words × 660 sessions.
 - **Word caps, checked before a release** (8.1.21):
   `wc -w CLAUDE.md .claude/rules/*.md .claude/agents/*.md
-  skills/*/SKILL.md` (`test_loop.py` checks them: `TestDocsTruth`). Each rule
-  file ≤ 1,200 words, except `loop-protocol.md` ≤ 2,000 and
+  skills/*/SKILL.md` (`TestDocsTruth` in `.claude/driver/tests/` checks
+  them). Each rule file ≤ 1,200 words, except `loop-protocol.md` ≤ 2,000 and
   `task-ticket-format.md` ≤ 1,550 (raised from 1,500 in 8.2.1 for the
   one-Trial-per-decision rule); `CLAUDE.md` ≤ 1,200; each agent file
   ≤ 1,000 except `cdd-evaluator.md` ≤ 1,850 (1,800 until 8.2.6, which

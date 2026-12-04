@@ -204,7 +204,7 @@ your-project/
 ├── .claude/
 │   ├── settings.json         ← PreToolUse (authority) + SessionEnd (trace) hooks
 │   ├── agents/cdd-*.md       ← Strategist / Planner / Generator / Evaluator
-│   ├── driver/loop.py        ← The deterministic driver (+ test_loop.py)
+│   ├── driver/loop.py        ← The deterministic driver (+ tests/, test_loop.py runs them)
 │   ├── hooks/                ← enforce_authority.py, archive_transcript.py
 │   └── rules/                ← loop-protocol, principles, governance,
 │                                phase-authority, task-ticket-format, …
