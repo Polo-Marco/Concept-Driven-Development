@@ -125,6 +125,61 @@ DEFAULT_EFFORT = {"strategist": "high", "planner": "high",
 # a cheaper model and keep the expensive one where the colour changes.
 MODEL_TIERS = ("evaluator_audit",)
 
+# preview.3: a PANEL of evaluators at the five decisions that are
+# expensive to get wrong (the user, 2026-12-04: "opus 5.5 + grok 4.7 +
+# gemini" where the direction or the implementation matters, without
+# the members fighting). Each member reviews blind, in its own snapshot
+# of the tree, in parallel; the driver combines what they wrote by a
+# fixed rule and never lets them argue:
+#   goal / contract / first_green -- a member blocks only with evidence
+#     the driver re-checks (a quote it finds, a command whose output it
+#     reproduces); a concern without one reaches the Planner and the
+#     user as advice;
+#   declaration -- the majority decides, a tie is not a confirmation,
+#     the minority is written into the final evaluation;
+#   conclusion -- every member's audit is shown to the user.
+# `models.panel` comes from .claude/cdd.json or Goal.md only -- never
+# from Experiment.md, which an agent writes.
+PANEL_POINTS = ("goal", "contract", "first_green", "declaration",
+                "conclusion")
+PANEL_PASS = {"goal": "OK", "contract": "OK", "first_green": "PASS"}
+PANEL_SEVERITY = ("ESCALATE", "REPLAN", "REVISE", "RETRY")
+PANEL_COPY_MAX = 200 * 1024 * 1024    # an ignored entry above: symlinked
+PANEL_CMD_TIMEOUT = 120
+PANEL_LOG = "logs/panel.jsonl"
+# A quote of the text under review shows its wording, not a defect: every
+# concern can quote what it criticises (the toy's second goal review: 9
+# blockers, all "verified" by quoting Goal.md). Evidence is another file
+# or a command.
+PANEL_REVIEWED = {"goal": ("Goal.md",),
+                  "contract": ("Plan.md", "Experiment.md", "Triage.md")}
+
+
+def panel_models() -> list:
+    """The panel's models when one is configured (two or more valid),
+    else [] -- and then every decision runs on `models.evaluator` alone,
+    exactly as before."""
+    def table(d):
+        v = d.get("models") if isinstance(d, dict) else None
+        return v if isinstance(v, dict) else {}
+    want = {**table(project_cfg()), **table(goal_cfg())}.get("panel")
+    out = []
+    for m in want if isinstance(want, list) else []:
+        if isinstance(m, str) and not model_problem(m) and m not in out:
+            out.append(m)
+    return out if len(out) >= 2 else []
+
+
+def panel_problem(models) -> str:
+    """Why `models.panel` is unusable, or ""."""
+    p = models.get("panel") if isinstance(models, dict) else None
+    if p is None:
+        return ""
+    if not isinstance(p, list) or len(p) < 2:
+        return "models.panel: list two or more evaluator models"
+    bad = [model_problem(m) for m in p if model_problem(m)]
+    return f"models.panel: {bad[0]}" if bad else ""
+
 
 def session_choice(cfg: dict, role: str, tier: str = "") -> tuple:
     """(billing key, model, effort) for a dispatch. A tier falls back to
@@ -199,6 +254,9 @@ def backends_in_use(cfg: dict) -> list:
         b = split_model(session_choice(cfg, role, tier)[1])[0]
         if b not in seen:
             seen.append(b)
+    for m in panel_models():                                # preview.3
+        if split_model(m)[0] not in seen:
+            seen.append(split_model(m)[0])
     return seen
 
 # 8.4.0-preview: the Strategist writes each experiment's contract; the
@@ -260,7 +318,10 @@ def project_cfg_problems() -> list:
         if k in d and not isinstance(d[k], dict):
             out.append(f"{k} must be an object")
     for role, m in (d.get("models") or {}).items():
-        if model_problem(m):
+        if role == "panel":                                 # preview.3
+            if panel_problem(d["models"]):
+                out.append(panel_problem(d["models"]))
+        elif model_problem(m):
             out.append(f"models.{role}: {model_problem(m)}")
     for k, v in (d.get("budgets") or {}).items():
         if not is_number(v):
@@ -376,6 +437,8 @@ def experiment_cfg() -> dict:
 def state_file(st: dict) -> Path:
     """Where `st` lives: the outer driver's state, the experiment's, or
     (preview.2) a goal review's, which runs before any goal exists."""
+    if st.get("panel_file"):                 # preview.3: a panel member
+        return Path(st["panel_file"])
     if st.get("kind") == "review":
         return ROOT / "logs" / "goal-review-state.json"
     return GSTATE if st.get("kind") == "goal" else STATE
@@ -1260,6 +1323,8 @@ def goal_problems(g: dict) -> list:
             why = model_problem(models.get(role))
             if why:
                 out.append(f"models.{role}: {why}")
+        if panel_problem(models):                           # preview.3
+            out.append(panel_problem(models))
     return out
 
 
@@ -1755,7 +1820,8 @@ def session_errored(out: dict) -> bool:
 
 
 def claude(st: dict, role: str, prompt: str, boundary: str = "",
-           timeout: int = 7200, tier: str = "") -> str:
+           timeout: int = 7200, tier: str = "", panel_model: str = "",
+           cwd=None) -> str:
     """Spawn one fresh headless session with hook-enforced authority.
 
     Bills the session onto the CALLER'S state dict.
@@ -1771,8 +1837,12 @@ def claude(st: dict, role: str, prompt: str, boundary: str = "",
     """
     cfg = experiment_cfg()
     key, model, effort = session_choice(cfg, role, tier)   # 8.2.1
+    if panel_model:                          # preview.3: a panel member
+        key, model = f"{role}_panel", panel_model
     sys_prompt = (AGENTS / f"cdd-{role}.md").read_text()
     env = {**os.environ, "CDD_ROLE": role, "CDD_BOUNDARY": boundary}
+    if cwd:
+        env["CLAUDE_PROJECT_DIR"] = str(cwd)
     # v8.1.18: the prompt travels on STDIN, not argv. A replan prompt
     # carries the ledger, the Evaluation and the reason, and at 128 KB+
     # it hit the kernel's argument limit (E2BIG): the driver crashed,
@@ -1831,7 +1901,8 @@ def claude(st: dict, role: str, prompt: str, boundary: str = "",
     # re-dispatches. Only a wait that runs out is a dead session.
     waited_from = None
     while True:
-        out, why = _dispatch_twice(st, role, cmd, env, prompt, timeout)
+        out, why = _dispatch_twice(st, role, cmd, env, prompt, timeout,
+                                   cwd=cwd)
         if out is not None or not CONNECTIVITY.search(why):
             break
         cap_min = {**(project_cfg().get("budgets") or {}),
@@ -1891,7 +1962,7 @@ def claude(st: dict, role: str, prompt: str, boundary: str = "",
           minutes=round(minutes, 2),
           usd=round(usd, 4), **({"tokens": tokens} if tokens else {}))
     new_denials = denial_records()[denials_before:]
-    if new_denials:
+    if new_denials and not cwd:   # a panel reports its own, once (preview.3)
         quoted = "; ".join(
             " | ".join(f for f in ln.split("\t")[2:5] if f)[:240]
             for ln in new_denials)
@@ -1945,7 +2016,12 @@ def other_cli(backend: str, model: str, effort: str, role: str,
         return cmd, prompt
     cmd = ["agy", "--input-format", "stream-json", "--output-format",
            "stream-json", "--dangerously-skip-permissions",
-           "--model", model, "--effort", effort]
+           "--model", model]
+    # preview.3: agy's model IDs now carry the effort (`gemini-4-hydrogen-
+    # high`), and agy refuses `--effort` that disagrees with it -- the
+    # panel's agy member died twice on `--effort medium`. The ID wins.
+    if not re.search(r"-(?:%s)$" % "|".join(EFFORT_LEVELS), model):
+        cmd += ["--effort", effort]
     return cmd, json.dumps({"event": "user", "message": {
         "role": "user", "content": prompt}}) + "\n"
 
@@ -2005,14 +2081,14 @@ def network_up() -> bool:
 
 
 def _dispatch_twice(st: dict, role: str, cmd: list, env: dict,
-                    prompt: str, timeout: int):
+                    prompt: str, timeout: int, cwd=None):
     """The v8.1.13/v8.1.17 dispatch: run, re-run once after a pause if
     the session died, bill what was billed. Returns (result dict or
     None, the last failure's one-line why)."""
     out, why = None, ""
     for attempt in (1, 2):
         try:
-            r = subprocess.run(cmd, cwd=ROOT, env=env, text=True,
+            r = subprocess.run(cmd, cwd=cwd or ROOT, env=env, text=True,
                                input=prompt,      # v8.1.18: never argv
                                capture_output=True, timeout=timeout)
         except TimeoutExpired:
@@ -2876,7 +2952,10 @@ def auto_gate(st: dict, name: str) -> bool:
 
 
 STALL_MIN = re.compile(r"stall_min\s*[:=]\s*(\d+)", re.I)
-STALL_WRITES = re.compile(r"writes\s*[:=]\s*([^\n]+)", re.I)
+# preview.3 live: the documented one-line Profile (`kill_on: X`;
+# `stall_min: 5`; `writes: a, b`.) read `X`; `stall_min: 5`;` as the kill
+# string, so it never matched. A field ends at `;` or the line's end.
+STALL_WRITES = re.compile(r"writes\s*[:=]\s*([^\n;]+)", re.I)
 
 
 def stall_profile(profile: str):
@@ -2884,14 +2963,15 @@ def stall_profile(profile: str):
     m = STALL_MIN.search(profile)
     stall_min = int(m.group(1)) if m else None
     w = STALL_WRITES.search(profile)
-    paths = [x.strip(" `'\"") for x in w.group(1).split(",")] if w else []
+    paths = [x.strip(" `'\"").rstrip(" `'\".")
+             for x in w.group(1).split(",")] if w else []
     return stall_min, [x for x in paths if x]
 
 
 DEADLINE_MIN = re.compile(r"(\d+(?:\.\d+)?)\s*min", re.I)
 
 
-KILL_ON = re.compile(r"kill_on\s*[:=]\s*(.+)", re.I)
+KILL_ON = re.compile(r"kill_on\s*[:=]\s*([^\n;]+)", re.I)
 
 
 def kill_signatures(profile: str) -> list:
@@ -3466,7 +3546,7 @@ def phase_contract_review(cfg: dict, st: dict) -> None:
                         "`## Contract` block), Plan.md, Goal.md, Findings.md "
                         "and the Architecture Overview. Audit per your "
                         "instructions; write Evaluation.md and "
-                        "verdict.json.")
+                        "verdict.json.", point="contract")
                 # v8.1: fail-CLOSED. A missing or corrupt verdict from a
                 # safety pre-gate used to default to "OK", which silently
                 # passed the gate whenever the Evaluator crashed or wrote
@@ -3658,7 +3738,8 @@ def criteria_at_resume(cfg: dict, st: dict) -> None:
     st["criteria"] = new
 
 
-def evaluator_verdict(st: dict, prompt: str, tier: str = "") -> None:
+def evaluator_verdict(st: dict, prompt: str, tier: str = "",
+                      point: str = "") -> None:
     """Dispatch an Evaluator session whose contract is to write
     verdict.json, and re-dispatch ONCE if a LIVE session came back
     without one.
@@ -3671,6 +3752,10 @@ def evaluator_verdict(st: dict, prompt: str, tier: str = "") -> None:
     session is NOT retried here a third time: claude() already did its
     two, and session_died says so.
     """
+    members = panel_models() if point in PANEL_POINTS else []
+    if members:                                             # preview.3
+        panel_verdict(st, prompt, point, members)
+        return
     if VERDICT.exists():
         VERDICT.unlink()                  # never read a stale verdict
     before = tree_snapshot()
@@ -3685,6 +3770,383 @@ def evaluator_verdict(st: dict, prompt: str, tier: str = "") -> None:
                  "time: a missing verdict is read as ESCALATE and wakes a "
                  "human.", tier=tier)
     restore_tree(before, "evaluator")
+
+
+PANEL_NOTE = {
+    "block": (
+        "\n\nYou are one of {n} reviewers on a panel. You will not see the "
+        "others and they will not see you. Your verdict BLOCKS only "
+        "through `blockers` in verdict.json, each with evidence the "
+        "driver re-checks in this tree: "
+        '{{"claim": "...", "quote": {{"file": "<path in this tree>", '
+        '"text": "<exact text in it, 8+ characters>"}}}} or '
+        '{{"claim": "...", "cmd": "<a read-only command, under 120 s>", '
+        '"expect": "<text its output contains>"}}. A concern you cannot '
+        "back this way still goes in Evaluation.md and `reason`: it "
+        "reaches the Planner as advice and the user in the final "
+        "evaluation, but it does not block."),
+    "declaration": (
+        "\n\nYou are one of {n} reviewers on a panel, blind to the "
+        "others. The majority decides; a dissent is written into the "
+        "user's final evaluation, so give your reason in one paragraph."),
+    "conclusion": (
+        "\n\nYou are one of {n} reviewers on a panel, blind to the "
+        "others. Every member's audit is shown to the user side by "
+        "side."),
+}
+
+
+def make_snapshot(tree: str, i: int):
+    """A detached worktree holding the tree as the next commit would
+    record it, plus copies of the ignored files (symlinks above
+    PANEL_COPY_MAX, and `logs/` always, so denials and shell-write logs
+    land where the driver reads them). None when git cannot make one --
+    that member abstains."""
+    if not tree:
+        return None
+    base = Path(tempfile.mkdtemp(prefix=f"cdd-panel-{os.getpid()}-{i}-"))
+    path = base / "tree"
+    q = shlex.quote(str(path))
+    if sh(f"git worktree add --detach --no-checkout {q} HEAD").returncode:
+        shutil.rmtree(base, ignore_errors=True)
+        return None
+    for c in (f"git read-tree {tree}", "git checkout-index -a -f"):
+        r = subprocess.run(c, shell=True, cwd=path, text=True,
+                           capture_output=True)
+        if r.returncode:
+            drop_snapshot(path)
+            return None
+    ign = sh("git ls-files --others --ignored --exclude-standard "
+             "--directory -z").stdout.split("\0")
+    for rel in (x.rstrip("/") for x in ign if x.strip("/")):
+        if rel == "logs" or rel.startswith((".git/", "logs/")) \
+                or "__pycache__" in rel:
+            continue
+        src, dst = ROOT / rel, path / rel
+        if dst.exists() or dst.is_symlink():
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        du = subprocess.run(["du", "-sb", str(src)], text=True,
+                            capture_output=True).stdout.split()
+        size = int(du[0]) if du and du[0].isdigit() else PANEL_COPY_MAX + 1
+        try:
+            if size > PANEL_COPY_MAX:
+                dst.symlink_to(src)
+            elif src.is_dir() and not src.is_symlink():
+                shutil.copytree(src, dst, symlinks=True)
+            else:
+                shutil.copy2(src, dst, follow_symlinks=False)
+        except OSError:
+            pass
+    (ROOT / "logs").mkdir(exist_ok=True)
+    if not (path / "logs").exists():
+        (path / "logs").symlink_to(ROOT / "logs")
+    return path
+
+
+def drop_stale_snapshots() -> None:
+    """Remove the snapshots of a panel whose driver is gone (killed or
+    crashed mid-review: the toy's interrupted third review left three
+    registered worktrees in /tmp). A live driver's are kept -- another
+    worktree of this repository may be running its own panel."""
+    for ln in sh("git worktree list --porcelain").stdout.splitlines():
+        m = re.match(r"worktree (.*/cdd-panel-(\d+)-\d+-[^/]+/tree)$", ln)
+        if not m:
+            continue
+        try:
+            os.kill(int(m.group(2)), 0)
+            continue                               # its driver is alive
+        except ProcessLookupError:
+            pass
+        except OSError:
+            continue
+        drop_snapshot(Path(m.group(1)))
+
+
+def drop_snapshot(path) -> None:
+    if path is None:
+        return
+    sh(f"git worktree remove --force {shlex.quote(str(path))}")
+    shutil.rmtree(Path(path).parent, ignore_errors=True)
+    sh("git worktree prune")
+
+
+def verify_blocker(b, tree, reviewed=()) -> str:
+    """"" when the driver reproduced a blocker's evidence in `tree`,
+    else why not. A quote must be in the file; a command must pass the
+    hook as the Evaluator and print `expect` within PANEL_CMD_TIMEOUT."""
+    if not isinstance(b, dict):
+        return "not an object"
+    norm = lambda t: " ".join(str(t).split())
+    q = b.get("quote")
+    if isinstance(q, dict):
+        rel, text = str(q.get("file", "")), norm(q.get("text", ""))
+        f = (Path(tree) / rel).resolve()
+        if len(text) < 8:
+            return "quote shorter than 8 characters"
+        if rel.lstrip("./") in reviewed:
+            return (f"a quote of {rel}, the text under review, shows its "
+                    f"wording, not a defect")
+        if not rel or not (str(f).startswith(str(Path(tree).resolve()))
+                           or str(f).startswith(str(ROOT.resolve()))):
+            return f"quote file {rel!r} is outside the tree"
+        try:
+            body = norm(f.read_text(errors="ignore"))
+        except OSError:
+            return f"quote file {rel!r} does not exist"
+        return "" if text in body else f"quote not found in {rel}"
+    cmd, expect = b.get("cmd"), norm(b.get("expect", ""))
+    if not isinstance(cmd, str) or not cmd.strip() or not expect:
+        return "no quote, and no cmd with an expect"
+    hook = Path(tree) / ".claude" / "hooks" / "enforce_authority.py"
+    env = {**os.environ, "CDD_ROLE": "evaluator",
+           "CLAUDE_PROJECT_DIR": str(tree)}
+    h = subprocess.run([sys.executable, str(hook)], input=json.dumps(
+        {"tool_name": "Bash", "tool_input": {"command": cmd}}),
+        text=True, capture_output=True, env=env, cwd=tree)
+    if h.returncode == 2:
+        return "the hook denies the command"
+    try:
+        r = subprocess.run(["bash", "-c", cmd], cwd=tree, env=env,
+                           text=True, capture_output=True,
+                           timeout=PANEL_CMD_TIMEOUT)
+    except TimeoutExpired:
+        return f"the command ran past {PANEL_CMD_TIMEOUT} s"
+    return "" if expect in norm(r.stdout + r.stderr) else \
+        "the command's output does not contain `expect`"
+
+
+def panel_combine(point: str, members: list) -> tuple:
+    """(verdict dict, Panel section text, split?) from the members'
+    results [{model, verdict, evaluation, checked}], by the rule for
+    `point`. Pure: the driver's whole judgement of a panel is here."""
+    valid = [m for m in members if isinstance(m.get("verdict"), dict)]
+    lines = [f"- {m['model']}: " + (str(m['verdict'].get('verdict'))
+                                    if m in valid else "no verdict (abstains)")
+             for m in members]
+    if len(valid) < 2:
+        if not valid:
+            return None, "\n".join(lines + ["- no member wrote a verdict"]), False
+        v = dict(valid[0]["verdict"])
+        note = (f"panel degraded to one member ({valid[0]['model']}): "
+                f"{len(members) - 1} abstained")
+        v["reason"] = f"[{note}] " + str(v.get("reason", ""))
+        return v, "\n".join(lines + [f"- {note}"]), False
+    words = [str(m["verdict"].get("verdict", "")).upper() for m in valid]
+    split = len(set(words)) > 1
+    if point in PANEL_PASS:
+        ok_word = PANEL_PASS[point]
+        blocking, advice = [], []
+        for m in valid:
+            good = [c for c, why in m["checked"] if not why]
+            bad = [(c, why) for c, why in m["checked"] if why]
+            w = str(m["verdict"].get("verdict", "")).upper()
+            if good:
+                blocking.append((m, w if w != ok_word else "", good))
+            elif w != ok_word:
+                advice.append(f"{m['model']}: {w} without verified evidence "
+                              f"-- {' '.join(str(m['verdict'].get('reason', '')).split())[:240]}")
+            for c, why in bad:
+                lines.append(f"  - {m['model']} blocker NOT verified ({why}): "
+                             f"{str(c.get('claim', ''))[:200]}")
+        carry = [a[:300] for a in advice]
+        if blocking:
+            sev = [w for _m, w, _g in blocking if w in PANEL_SEVERITY]
+            word = min(sev, key=PANEL_SEVERITY.index) if sev else \
+                ("RETRY" if point == "first_green" else "REVISE")
+            claims = [f"{m['model']}: {c.get('claim', '')}"
+                      for m, _w, good in blocking for c in good]
+            v = {"verdict": word,
+                 "reason": "panel -- verified blocker(s): "
+                           + " | ".join(claims),
+                 "evidence": [str(c) for _m, _w, good in blocking
+                              for c in good][:20],
+                 "issues": claims + [f"advisory: {a}" for a in advice],
+                 "carry": carry}
+        else:
+            v = {"verdict": ok_word,
+                 "reason": "panel -- no verified blocker"
+                           + (f"; advisory: {' | '.join(advice)}"
+                              if advice else ""),
+                 "evidence": [e for m in valid
+                              for e in m["verdict"].get("evidence") or []][:20],
+                 "issues": [f"advisory: {a}" for a in advice],
+                 "carry": carry}
+        lines.append(f"- combined: {v['verdict']} ({len(blocking)} member(s) "
+                     f"with verified evidence)")
+        return v, "\n".join(lines), split
+    if point == "declaration":
+        yes = [m for m in valid
+               if str(m["verdict"].get("verdict", "")).upper() == "CONFIRM"]
+        no = [m for m in valid if m not in yes]
+        ok = len(yes) * 2 > len(valid)
+        major, minor = (yes, no) if ok else (no, yes)
+        reason = (f"panel {len(yes)}/{len(valid)} CONFIRM"
+                  + (" (a tie is not a confirmation)"
+                     if len(yes) * 2 == len(valid) else "") + ". "
+                  + (f"Dissent -- " + "; ".join(
+                      f"{m['model']}: {' '.join(str(m['verdict'].get('reason', '')).split())[:300]}"
+                      for m in minor) + ". " if minor else "")
+                  + "Majority: " + " ".join(
+                      str(major[0]["verdict"].get("reason", "")).split()))
+        lines.append(f"- combined: {'CONFIRM' if ok else 'REJECT'}")
+        return {"verdict": "CONFIRM" if ok else "REJECT",
+                "reason": reason}, "\n".join(lines), split
+    # conclusion: the first member's answer, every member's audit shown
+    v = dict(valid[0]["verdict"])
+    v["conclusion_audit"] = " ".join(
+        f"[{m['model']}] {' '.join(str(m['verdict'].get('conclusion_audit', '(none)')).split())}"
+        for m in valid)
+    seen, samples = set(), []
+    for m in valid:
+        for x in (m["verdict"].get("samples") or [])[:3 if m is valid[0] else 1]:
+            if isinstance(x, dict) and x.get("path") not in seen:
+                seen.add(x.get("path"))
+                samples.append(x)
+    v["samples"] = samples
+    # preview.3 live: three blind answers never match word for word, so
+    # comparing their text marked every conclusion "split". Each answer is
+    # shown; split means only that the verdict words differ.
+    lines += [f"- answer [{m['model']}]: "
+              f"{' '.join(str(m['verdict'].get('answer', '')).split())[:300]}"
+              for m in valid]
+    lines.append("- combined: the first member's answer; every audit shown")
+    return v, "\n".join(lines), split
+
+
+def panel_verdict(st: dict, prompt: str, point: str, members: list) -> None:
+    """Run the panel for one decision and leave ONE verdict.json and one
+    Evaluation.md in the tree, so every caller reads it as before."""
+    import threading
+    VERDICT.unlink(missing_ok=True)
+    drop_stale_snapshots()
+    tree = tree_snapshot()
+    kind = "block" if point in PANEL_PASS else point
+    note = PANEL_NOTE[kind].format(n=len(members))
+    snaps = [make_snapshot(tree, i) for i in range(len(members))]
+    denials_before = denials_seen()
+    base = st.get("spent_usd", 0.0)
+    results = [{"model": m, "verdict": None, "evaluation": "",
+                "checked": [], "sub": None} for m in members]
+    event("panel", detail=f"{point}: {len(members)} evaluators in parallel "
+                          f"-- {', '.join(members)}")
+
+    def run(i):
+        snap, res = snaps[i], results[i]
+        if snap is None:
+            return
+        sub = {"kind": st.get("kind"), "spent_usd": base,
+               "panel_file": str(ROOT / "logs" / f"panel-{i}-state.json")}
+        res["sub"] = sub
+        vpath = snap / "verdict.json"
+        claude(sub, "evaluator", prompt + note, panel_model=members[i],
+               cwd=snap)
+        if not vpath.exists() and not sub.get("session_died"):
+            claude(sub, "evaluator", prompt + note + "\n\nYour previous "
+                   "session ended WITHOUT writing verdict.json. Write "
+                   "Evaluation.md and verdict.json this time.",
+                   panel_model=members[i], cwd=snap)
+        v = load(vpath, None)
+        res["verdict"] = v if isinstance(v, dict) else None
+        ev = snap / "Evaluation.md"
+        res["evaluation"] = ev.read_text(errors="ignore") if ev.exists() else ""
+        if res["verdict"] and kind == "block":
+            res["checked"] = [
+                (b, verify_blocker(b, snap, PANEL_REVIEWED.get(point, ())))
+                for b in (res["verdict"].get("blockers") or [])[:10]]
+        if res["verdict"] is not None:          # for the record and retro
+            d = ROOT / "logs" / "panel"
+            d.mkdir(parents=True, exist_ok=True)
+            save(d / f"{re.sub(r'[^0-9]', '', now())[:14]}-{point}-"
+                     f"{re.sub(r'[^A-Za-z0-9.-]', '_', members[i])}.json",
+                 {**res["verdict"], "checked": [
+                     why or "verified" for _b, why in res["checked"]]})
+
+    threads = [threading.Thread(target=run, args=(i,))
+               for i in range(len(members))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    for res in results:                       # one bill, on the caller
+        sub = res.pop("sub")
+        if not sub:
+            continue
+        st["spent_usd"] = round(st.get("spent_usd", 0.0)
+                                + sub.get("spent_usd", base) - base, 4)
+        for k, r in (sub.get("roles") or {}).items():
+            tot = st.setdefault("roles", {}).setdefault(
+                k, {"sessions": 0, "minutes": 0.0, "usd": 0.0})
+            for f in ("sessions", "minutes", "usd"):
+                tot[f] = round(tot[f] + r.get(f, 0), 4)
+        Path(sub["panel_file"]).unlink(missing_ok=True)
+    for snap in snaps:
+        drop_snapshot(snap)
+    new_denials = denial_records()[denials_before:]
+    if new_denials:
+        event("hook_denials", detail=f"evaluator panel: {len(new_denials)} "
+              "authority denial(s) -- " + "; ".join(
+                  " | ".join(f for f in ln.split("\t")[2:5] if f)[:240]
+                  for ln in new_denials))
+    st["session_died"] = all(r["verdict"] is None for r in results)
+    v, panel_text, split = panel_combine(point, results)
+    if kind == "block":
+        # A gate concern ends an experiment; on a panel it counts only
+        # when most members raised one, else it is advice like any
+        # other unbacked concern.
+        raised = [r for r in results
+                  if any(GATE_CONCERN.match(l)
+                         for l in r["evaluation"].splitlines())]
+        if raised and len(raised) * 2 <= len(results):
+            for r in raised:
+                r["evaluation"] = "\n".join(
+                    GATE_CONCERN.sub(lambda m: f"- {m.group(1).lower()} "
+                                     f"(advisory, minority): {m.group(2)}", l)
+                    for l in r["evaluation"].splitlines())
+    body = [f"# Evaluation -- panel of {len(members)} ({point})", "",
+            "## Panel", panel_text, ""]
+    for r in results:
+        body += [f"## {r['model']}", "",
+                 r["evaluation"].strip() or "(no Evaluation.md)", ""]
+    (ROOT / "Evaluation.md").write_text("\n".join(body))
+    if v is not None:
+        save(VERDICT, v)
+    rec = {"ts": now(), "point": point, "split": split,
+           "members": {r["model"]: (r["verdict"] or {}).get("verdict")
+                       for r in results},
+           "combined": (v or {}).get("verdict")}
+    with (ROOT / PANEL_LOG).open("a") as f:
+        f.write(json.dumps(rec) + "\n")
+    event("panel_done", detail=f"{point}: " + ", ".join(
+        f"{k.split(':')[-1]} {w}" for k, w in rec["members"].items())
+        + f" -> {rec['combined']}" + (" (split)" if split else ""))
+    save(state_file(st), st)
+
+
+
+def milestone_ticket(cfg: dict, plan_text: str, todo: list, tid: str,
+                     body: str) -> bool:
+    """Is this ticket a milestone, audited now under `milestone`
+    cadence (preview.3, P1)?"""
+    if field(body, "Audit").strip().lower() == "required" \
+            or field(body, "Trial").strip():
+        return True
+    if any(o == tid for owners in criterion_owners(cfg, plan_text)
+           for o, _b in owners):
+        return True
+    nxt = todo[1] if len(todo) > 1 and todo[0][0] == tid else None
+    return bool(nxt and field(nxt[2], "Trial").strip())
+
+
+def unaudited_text(st: dict) -> str:
+    """What a milestone audit must also cover."""
+    u = st.get("unaudited") or []
+    if not u:
+        return ""
+    return (f" Committed since `{u[0]['base'][:12]}` without their own "
+            f"audit: {', '.join(x['ticket'] for x in u)} -- audit them "
+            f"too: `git diff {u[0]['base'][:12]}` shows them and this "
+            f"ticket together.")
 
 
 def adjudicate_stop(st: dict, tid: str, tail: str, cap: int = 0,
@@ -4129,7 +4591,7 @@ def phase_iterate(cfg: dict, st: dict) -> None:
                                   if crit_key(r) in regressed]}
                 event("regression", detail=", ".join(regressed))
             else:
-                cadence = cfg.get("evaluation_cadence", "per-iteration")
+                cadence = cfg.get("evaluation_cadence", "milestone")
                 # v8.1.6: `final-pass` no longer defers the audit of a
                 # criterion that just went green. The moment a criterion
                 # first reads green is the moment provenance is worth
@@ -4152,8 +4614,21 @@ def phase_iterate(cfg: dict, st: dict) -> None:
                 # and first green / final pass are still never deferred
                 # (journal/from-opd-pipe-retro-20261025.md, problem 6).
                 auto = bool(field(body, "Trial").strip()) and wrote_nothing
-                if (cadence == "final-pass" or deferred or auto) \
+                # preview.3 (P1): `milestone`, the new default, audits a
+                # ticket only where an error starts to cost -- it ran a
+                # trial or writes a criterion's evidence, the NEXT ticket
+                # launches a trial, or the Planner wrote `Audit:
+                # required` -- and the milestone audit covers every
+                # ticket deferred since the last one. twaiOcrV2's first
+                # experiment: a 7-minute audit after each 2-minute
+                # ticket, setup and library code alike.
+                later = not milestone_ticket(cfg, plan_text, todo, tid, body)
+                if (cadence == "final-pass" or deferred or auto
+                        or (cadence == "milestone" and later)) \
                         and len(todo) > 1 and not first_green:
+                    st.setdefault("unaudited", []).append(
+                        {"ticket": tid, "base": sh("git rev-parse HEAD")
+                         .stdout.strip()})
                     # v8.1: "deferred" no longer means unchecked. The
                     # deterministic gate above ran, the Generator's own
                     # TDD ran, and a regression would have blocked here.
@@ -4173,6 +4648,7 @@ def phase_iterate(cfg: dict, st: dict) -> None:
                            "`git diff HEAD`. You MUST execute, not just "
                            "read: run the tests and the Run Command and "
                            "paste their real output as evidence."
+                           + unaudited_text(st)
                            + (f" These criteria went green for the FIRST "
                               f"time in this iteration: "
                               f"{', '.join(first_green)} -- prove each "
@@ -4182,7 +4658,8 @@ def phase_iterate(cfg: dict, st: dict) -> None:
                               f"output path." if first_green else "")
                            + carry_text(st, audit=True)
                            + " Write Evaluation.md and verdict.json.",
-                        tier="" if first_green else "audit")
+                        tier="" if first_green else "audit",
+                        point="first_green" if first_green else "")
                     # v8.1.13: name which of the two it was. Both dead
                     # sessions and a live session that wrote no verdict
                     # arrive here, and they need different human moves:
@@ -4197,6 +4674,8 @@ def phase_iterate(cfg: dict, st: dict) -> None:
                                    if st.get("session_died")
                                    else "missing verdict.json")})
                     absorb_carry(st, v, tid)
+                    if v.get("verdict") == "PASS":
+                        st["unaudited"] = []
             # v8.1.6: a Generator that changed nothing, TWICE, is a
             # protocol failure and not a retryable one. Attempt 1 is
             # forgiven -- attempt 2 carries the verdict it never saw, so
@@ -4671,8 +5150,8 @@ def find_loop() -> Path:
     lines = sh("git worktree list --porcelain").stdout.splitlines()
     found = [Path(ln.split(" ", 1)[1]) for ln in lines
              if ln.startswith("worktree ")]
-    found = [w for w in found
-             if w != ROOT and ((w / "goal-state.json").exists()
+    found = [w for w in found if "cdd-panel-" not in str(w)   # preview.3
+             and w != ROOT and ((w / "goal-state.json").exists()
                                or (w / "loop-state.json").exists())]
     if len(found) > 1:
         die("More than one worktree has a goal running:\n  "
@@ -5458,7 +5937,8 @@ def phase_declaration(g: dict, gs: dict) -> bool:
             f"that no experiment within what is left could plausibly reach "
             f"the goal. REJECT otherwise, saying what an experiment would "
             f"have to show. Write Evaluation.md and verdict.json "
-            f'{{"verdict": "CONFIRM" | "REJECT", "reason": "..."}}.')
+            f'{{"verdict": "CONFIRM" | "REJECT", "reason": "..."}}.',
+        point="declaration")
     v = load(VERDICT, {}) or {}
     ok = v.get("verdict") == "CONFIRM"
     reason = str(v.get("reason", "no usable verdict.json"))
@@ -5494,6 +5974,11 @@ def begin_experiment(g: dict, gs: dict) -> dict:
     caps = {"max_usd": round(b.get("max_usd", 0) - gs["spent_usd"], 2)}
     if is_number(b.get("max_gpu_hours")):
         caps["max_gpu_hours"] = round(b["max_gpu_hours"] - gs["gpu_hours"], 3)
+    # preview.3, found by the toy's panel goal review: Goal.md's
+    # max_iterations -- which `check` asks for when a role runs on an
+    # unmetered CLI -- was read nowhere. It caps every experiment.
+    if is_number(b.get("max_iterations")):
+        caps["max_iterations"] = b["max_iterations"]
     gs["caps"] = caps
     m = re.search(r"^" + re.escape(DIRECTION_HEADING)
                   + r"[ \t]*\n(.*?)(?=^## |\Z)",
@@ -5768,6 +6253,16 @@ def write_goal_packet(g: dict, gs: dict, v: dict) -> Path:
             f"{'confirmed' if d['confirmed'] else 'rejected'}: "
             f"{' '.join(d['reason'].split())[:300]}"
             for d in gs["declarations"]]
+    splits = [r for r in (json.loads(l) for l in (ROOT / PANEL_LOG)
+                          .read_text().splitlines() if l.strip())
+              if r.get("ts", "") >= gs.get("started", "") and r.get("split")] \
+        if (ROOT / PANEL_LOG).exists() else []
+    if splits:                                              # preview.3
+        out += ["", "Where the panel of evaluators disagreed (the reasons "
+                    "are in each record's Evaluation):"] + [
+            f"- {r['ts']} {r['point']}: " + ", ".join(
+                f"{k} {w}" for k, w in r["members"].items())
+            + f" -> {r['combined']}" for r in splits[-8:]]
     out += ["", "## Spend and time",
             f"- ${gs['spent_usd']:.2f} of max_usd {b.get('max_usd')} · "
             f"{gs['gpu_hours']:.2f} GPU-h"
@@ -5803,7 +6298,7 @@ def finish_goal(g: dict, gs: dict, decision: str, reason: str) -> None:
             f"the human-effort budget, most informative first. Write "
             f'Evaluation.md and verdict.json {{"verdict": "REPORTED", '
             f'"answer": "...", "conclusion_audit": "...", "samples": '
-            f'[{{"path": "...", "why": "..."}}]}}.')
+            f'[{{"path": "...", "why": "..."}}]}}.', point="conclusion")
     v = load(VERDICT, {}) or {}
     packet = write_goal_packet(g, gs, v)
     keep_raw(raw, ["Evaluation.md"], {"Evaluation.md": "goal-evaluation.md"})
@@ -5955,7 +6450,7 @@ def phase_review_goal(argv: list) -> None:
             "triggers; a budget that cannot buy one experiment. Write "
             "Evaluation.md and verdict.json {\"verdict\": \"OK\" | "
             "\"REVISE\", \"issues\": [\"one line each, with the "
-            "fix\"]}.")
+            "fix\"]}.", point="goal")
     v = load(VERDICT, {}) or {}
     ev = ROOT / "Evaluation.md"
     if ev.exists():

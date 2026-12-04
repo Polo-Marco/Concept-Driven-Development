@@ -4426,6 +4426,16 @@ class TestDriverDecidesStall(DriverCase):
             "stall_min: 30"), ["CUDA error", "Traceback", "nan_loss"])
         self.assertEqual(loop.kill_signatures("stall_min: 30"), [])
 
+    def test_the_documented_one_line_profile_parses(self):
+        """preview.3 live (agy's verified contract blocker): the form
+        task-ticket-format.md shows read `X`; `stall_min: 5`;` as the
+        kill string, and the last write path kept its "`."."""
+        line = ("`kill_on: SWEEP-FATAL`; `stall_min: 5`; "
+                "`writes: results/trial.json, results/sweep.json`.")
+        self.assertEqual(loop.kill_signatures(line), ["SWEEP-FATAL"])
+        self.assertEqual(loop.stall_profile(line),
+                         (5, ["results/trial.json", "results/sweep.json"]))
+
     def test_the_driver_raises_a_stall_the_monitor_missed(self):
         """The trial log stopped 3 h ago, stall_min is 30, the Monitor
         says HEALTHY: the driver kills, and names its own clock."""
@@ -8259,6 +8269,16 @@ class TestPreviewContracts(DriverCase):
         self.assertEqual(cfg["budgets"]["max_usd"], 12.5)
         self.assertEqual(cfg["models"]["planner"], "claude-sonnet-5-5")
 
+    def test_the_goals_max_iterations_caps_each_experiment(self):
+        """preview.3: Goal.md's max_iterations was read nowhere."""
+        self.write_goal(budgets={"max_usd": 50, "max_iterations": 30})
+        gs = {"kind": "goal", "spent_usd": 0.0, "gpu_hours": 0.0,
+              "experiments": []}
+        loop.begin_experiment({"budgets": {"max_usd": 10,
+                                           "max_iterations": 7}}, gs)
+        self.assertEqual(gs["caps"]["max_iterations"], 7)
+        self.assertEqual(loop.experiment_cfg()["budgets"]["max_iterations"], 7)
+
     def test_a1_the_planner_may_not_edit_the_direction(self):
         self.assertEqual(TestHook().call("planner", "Write",
                                          {"file_path": "/repo/Concept.md"}),
@@ -8554,8 +8574,48 @@ class TestPreview2Forbid(HookCaller, unittest.TestCase):
                 ("Bash", {"command": "git diff --stat HEAD -- bench"}, A),
                 ("Bash", {"command": "git log --format=%h -- bench"}, A),
                 ("Bash", {"command": "git log -p -- bench"}, D),
-                ("Bash", {"command": "git diff HEAD -- bench"}, D)):
+                ("Bash", {"command": "git diff HEAD -- bench"}, D),
+                ("Grep", {"pattern": "", "glob": "**/Goal.md"}, A),
+                ("Grep", {"pattern": "x", "glob": "*.md", "path": "bench"}, A),
+                ("Grep", {"pattern": "x", "glob": "**/*.py"}, D),
+                ("Grep", {"pattern": "x", "glob": "*.{py,md}"}, D),
+                ("Grep", {"pattern": "", "glob": "**/{Goal.md,Concept.md}"}, A),
+                ("Grep", {"pattern": "x", "glob": "bench/{train,eval}.py"}, D),
+                ("Grep", {"pattern": "x", "glob": "*.{md"}, D),
+                ("Grep", {"pattern": "x", "target_directory": "src"}, A),
+                ("Grep", {"pattern": "x", "where": self.root + "/src/a.py"}, A),
+                ("Grep", {"pattern": "x", "where": self.root + "/bench"}, D),
+                ("Grep", {"pattern": "x", "glob": "*.py", "path": "bench"}, D),
+                ("Read", {"file_path": "journal/traces/s.jsonl"}, D),
+                ("Read", {"file_path": "bench/train.py/x"}, D),
+                ("Grep", {"pattern": "x", "path": self.root}, D),
+                ("Grep", {"pattern": "x", "path": self.root + "/"}, D),
+                ("Bash", {"command": "grep -r lr journal/traces"}, D)):
             self.assertEqual(self.decide(tool, tin), want, f"{tool} {tin}")
+
+    def test_a_search_reads_only_what_is_under_it_and_its_glob_matches(self):
+        """The preview.3 panel toy: a Cursor Grep of `.claude` filtered to
+        *.md/*.py was denied for a forbidden .sh under it; one of
+        `.claude/hooks` for `*.py` was denied for bench/train.py."""
+        Path(self.root, "Goal.md").write_text(md_contract("Goal", {
+            "goal": "g", "forbid_read": ["bench/train.py",
+                                         ".claude/driver/t.sh"]}))
+        traces = Path(self.root, "journal", "traces")
+        traces.mkdir(parents=True)
+        (traces / "s.jsonl").write_text("{}")
+        D, A, r = self.DENY, self.ALLOW, self.root
+        for tin, want in (
+                ({"pattern": "x", "file_path": f"{r}/.claude",
+                  "glob": "**/*.{md,py}"}, A),
+                ({"pattern": "x", "file_path": f"{r}/.claude/hooks",
+                  "glob": "*.py"}, A),
+                ({"pattern": "x", "file_path": f"{r}/.claude",
+                  "glob": "*.sh"}, D),
+                ({"pattern": "x", "file_path": f"{r}/.claude"}, D),
+                ({"pattern": "x", "glob": "**/*.jsonl"}, D),   # the traces
+                ({"pattern": "x", "glob": "**/Goal.md"}, A),
+                ({"pattern": "x", "path": "journal", "glob": "*.md"}, A)):
+            self.assertEqual(self.decide("Grep", tin), want, str(tin))
 
     def test_it_binds_every_role(self):
         for role in ("strategist", "planner", "evaluator"):
@@ -8633,6 +8693,297 @@ class TestManifestShipsWhatIsTracked(DriverCase):
         m = loop.load(loop.write_manifest(), {})
         self.assertIn(".claude/hooks/enforce_authority.py", m["files"])
         self.assertNotIn(".claude/scheduled_tasks.lock", m["files"])
+
+
+# ---------- preview.3: milestone audits, a panel of evaluators -------------
+
+class TestPreview3Milestone(DriverCase):
+    """P1: under `milestone` (the new default) a ticket nothing depends on
+    yet is audited at the next milestone, which covers it."""
+
+    def drive(self, plan_text):
+        cfg = self.write_goal(evaluation_cadence="milestone")
+        (self.tmp / "Plan.md").write_text(plan_text)
+        self.results({"metrics": {"acc": 0.5}})
+        loop.git_commit = lambda msg: "abc1234"
+        calls = []
+
+        def fake(_st, role, prompt, *a, **k):
+            calls.append((role, prompt))
+            if role == "evaluator":
+                loop.VERDICT.write_text(json.dumps(
+                    {"verdict": "PASS", "reason": "ok"}))
+            return "STATUS: pass"
+        loop.claude = fake
+        st = {"phase": "iterate", "iteration": 0, "replans": 0,
+              "spent_usd": 0.0, "gpu_hours": 0.0,
+              "criteria_green": ["acc@results/out.json"],
+              "started_epoch": loop.time.time()}
+        loop.phase_iterate(cfg, st)
+        return calls, st
+
+    def audits(self, calls):
+        return [p for r, p in calls if r == "evaluator"
+                and "Mode 2" in p and "FINAL" not in p]
+
+    def test_a_setup_ticket_waits_for_the_milestone_which_covers_it(self):
+        calls, st = self.drive(PLAN)
+        a = self.audits(calls)
+        self.assertEqual(len(a), 1)
+        self.assertIn("Phase 1, Step 2", a[0])
+        self.assertIn("without their own audit: Phase 1, Step 1", a[0])
+        self.assertEqual(st.get("unaudited"), [])
+        self.assertIn("deferred", self.ledger()[0]["reason"])
+
+    def test_audit_required_is_a_milestone(self):
+        plan = PLAN.replace("**Boundary:** src/\n",
+                            "**Boundary:** src/\n**Audit:** required\n", 1)
+        self.assertEqual(len(self.audits(self.drive(plan)[0])), 2)
+
+    def test_the_ticket_before_a_trial_is_a_milestone(self):
+        cfg = self.write_goal()
+        todo = [("A", "a", "### A\n**Boundary:** src/\n"),
+                ("B", "b", "### B\n**Trial:** python3 run.py\n")]
+        self.assertTrue(loop.milestone_ticket(cfg, "", todo, "A", todo[0][2]))
+        todo[1] = ("B", "b", "### B\n**Boundary:** src/\n")
+        self.assertFalse(loop.milestone_ticket(cfg, "", todo, "A", todo[0][2]))
+
+
+def member(model, verdict, checked=(), evaluation=""):
+    return {"model": model, "verdict": verdict, "evaluation": evaluation,
+            "checked": list(checked)}
+
+
+class TestPreview3PanelRules(DriverCase):
+    """P3/P4/P6: the driver's whole judgement of a panel."""
+
+    Q = {"claim": "the bar is wrong", "quote": {"file": "x", "text": "y" * 8}}
+
+    def test_a_verified_blocker_blocks(self):
+        v, _t, split = loop.panel_combine("contract", [
+            member("a", {"verdict": "OK"}),
+            member("b", {"verdict": "REVISE"}, [(self.Q, "")]),
+            member("c", {"verdict": "OK"})])
+        self.assertEqual(v["verdict"], "REVISE")
+        self.assertIn("the bar is wrong", v["reason"])
+        self.assertTrue(split)
+
+    def test_an_unverified_blocker_is_advice(self):
+        v, text, _s = loop.panel_combine("contract", [
+            member("a", {"verdict": "OK"}),
+            member("b", {"verdict": "REVISE", "reason": "I dislike it"},
+                   [(self.Q, "quote not found in x")])])
+        self.assertEqual(v["verdict"], "OK")
+        self.assertIn("I dislike it", v["carry"][0])
+        self.assertIn("NOT verified", text)
+
+    def test_first_green_takes_the_most_severe_verified_word(self):
+        v, _t, _s = loop.panel_combine("first_green", [
+            member("a", {"verdict": "RETRY"}, [(self.Q, "")]),
+            member("b", {"verdict": "REPLAN"}, [(self.Q, "")])])
+        self.assertEqual(v["verdict"], "REPLAN")
+
+    def test_declaration_majority_and_dissent(self):
+        v, _t, split = loop.panel_combine("declaration", [
+            member("a", {"verdict": "CONFIRM", "reason": "carried"}),
+            member("b", {"verdict": "CONFIRM", "reason": "fine"}),
+            member("c", {"verdict": "REJECT", "reason": "negative lr"})])
+        self.assertEqual(v["verdict"], "CONFIRM")
+        self.assertIn("2/3", v["reason"])
+        self.assertIn("c: negative lr", v["reason"])
+        self.assertTrue(split)
+
+    def test_a_tie_is_not_a_confirmation(self):
+        v, _t, _s = loop.panel_combine("declaration", [
+            member("a", {"verdict": "CONFIRM"}),
+            member("b", {"verdict": "REJECT", "reason": "no"})])
+        self.assertEqual(v["verdict"], "REJECT")
+        self.assertIn("tie", v["reason"])
+
+    def test_conclusion_shows_every_audit(self):
+        v, text, split = loop.panel_combine("conclusion", [
+            member("a", {"verdict": "REPORTED", "answer": "yes",
+                         "conclusion_audit": "holds",
+                         "samples": [{"path": "p1"}, {"path": "p2"}]}),
+            member("b", {"verdict": "REPORTED", "answer": "no",
+                         "conclusion_audit": "overclaims",
+                         "samples": [{"path": "p1"}, {"path": "p3"}]})])
+        self.assertEqual(v["answer"], "yes")
+        self.assertIn("[a] holds", v["conclusion_audit"])
+        self.assertIn("[b] overclaims", v["conclusion_audit"])
+        self.assertEqual([x["path"] for x in v["samples"]], ["p1", "p2"])
+        self.assertFalse(split)          # prose never matches; words do
+        self.assertIn("answer [b]: no", text)
+
+    def test_one_valid_member_is_the_old_single_evaluator_disclosed(self):
+        v, _t, _s = loop.panel_combine("contract", [
+            member("a", None), member("b", {"verdict": "REVISE",
+                                            "reason": "r"})])
+        self.assertEqual(v["verdict"], "REVISE")
+        self.assertIn("degraded", v["reason"])
+        self.assertIsNone(loop.panel_combine("contract", [
+            member("a", None), member("b", None)])[0])
+
+
+class TestPreview3Evidence(DriverCase):
+    """P4: the driver re-checks a blocker's evidence itself."""
+
+    def test_a_quote_must_be_in_the_file(self):
+        (self.tmp / "Plan.md").write_text("Deadline: 3 min for 400 pages\n")
+        ok = {"quote": {"file": "Plan.md", "text": "3 min for 400 pages"}}
+        self.assertEqual(loop.verify_blocker(ok, self.tmp), "")
+        bad = {"quote": {"file": "Plan.md", "text": "30 min for 400 pages"}}
+        self.assertIn("not found", loop.verify_blocker(bad, self.tmp))
+        out = {"quote": {"file": "../../etc/passwd", "text": "root:x:0:0"}}
+        self.assertIn("outside", loop.verify_blocker(out, self.tmp))
+
+    def test_a_command_must_reproduce(self):
+        self.assertEqual(loop.verify_blocker(
+            {"cmd": "echo 7 failed", "expect": "7 failed"}, self.tmp), "")
+        self.assertIn("does not contain", loop.verify_blocker(
+            {"cmd": "echo 0 failed", "expect": "7 failed"}, self.tmp))
+        self.assertIn("no quote", loop.verify_blocker(
+            {"claim": "it is wrong"}, self.tmp))
+
+    def test_a_quote_of_the_text_under_review_is_not_evidence(self):
+        (self.tmp / "Goal.md").write_text("lr in the range, unbounded\n")
+        b = {"quote": {"file": "Goal.md", "text": "lr in the range"}}
+        self.assertEqual(loop.verify_blocker(b, self.tmp), "")
+        self.assertIn("under review", loop.verify_blocker(
+            b, self.tmp, loop.PANEL_REVIEWED["goal"]))
+
+    def test_a_command_the_hook_denies_is_not_evidence(self):
+        self.assertIn("hook denies", loop.verify_blocker(
+            {"cmd": "git commit -qm x", "expect": "x"}, self.tmp))
+
+
+class TestPreview3PanelRun(DriverCase):
+    """P2/P5/P6: blind, parallel, each in its own snapshot; one
+    verdict.json comes back; the snapshots are gone."""
+
+    PANEL = ["claude-opus-5-5", "cursor:grok-4.7-high", "agy:gemini-x"]
+
+    def setUp(self):
+        super().setUp()
+        loop.sh("git init -q . && git config user.email t@t && "
+                "git config user.name t")
+        (self.tmp / ".gitignore").write_text("logs/\nresults/\n")
+        (self.tmp / "Plan.md").write_text("the plan\n")
+        loop.sh("git add -A && git commit -qm base")
+        (self.tmp / "Plan.md").write_text("the plan, revised, uncommitted\n")
+        (self.tmp / "results").mkdir()
+        (self.tmp / "results" / "out.json").write_text('{"acc": 0.5}')
+        (self.tmp / ".claude" / "cdd.json").write_text(
+            json.dumps({"models": {"panel": self.PANEL}}))
+
+    def run_panel(self, point, verdicts, prompt="Mode 1 -- review"):
+        seen = []
+
+        def fake(st, role, prompt, *a, panel_model="", cwd=None, **k):
+            seen.append((panel_model, Path(cwd), prompt))
+            self.assertNotEqual(Path(cwd), self.tmp)
+            # each member sees the uncommitted tree and the ignored files
+            self.assertIn("uncommitted", (Path(cwd) / "Plan.md").read_text())
+            self.assertTrue((Path(cwd) / "results" / "out.json").exists())
+            v = verdicts.get(panel_model)
+            if v is not None:
+                (Path(cwd) / "verdict.json").write_text(json.dumps(v))
+                (Path(cwd) / "Evaluation.md").write_text(
+                    f"review by {panel_model}\n")
+            st["spent_usd"] = st.get("spent_usd", 0.0) + 0.5
+            st.setdefault("roles", {})["evaluator_panel"] = {
+                "sessions": 1, "minutes": 1.0, "usd": 0.5}
+            return ""
+        loop.claude = fake
+        st = {"spent_usd": 1.0}
+        loop.evaluator_verdict(st, prompt, point=point)
+        return st, seen
+
+    def test_the_panel_runs_blind_in_snapshots_and_leaves_one_verdict(self):
+        (self.tmp / "baseline.json").write_text('{"lr": 0.5, "name": "b"}')
+        loop.sh("git add baseline.json")
+        q = {"claim": "the plan contradicts baseline", "quote": {
+            "file": "baseline.json", "text": '{"lr": 0.5, "name"'}}
+        st, seen = self.run_panel("contract", {
+            self.PANEL[0]: {"verdict": "OK"},
+            self.PANEL[1]: {"verdict": "REVISE", "blockers": [q]},
+            self.PANEL[2]: {"verdict": "OK"}})
+        self.assertEqual(sorted(m for m, _c, _p in seen), sorted(self.PANEL))
+        self.assertEqual(len({c for _m, c, _p in seen}), 3)
+        self.assertIn("one of 3 reviewers", seen[0][2])
+        v = json.loads(loop.VERDICT.read_text())
+        self.assertEqual(v["verdict"], "REVISE")
+        ev = (self.tmp / "Evaluation.md").read_text()
+        for m in self.PANEL:
+            self.assertIn(f"review by {m}", ev)
+        self.assertAlmostEqual(st["spent_usd"], 2.5)
+        self.assertEqual(st["roles"]["evaluator_panel"]["sessions"], 3)
+        self.assertEqual(len(loop.sh("git worktree list").stdout
+                             .strip().splitlines()), 1)
+        self.assertFalse(any(c.exists() for _m, c, _p in seen))
+        log = (self.tmp / loop.PANEL_LOG).read_text().splitlines()
+        self.assertTrue(json.loads(log[-1])["split"])
+
+    def test_a_minority_gate_concern_is_advice(self):
+        def ev(m):
+            return ("- CRITERIA CONCERN: the bar is weak\n"
+                    if m == self.PANEL[0] else "fine\n")
+        def fake(st, role, prompt, *a, panel_model="", cwd=None, **k):
+            (Path(cwd) / "verdict.json").write_text('{"verdict": "OK"}')
+            (Path(cwd) / "Evaluation.md").write_text(ev(panel_model))
+            return ""
+        loop.claude = fake
+        loop.evaluator_verdict({"spent_usd": 0.0}, "Mode 1", point="contract")
+        self.assertEqual(loop.gate_concerns(), [])
+        self.assertIn("advisory, minority",
+                      (self.tmp / "Evaluation.md").read_text())
+
+    def test_no_panel_point_or_no_panel_is_the_single_evaluator(self):
+        calls = []
+
+        def fake(st, role, prompt, *a, **k):
+            calls.append(k.get("panel_model", ""))
+            loop.VERDICT.write_text('{"verdict": "PASS"}')
+            return ""
+        loop.claude = fake
+        loop.evaluator_verdict({}, "Mode 2", tier="audit")     # not a point
+        self.assertEqual(calls, [""])
+        (self.tmp / ".claude" / "cdd.json").write_text(
+            json.dumps({"models": {"panel": ["claude-opus-5-5"]}}))
+        loop.evaluator_verdict({}, "Mode 1", point="contract")  # one member
+        self.assertEqual(calls, ["", ""])
+
+    def test_a_dead_drivers_snapshots_are_removed_a_live_ones_kept(self):
+        loop.sh("git add -A && git commit -qm two")
+        dead = Path(tempfile.mkdtemp(prefix="cdd-panel-999999-0-")) / "tree"
+        live = Path(tempfile.mkdtemp(
+            prefix=f"cdd-panel-{os.getpid()}-1-")) / "tree"
+        for p in (dead, live):
+            loop.sh(f"git worktree add -q --detach {p} HEAD")
+        loop.drop_stale_snapshots()
+        listed = loop.sh("git worktree list").stdout
+        self.assertNotIn(str(dead), listed)
+        self.assertIn(str(live), listed)
+        loop.drop_snapshot(live)
+
+    def test_a_panel_is_validated(self):
+        self.assertIn("two or more", loop.panel_problem({"panel": ["x"]}))
+        self.assertIn("alias", loop.panel_problem(
+            {"panel": ["claude-opus-5-5", "cursor:auto"]}))
+        self.assertEqual(loop.panel_problem(
+            {"panel": ["claude-opus-5-5", "cursor:grok-4.7-high"]}), "")
+
+
+class TestPreview3AgyEffort(unittest.TestCase):
+    """An agy model ID that names its effort gets no --effort flag."""
+
+    def test_the_id_wins(self):
+        cmd, _ = loop.other_cli("agy", "gemini-4-hydrogen-high", "medium",
+                                "evaluator", "p")
+        self.assertNotIn("--effort", cmd)
+        cmd, _ = loop.other_cli("agy", "gemini-pro-orchestrator", "medium",
+                                "evaluator", "p")
+        self.assertEqual(cmd[cmd.index("--effort") + 1], "medium")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2 if "-v" in sys.argv else 1,

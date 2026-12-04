@@ -258,15 +258,77 @@ def forbidden_path(token: str, forbid: list, root: str,
             continue
         if t.startswith(root.rstrip("/") + "/"):
             t = t[len(root.rstrip("/")) + 1:]
+        elif t.rstrip("/") == root.rstrip("/"):
+            t = "."              # preview.3: agy's grep_search names the root
         t = t[2:] if t.startswith("./") else t
         if dirs and t in (".", ""):           # the whole tree holds them all
             return forbid[0]
         for f in forbid:
             if t == f or fnmatch.fnmatchcase(t, f) \
                     or fnmatch.fnmatchcase(f, t) \
+                    or t.startswith(f.rstrip("/") + "/") \
                     or (dirs and f.startswith(t.rstrip("/") + "/")):
                 return f
     return ""
+
+
+SEARCH_TEXT_KEYS = ("pattern", "Query", "query", "glob", "output_mode",
+                    "type", "Includes", "regex")
+
+
+def search_paths(args) -> list:
+    """Where a search tool looks: its path argument under any CLI's name
+    for it (preview.3: a Cursor Grep that named a file was read as a
+    whole-tree search), else any argument that is a path."""
+    if not isinstance(args, dict):
+        return []
+    keyed = [str(args[k]) for k in ("path", "SearchPath", "SearchDirectory",
+                                    "target_directory", "directory", "dir")
+             if args.get(k)]
+    return keyed or [x for k, x in args.items() if isinstance(x, str)
+                     and k not in SEARCH_TEXT_KEYS
+                     and x.startswith(("/", "./", "~"))]
+
+
+def files_under(root: str, entry: str, cap: int = 5000) -> list:
+    """The files under a forbid_read entry that is a directory
+    (`journal/traces`), relative to the root, so a glob is tested against
+    what it would actually match there."""
+    base = os.path.join(root, entry)
+    if not os.path.isdir(base):
+        return []
+    out = []
+    for d, _, names in os.walk(base):
+        for n in names:
+            out.append(os.path.relpath(os.path.join(d, n), root))
+            if len(out) >= cap:
+                return out
+    return out
+
+
+def glob_reaches(glob: str, forbid: list) -> bool:
+    """Could a search filtered by `glob` read a forbid_read entry? A
+    brace pattern is assumed to (no expansion here)."""
+    import fnmatch
+
+    def expand(g):                       # `**/{a,b}.md` -> each alternative
+        m = re.search(r"\{([^{}]*)\}", g)
+        if not m:
+            return [g]
+        return [x for alt in m.group(1).split(",")
+                for x in expand(g[:m.start()] + alt + g[m.end():])]
+    parts = [x.strip() for x in re.split(r",(?![^{]*\})", glob) if x.strip()]
+    pats = [x for p in parts for x in expand(p)]
+    if any("{" in p or "}" in p for p in pats):
+        return True                      # unbalanced: assume it reaches
+    for f in forbid:
+        for gl in pats:
+            tail = gl[3:] if gl.startswith("**/") else gl
+            if any(fnmatch.fnmatchcase(c, pat) for c in
+                   (f, os.path.basename(f)) for pat in (gl, tail)) \
+                    or fnmatch.fnmatchcase(gl, f):
+                return True
+    return False
 
 
 def forbid_problem(name: str, args, root: str) -> str:
@@ -292,13 +354,31 @@ def forbid_problem(name: str, args, root: str) -> str:
             return f"Goal.md forbids `{t}` (forbid_text)"
     if not fr:
         return ""
+    # preview.3: the session transcripts hold whatever an earlier session
+    # read -- the toy's panel found the forbidden source in one.
+    fr = fr + ["journal/traces"]
+    if name in ("Grep", "grep_search") and isinstance(args, dict):
+        # preview.3: a search reads a forbidden file only when the file is
+        # under where it looks (no path: the whole tree) AND its glob
+        # matches it. The panel's members were denied for
+        # Grep(glob="**/Goal.md") with no path, and for a `.claude/`
+        # search filtered to *.md because a forbidden .sh sat under it.
+        where = search_paths(args)
+        g = args.get("glob") or args.get("Includes") or ""
+        g = ",".join(map(str, g)) if isinstance(g, list) else str(g).strip()
+        for f in fr:
+            if where and not any(forbidden_path(w, [f], root, dirs=True)
+                                 for w in where):
+                continue
+            if g and not glob_reaches(g, [f] + files_under(root, f)):
+                continue
+            if not where:
+                return (f"Goal.md forbids reading `{f}` (forbid_read), and a "
+                        f"search with no path reads the whole tree: give a "
+                        f"path or a glob that leaves it out")
+            return f"Goal.md forbids reading `{f}` (forbid_read)"
+        return ""
     if name in CONTENT_READ_TOOLS:
-        if name in ("Grep", "grep_search") and isinstance(args, dict) \
-                and not any(args.get(k) for k in ("path", "SearchPath",
-                                                  "SearchDirectory")):
-            return (f"Goal.md forbids reading `{fr[0]}` (forbid_read), and a "
-                    f"search with no path reads the whole tree: give a path "
-                    f"that leaves it out")
         for x in texts:
             hit = forbidden_path(x, fr, root, dirs=True)
             if hit:
@@ -1090,7 +1170,7 @@ def main() -> None:
     if why:
         # the command or path itself (the whole envelope cut at 300
         # characters lost the command in the first live denial)
-        CALL_SUMMARY = f"{raw_name}: " + " ".join(strings_in(raw_args))
+        CALL_SUMMARY = f"{raw_name}: " + json.dumps(raw_args)[:600]
         deny(f"{why}. The user set it in the goal; it binds every "
              f"session.", net="forbid", token=why)
     if tool is None:
