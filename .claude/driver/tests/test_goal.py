@@ -12,55 +12,47 @@ from harness import (
     DriverCase, FINDINGS_START, GoalWorld, HERE, loop, md_contract, member)
 
 
-class TestPreviewGoalChain(GoalWorld):
-    """A5, A3, A2, A7, A8, A12: the chain from a frozen goal to its
-    sign-off, with no human between."""
+class TestGoalChain(GoalWorld):
+    """A frozen goal runs as a chain of experiments to its sign-off,
+    with no human between."""
 
-    def test_a5_experiments_chain_until_the_goal_is_reached(self):
+    def test_experiments_chain_until_the_goal_is_reached(self):
         gs = self.run_goal()
         self.assertEqual([e["outcome"] for e in gs["experiments"]],
                          ["done", "done"])
         self.assertEqual(gs["phase"], "awaiting_signoff")
         self.assertEqual(gs["decision"], "reached")
-        roles = [r for r, _ in self.prompts]
-        self.assertEqual(roles.count("strategist"), 2)
-
-    def test_a4_d3_no_gate_waits_for_a_human(self):
-        self.run_goal()
+        self.assertEqual([r for r, _ in self.prompts].count("strategist"), 2)
         k = self.kinds()
-        self.assertIn("approved", k)
+        self.assertIn("approved", k)                 # no gate waits
         self.assertNotIn("approval_request", k)
-
-    def test_a2_d5_findings_grow_and_the_unknown_is_answered(self):
-        self.run_goal()
+        self.assertEqual(k.count("experiment_done"), 2)   # a digest each
+        self.assertIn("goal_finished", k)
+        # Findings grew; the unknown was answered; experiment 2's "new"
+        # question became U2, then History
         f = loop.findings_read()
         self.assertEqual([i for i, _ in f["known"]], ["K1", "K2"])
-        self.assertIn("U1", [i for i, _ in f["history"]])
         self.assertIn("answered", dict(f["history"])["U1"])
-        # experiment 2 answered "new": its question became U2, then History
         self.assertIn("U2", [i for i, _ in f["history"]])
         self.assertTrue(all("source: " in rest for _, rest in f["known"]))
-
-    def test_a8_each_experiment_keeps_its_own_spec_in_its_record(self):
-        gs = self.run_goal()
+        # each experiment keeps its own spec in its record
         for e in gs["experiments"]:
             raw = self.tmp / "journal" / "raw" / Path(e["record"]).stem
-            for f in ("Experiment.md", "Plan.md", "closeout.md"):
-                self.assertTrue((raw / f).exists(), f"{raw}/{f}")
-        for f in ("Experiment.md", "Plan.md", "loop-state.json"):
-            self.assertFalse((self.tmp / f).exists(), f)
-
-    def test_a7_the_final_evaluation_packet_has_its_five_parts(self):
-        gs = self.run_goal()
+            for name in ("Experiment.md", "Plan.md", "closeout.md"):
+                self.assertTrue((raw / name).exists(), f"{raw}/{name}")
+        for name in ("Experiment.md", "Plan.md", "loop-state.json"):
+            self.assertFalse((self.tmp / name).exists(), name)
+        # the final evaluation has its five parts
         text = (self.tmp / gs["packet"]).read_text()
         for part in ("## Answer", "Conclusion audit (Evaluator): carried by",
                      "## What Findings learned", "Known +2", "- K1: acc in",
-                     "## For you to inspect (human-effort budget: inspect 2 files)",
-                     "`results/e2/out.json`", "## The chain of experiments",
-                     "## Spend and time", "## Sign-off (yours)"):
+                     "## For you to inspect (human-effort budget: inspect 2 "
+                     "files)", "`results/e2/out.json`",
+                     "## The chain of experiments", "## Spend and time",
+                     "## Sign-off (yours)"):
             self.assertIn(part, text)
 
-    def test_a7_d10_signoff_in_your_own_words_closes_the_goal(self):
+    def test_signoff_in_your_own_words_closes_the_goal(self):
         gs = self.run_goal()
         with contextlib.redirect_stderr(io.StringIO()), \
                 self.assertRaises(SystemExit):
@@ -74,16 +66,65 @@ class TestPreviewGoalChain(GoalWorld):
         self.assertFalse(loop.GSTATE.exists())
         self.assertTrue(loop.findings_read()["reviewed"])
 
-    def test_a5_a_digest_is_sent_after_every_experiment(self):
+    def test_every_generator_dispatch_carries_the_constraints(self):
+        loop.GOAL_MD.write_text(md_contract(
+            "Goal", self.goal,
+            "## Constraints\nNever read bench/train.py's source.\n\n"))
         self.run_goal()
-        self.assertEqual(self.kinds().count("experiment_done"), 2)
-        self.assertIn("goal_finished", self.kinds())
+        gen = [p for r, p in self.prompts if r == "generator"]
+        self.assertTrue(gen)
+        self.assertTrue(all("Never read bench/train.py's source." in p
+                            for p in gen))
+
+    def test_the_strategist_is_told_what_an_experiment_costs(self):
+        self.ACC = [0.2, 0.2, 0.5]
+        self.run_goal()
+        second = [p for r, p in self.prompts if r == "strategist"][1]
+        self.assertIn("cost $", second)
+        self.assertIn("cover the whole range in ONE experiment", second)
+
+    def test_a_finding_is_one_line_and_a_big_file_warns(self):
+        f = loop.findings_read()
+        loop.findings_add(f, "known", "word " * 300, "r")
+        self.assertLessEqual(len(f["known"][0][1].split(" — source:")[0]),
+                             loop.FINDING_MAX)
+        self.addCleanup(setattr, loop, "FINDINGS_WARN_WORDS",
+                        loop.FINDINGS_WARN_WORDS)
+        loop.FINDINGS_WARN_WORDS = 10
+        self.run_goal()
+        self.assertIn("core_doc_oversize", self.kinds())
+
+    def test_human_gate_first_plan_waits_then_resumes(self):
+        self.goal["human_gate"] = "first-plan"
+        loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
+        gs = self.run_goal()
+        self.assertEqual(gs["phase"], "experiment")
+        self.assertIn("human_gate", self.kinds())
+        self.assertNotIn("generator", [r for r, _ in self.prompts])
+        with contextlib.redirect_stdout(io.StringIO()):
+            loop.phase_human(["approve"])
+        gs = self.run_goal()
+        self.assertEqual(gs["decision"], "reached")
+        self.assertIn("generator", [r for r, _ in self.prompts])
+
+    def test_human_gate_a_rejected_plan_ends_that_experiment_only(self):
+        self.goal["human_gate"] = "first-plan"
+        loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
+        self.run_goal()
+        with contextlib.redirect_stdout(io.StringIO()):
+            loop.phase_human(["reject", "touches", "production"])
+        gs = self.run_goal()
+        self.assertEqual(gs["experiments"][0]["outcome"], "ended")
+        self.assertIn("rejected the first plan: touches production",
+                      gs["experiments"][0]["reason"])
+        self.assertEqual(gs["decision"], "reached")  # experiment 2 got there
 
 
-class TestPreviewEndings(GoalWorld):
-    """A6, D4, D9, D3: how an experiment and a goal end."""
+class TestEndings(GoalWorld):
+    """How an experiment ends (done, answered, ended) and how a goal
+    does (reached, impossible, unreached, a machine that stops)."""
 
-    def test_d9_a_preregistered_outcome_is_answered_not_failed(self):
+    def test_a_preregistered_outcome_is_answered_not_failed(self):
         self.goal["budgets"]["max_experiments"] = 1
         self.goal.pop("reached")
         loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
@@ -102,9 +143,6 @@ class TestPreviewEndings(GoalWorld):
         self.assertIn("max_experiments", gs["decision_reason"])
 
     def test_the_last_experiment_can_still_answer_the_goal(self):
-        """Found by the T2 toy: the budget ended the goal as impossible
-        before the Strategist could declare what the last experiment
-        showed."""
         self.goal["budgets"]["max_experiments"] = 1
         self.goal.pop("reached")
         loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
@@ -120,7 +158,7 @@ class TestPreviewEndings(GoalWorld):
         self.assertEqual([d["confirmed"] for d in gs["declarations"]], [True])
         self.assertEqual(len(gs["experiments"]), 1)
 
-    def test_a6_d4_impossible_needs_an_evaluator_and_a_rejection_goes_back(self):
+    def test_impossible_needs_an_evaluator_and_a_rejection_goes_back(self):
         self.goal.pop("reached")
         loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
 
@@ -148,7 +186,7 @@ class TestPreviewEndings(GoalWorld):
         self.assertEqual(gs["decision"], "impossible")
         self.assertEqual(len(gs["experiments"]), 1)
 
-    def test_d3_a_criteria_concern_ends_the_experiment_and_is_filed(self):
+    def test_a_criteria_concern_ends_the_experiment_and_is_filed(self):
         self.goal["budgets"]["max_experiments"] = 1
         loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
 
@@ -175,7 +213,7 @@ class TestPreviewEndings(GoalWorld):
         self.assertIn("probe acc before a bar", " ".join(t for _, t in f["open"]))
         self.assertIn("unanswered", dict(f["open"])["U1"])
 
-    def test_a6_the_machine_cannot_continue_alerts_and_resumes(self):
+    def test_a_machine_that_cannot_continue_alerts_and_resumes(self):
         def outage(st, prompt):
             loop.event("network_wait_exhausted", detail="DNS gone 120 min")
             loop.event("escalate", detail="generator: infrastructure",
@@ -187,7 +225,7 @@ class TestPreviewEndings(GoalWorld):
         self.assertIn("machine_stopped", self.kinds())
         self.assertTrue(loop.EXPERIMENT.exists(), "kept for the resume")
 
-    def test_a5_the_goal_budget_ends_the_chain(self):
+    def test_the_goal_budget_ends_the_chain(self):
         self.goal["budgets"] = {"max_usd": 5, "max_experiments": 4}
         loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
         loop.save(loop.GSTATE, dict(loop.load_gstate(self.goal),
@@ -197,7 +235,7 @@ class TestPreviewEndings(GoalWorld):
         self.assertIn("max_usd", gs["decision_reason"])
         self.assertNotIn("strategist", [r for r, _ in self.prompts])
 
-    def test_a3_a_bad_contract_goes_back_three_times_then_alerts(self):
+    def test_a_bad_contract_goes_back_three_times_then_alerts(self):
         def bad(st, prompt):
             self.write_experiment(1, answers="U9")          # not Open
             return "done"
@@ -210,10 +248,11 @@ class TestPreviewEndings(GoalWorld):
         self.assertEqual(gs["experiments"], [])
 
 
-class TestPreviewFindings(DriverCase):
-    """A2, D5, D7: Findings.md is the driver's to write, in one shape."""
+class TestFindings(DriverCase):
+    """Findings.md is the driver's to write, in one shape; ids are
+    permanent and Ruled out is never moved."""
 
-    def test_d7_the_file_round_trips_with_english_sections(self):
+    def test_the_file_round_trips_with_english_sections(self):
         loop.FINDINGS.write_text(FINDINGS_START)
         f = loop.findings_read()
         self.assertEqual(f["open"][0][0], "U1")
@@ -222,7 +261,7 @@ class TestPreviewFindings(DriverCase):
         for h in ("## Known", "## Ruled out", "## Open", "## History"):
             self.assertIn(h, text)
 
-    def test_a2_ruled_out_is_never_moved_and_ids_are_permanent(self):
+    def test_ruled_out_is_never_moved_and_ids_are_permanent(self):
         loop.FINDINGS.write_text(FINDINGS_START)
         done = loop.apply_findings(
             {"add": [{"section": "ruled_out", "text": "RLVR alone"},
@@ -241,7 +280,7 @@ class TestPreviewFindings(DriverCase):
         self.assertEqual([i for i, _ in f["known"]], ["K2"])  # never reuses K1
         self.assertEqual(loop.apply_findings(None, "r"), ["(no findings draft)"])
 
-    def test_a2_backlog_lines_become_open_entries_once(self):
+    def test_backlog_lines_become_open_entries_once(self):
         loop.FINDINGS.write_text(FINDINGS_START)
         f = loop.findings_read()
         self.assertTrue(loop.findings_add(f, "open", "tests too slow", "r"))
@@ -263,15 +302,8 @@ class TestPreviewFindings(DriverCase):
 
     def test_an_entry_names_the_record_it_came_from(self):
         loop.FINDINGS.write_text(FINDINGS_START)
-        argv, sys.argv = sys.argv, ["loop.py", "findings", "add", "known",
-                                    "acc 0.4", "--source", "journal/a.md"]
-        self.addCleanup(setattr, sys, "argv", argv)
-
-        class Quiet(io.StringIO):
-            def reconfigure(self, **_kw):     # main() line-buffers stdout
-                pass
-        with contextlib.redirect_stdout(Quiet()):
-            loop.main()
+        self.run_cmd("findings", "add", "known", "acc 0.4", "--source",
+                     "journal/a.md")
         self.assertIn("acc 0.4 — source: journal/a.md",
                       loop.FINDINGS.read_text())
 
@@ -285,55 +317,32 @@ class TestPreviewFindings(DriverCase):
         self.assertEqual(loop.FINDINGS.read_text(), FINDINGS_START)
 
 
-class TestPreviewClassify(DriverCase):
-    """D9: the outcome of an experiment, from what its run emitted."""
+class TestOutcome(DriverCase):
+    """classify(): an experiment's outcome from what its run emitted;
+    auto_gate(): a gate clears itself only on an OK with no concern."""
 
-    def outcome(self, st, *events):
-        for e in events:
-            loop.event(e[0], **e[1])
-        return loop.classify(st, 0)[0]
-
-    def test_d9_mapping(self):
-        self.assertEqual(self.outcome({"phase": "done"}), "done")
-        loop.EVENTS.unlink(missing_ok=True)
-        self.assertEqual(self.outcome({}, ("escalate", {"detail": "x",
-                         "escalation": "result"})), "answered")
-        loop.EVENTS.unlink(missing_ok=True)
-        self.assertEqual(self.outcome({}, ("escalate", {"detail": "x",
-                         "escalation": "infrastructure"})), "machine")
-        loop.EVENTS.unlink(missing_ok=True)
-        self.assertEqual(self.outcome({}, ("escalate", {"detail": "x",
-                         "escalation": "defect"})), "ended")
-        loop.EVENTS.unlink(missing_ok=True)
-        self.assertEqual(self.outcome({}, ("paused", {"detail": "x"})),
-                         "paused")
-
-    def test_d9_only_this_runs_events_count(self):
+    def test_classify(self):
+        for st, ev, want in (
+                ({"phase": "done"}, None, "done"),
+                ({}, ("escalate", {"detail": "x", "escalation": "result"}),
+                 "answered"),
+                ({}, ("escalate", {"detail": "x",
+                                   "escalation": "infrastructure"}),
+                 "machine"),
+                ({}, ("escalate", {"detail": "x", "escalation": "defect"}),
+                 "ended"),
+                ({}, ("paused", {"detail": "x"}), "paused")):
+            loop.EVENTS.unlink(missing_ok=True)
+            if ev:
+                loop.event(ev[0], **ev[1])
+            self.assertEqual(loop.classify(st, 0)[0], want, ev)
+        # only this run's events count
         loop.event("escalate", detail="old one", escalation="defect")
         n = len(loop.EVENTS.read_text().splitlines())
         loop.event("experiment_passed", detail="ok")
         self.assertEqual(loop.classify({"phase": "done"}, n)[0], "done")
 
-
-class TestPreviewConstraintsReachTheGenerator(GoalWorld):
-    """Found by the T2 toy: the goal's constraints never reached the
-    Generator, which broke one and ended its experiment."""
-
-    def test_every_generator_dispatch_carries_them(self):
-        loop.GOAL_MD.write_text(md_contract(
-            "Goal", self.goal,
-            "## Constraints\nNever read bench/train.py's source.\n\n"))
-        self.run_goal()
-        gen = [p for r, p in self.prompts if r == "generator"]
-        self.assertTrue(gen)
-        self.assertTrue(all("Never read bench/train.py's source." in p
-                            for p in gen))
-
-
-class TestPreviewGate(DriverCase):
-    """D3: a gate clears itself only on an OK review with no concern."""
-
-    def test_d3(self):
+    def test_auto_gate(self):
         self.assertTrue(loop.auto_gate({"contract": "OK after 0"}, "plan"))
         self.assertFalse(loop.auto_gate({"contract": "NOT completed"}, "plan"))
         (self.tmp / "Evaluation.md").write_text("OPEN ASSUMPTION: 2 — x\n")
@@ -342,91 +351,14 @@ class TestPreviewGate(DriverCase):
         self.assertEqual(esc[-1]["escalation"], "defect")
 
 
-class TestPreview2(GoalWorld):
-    """preview.2: what the three live toy runs asked for."""
-
-    def test_1b_the_first_plan_waits_for_the_user_then_resumes(self):
-        self.goal["human_gate"] = "first-plan"
-        loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
-        gs = self.run_goal()
-        self.assertEqual(gs["phase"], "experiment")
-        self.assertIn("human_gate", self.kinds())
-        self.assertNotIn("generator", [r for r, _ in self.prompts])
-        with contextlib.redirect_stdout(io.StringIO()):
-            loop.phase_human(["approve"])
-        gs = self.run_goal()
-        self.assertEqual(gs["decision"], "reached")
-        self.assertIn("generator", [r for r, _ in self.prompts])
-
-    def test_1b_a_rejected_plan_ends_the_experiment_and_the_chain_goes_on(self):
-        self.goal["human_gate"] = "first-plan"
-        loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
-        self.run_goal()
-        with contextlib.redirect_stdout(io.StringIO()):
-            loop.phase_human(["reject", "touches", "production"])
-        gs = self.run_goal()
-        self.assertEqual(gs["experiments"][0]["outcome"], "ended")
-        self.assertIn("rejected the first plan: touches production",
-                      gs["experiments"][0]["reason"])
-        self.assertEqual(gs["decision"], "reached")     # experiment 2 got there
-
-    def test_2_start_needs_a_review_of_this_goal(self):
-        self.assertIn("not been reviewed", loop.goal_review_problem())
-
-        def review(st, prompt):
-            self.assertTrue(prompt.startswith("Mode 0"))
-            (self.tmp / "Evaluation.md").write_text("review\n")
-            loop.VERDICT.write_text(json.dumps(
-                {"verdict": "REVISE", "blockers": [{
-                    "check": "C4", "claim": "lr has no sign",
-                    "consequence": "the chain could end reached on a "
-                                   "negative lr",
-                    "fix": "lr > 0", "quote": {"file": "ref.md",
-                                               "text": "lr may be negative"}}]}))
-            return "done"
-        (self.tmp / "ref.md").write_text("the harness: lr may be negative\n")
-        self.script["evaluator"] = [review, review]
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            loop.phase_review_goal(["review-goal"])
-        self.assertIn("lr has no sign", out.getvalue())
-        self.assertIn("G1", loop.goal_review_problem())
-        self.assertTrue((self.tmp / "logs" / "goal-review.md").exists())
-        self.assertFalse((self.tmp / "Evaluation.md").exists())
-        with contextlib.redirect_stdout(io.StringIO()):
-            loop.phase_review_goal(["review-goal", "--accept",
-                                    "a toy: negative lr is fine"])
-        self.assertEqual(loop.goal_review_problem(), "")
-        loop.GOAL_MD.write_text(loop.GOAL_MD.read_text() + "\nedited\n")
-        self.assertIn("not been reviewed", loop.goal_review_problem())
-
-    def test_3_the_strategist_is_told_what_an_experiment_costs(self):
-        self.ACC = [0.2, 0.2, 0.5]
-        self.run_goal()
-        second = [p for r, p in self.prompts if r == "strategist"][1]
-        self.assertIn("cost $", second)
-        self.assertIn("cover the whole range in ONE experiment", second)
-
-    def test_4_a_finding_is_one_line_and_a_big_file_warns(self):
-        loop.FINDINGS.write_text(FINDINGS_START)
-        f = loop.findings_read()
-        loop.findings_add(f, "known", "word " * 300, "r")
-        self.assertLessEqual(len(f["known"][0][1].split(" — source:")[0]),
-                             loop.FINDING_MAX)
-        self.addCleanup(setattr, loop, "FINDINGS_WARN_WORDS",
-                        loop.FINDINGS_WARN_WORDS)
-        loop.FINDINGS_WARN_WORDS = 10
-        self.run_goal()
-        self.assertIn("core_doc_oversize", self.kinds())
+class TestGoalMachinery(GoalWorld):
+    """What the goal's own keys need from the machinery."""
 
     def test_the_goal_contract_checks_the_new_keys(self):
         bad = " ".join(loop.goal_problems(dict(
             self.goal, forbid_read="bench/train.py", human_gate="always")))
         self.assertIn("forbid_read", bad)
         self.assertIn("human_gate", bad)
-
-
-class TestPreview2FromTheGoalReview(GoalWorld):
-    """What the first live goal review found in the framework itself."""
 
     def test_read_and_grep_reach_the_hook_in_the_shipped_settings(self):
         shipped = json.loads((HERE.parent / "settings.json").read_text())
@@ -457,8 +389,8 @@ class TestPreview2FromTheGoalReview(GoalWorld):
         self.assertIn("max_wall_hours", loop.goal_out_of_budget(self.goal, gs))
 
 
-class TestPreview3PanelRules(DriverCase):
-    """P3/P4/P6: the driver's whole judgement of a panel."""
+class TestPanelRules(DriverCase):
+    """panel_combine(): the driver's whole judgement of a panel."""
 
     Q = {"claim": "the bar is wrong", "quote": {"file": "x", "text": "y" * 8}}
 
@@ -528,8 +460,8 @@ class TestPreview3PanelRules(DriverCase):
             member("a", None), member("b", None)])[0])
 
 
-class TestPreview3Evidence(DriverCase):
-    """P4: the driver re-checks a blocker's evidence itself."""
+class TestBlockerEvidence(DriverCase):
+    """verify_blocker(): the driver re-checks a blocker's evidence."""
 
     def test_a_quote_must_be_in_the_file(self):
         (self.tmp / "Plan.md").write_text("Deadline: 3 min for 400 pages\n")
@@ -560,10 +492,9 @@ class TestPreview3Evidence(DriverCase):
             {"cmd": "git commit -qm x", "expect": "x"}, self.tmp))
 
 
-class TestPreview4GoalReview(GoalWorld):
-    """G1-G5: the goal review converges -- fixed checks, a consequence,
-    ids the user accepts, later rounds on the change only, <= 5
-    questions."""
+class TestGoalReview(GoalWorld):
+    """review-goal converges: fixed checks, a consequence, ids the user
+    accepts, later rounds on the change only, <= 5 questions."""
 
     def setUp(self):
         super().setUp()
@@ -601,7 +532,55 @@ class TestPreview4GoalReview(GoalWorld):
     def edit(self, line):
         loop.GOAL_MD.write_text(loop.GOAL_MD.read_text() + f"\n{line}\n")
 
-    def test_g2_g3_a_blocker_names_a_check_a_consequence_and_evidence(self):
+    def test_start_needs_a_review_of_this_goal(self):
+        self.assertIn("not been reviewed", loop.goal_review_problem())
+
+        def review(st, prompt):
+            self.assertTrue(prompt.startswith("Mode 0"))
+            (self.tmp / "Evaluation.md").write_text("review\n")
+            loop.VERDICT.write_text(json.dumps(
+                {"verdict": "REVISE", "blockers": [{
+                    "check": "C4", "claim": "lr has no sign",
+                    "consequence": "the chain could end reached on a "
+                                   "negative lr",
+                    "fix": "lr > 0", "quote": {"file": "ref.md",
+                                               "text": "lr may be negative"}}]}))
+            return "done"
+        (self.tmp / "ref.md").write_text("the harness: lr may be negative\n")
+        self.script["evaluator"] = [review, review]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            loop.phase_review_goal(["review-goal"])
+        self.assertIn("lr has no sign", out.getvalue())
+        self.assertIn("G1", loop.goal_review_problem())
+        self.assertTrue((self.tmp / "logs" / "goal-review.md").exists())
+        self.assertFalse((self.tmp / "Evaluation.md").exists())
+        with contextlib.redirect_stdout(io.StringIO()):
+            loop.phase_review_goal(["review-goal", "--accept",
+                                    "a toy: negative lr is fine"])
+        self.assertEqual(loop.goal_review_problem(), "")
+        loop.GOAL_MD.write_text(loop.GOAL_MD.read_text() + "\nedited\n")
+        self.assertIn("not been reviewed", loop.goal_review_problem())
+
+    def test_3_the_strategist_is_told_what_an_experiment_costs(self):
+        self.ACC = [0.2, 0.2, 0.5]
+        self.run_goal()
+        second = [p for r, p in self.prompts if r == "strategist"][1]
+        self.assertIn("cost $", second)
+        self.assertIn("cover the whole range in ONE experiment", second)
+
+    def test_4_a_finding_is_one_line_and_a_big_file_warns(self):
+        loop.FINDINGS.write_text(FINDINGS_START)
+        f = loop.findings_read()
+        loop.findings_add(f, "known", "word " * 300, "r")
+        self.assertLessEqual(len(f["known"][0][1].split(" — source:")[0]),
+                             loop.FINDING_MAX)
+        self.addCleanup(setattr, loop, "FINDINGS_WARN_WORDS",
+                        loop.FINDINGS_WARN_WORDS)
+        loop.FINDINGS_WARN_WORDS = 10
+        self.run_goal()
+        self.assertIn("core_doc_oversize", self.kinds())
+
+    def test_a_blocker_names_a_check_a_consequence_and_evidence(self):
         self.script["evaluator"] = [self.reviewer(blockers=[
             self.blocker("abort leaves no ending"),
             self.blocker("no check", check=""),
@@ -622,7 +601,7 @@ class TestPreview4GoalReview(GoalWorld):
         self.assertIn("git log -p", self.seen[0])          # known limits
         self.assertIn("G1", loop.goal_review_problem())
 
-    def test_g1_the_user_accepts_an_item_with_a_reason(self):
+    def test_the_user_accepts_an_item_with_a_reason(self):
         self.script["evaluator"] = [self.reviewer(blockers=[
             self.blocker("a"), self.blocker("b")])]
         self.review()
@@ -635,9 +614,7 @@ class TestPreview4GoalReview(GoalWorld):
                 contextlib.redirect_stderr(io.StringIO()):
             self.review("--accept", "G9", "no such")
 
-    def test_g1_an_item_may_be_accepted_after_the_goal_was_edited(self):
-        """preview.4 live: fix one item in Goal.md, accept another, then
-        review again -- the acceptance is of the item, not the text."""
+    def test_an_item_may_be_accepted_after_the_goal_was_edited(self):
         self.script["evaluator"] = [self.reviewer(blockers=[
             self.blocker("a"), self.blocker("b")])]
         self.review()
@@ -649,7 +626,7 @@ class TestPreview4GoalReview(GoalWorld):
                 contextlib.redirect_stderr(io.StringIO()):
             self.review("--accept", "the whole thing")     # needs a review
 
-    def test_g4_a_later_round_reviews_the_change_and_the_open_items(self):
+    def test_a_later_round_reviews_the_change_and_the_open_items(self):
         self.script["evaluator"] = [
             self.reviewer(blockers=[self.blocker("a"), self.blocker("b")]),
             self.reviewer(blockers=[self.blocker("a still", reopens="G1"),
@@ -674,7 +651,7 @@ class TestPreview4GoalReview(GoalWorld):
         self.assertIn("Fixed since round 2: G1, G3", out)
         self.assertEqual(loop.goal_review_problem(), "")
 
-    def test_g4_an_unchanged_goal_is_not_reviewed_again(self):
+    def test_an_unchanged_goal_is_not_reviewed_again(self):
         self.script["evaluator"] = [self.reviewer(blockers=[
             self.blocker("a")])]
         self.review()
@@ -682,7 +659,7 @@ class TestPreview4GoalReview(GoalWorld):
         self.assertEqual(len(self.seen), 1)
         self.assertIn("unchanged since review round 1", out)
 
-    def test_g1_re_raising_an_accepted_item_does_not_block(self):
+    def test_re_raising_an_accepted_item_does_not_block(self):
         self.script["evaluator"] = [
             self.reviewer(blockers=[self.blocker("a")]),
             self.reviewer(blockers=[self.blocker("a again", reopens="G1")])]
@@ -723,9 +700,9 @@ class TestPreview4GoalReview(GoalWorld):
         self.assertNotIn("_verified", v)       # a member cannot vouch
 
 
-class TestPreview3PanelRun(DriverCase):
-    """P2/P5/P6: blind, parallel, each in its own snapshot; one
-    verdict.json comes back; the snapshots are gone."""
+class TestPanelRun(DriverCase):
+    """A panel runs blind and in parallel, each member in its own
+    snapshot; one verdict.json comes back; the snapshots are gone."""
 
     PANEL = ["claude-opus-5-5", "cursor:grok-4.7-high", "agy:gemini-x"]
 
