@@ -1,4 +1,4 @@
-# Concept-Driven Development (CDD) 8.4.0-preview.2
+# Concept-Driven Development (CDD) 8.4.0-preview.3
 
 A session-based AI development pipeline that runs itself. You set a
 **direction**, agree a **goal** toward it, and a deterministic driver
@@ -8,7 +8,7 @@ shown impossible. Then it hands you one page to judge. Every line of
 code traces back to a **Concept**; everything learned on the way is in
 **Findings**. Git is the checkpoint system and the changelog.
 
-> **Preview.** 8.4.0-preview.2 changes how a project is driven (a goal
+> **Preview.** 8.4.0-preview.3 changes how a project is driven (a goal
 > runs as a chain of experiments with no human gate between). It lives
 > on the `cdd-8.4-preview` branch; deployments stay on 8.3.x until it
 > is promoted.
@@ -136,7 +136,10 @@ every CLI the way `start` will, exiting 1 on a `NOT READY` line.
 Write a role's model as `cursor:<model>` or `agy:<model>`, exactly as
 `agent --list-models` / `agy models` print it, e.g.
 `"evaluator": "cursor:grok-4.7-high"`, `"evaluator_audit":
-"agy:gemini-4-hydrogen-high"`. Then
+"agy:gemini-4-hydrogen-high"`. A panel of evaluators from several
+families — `"panel": ["claude-opus-5-5", "cursor:grok-4.7-high",
+"agy:gemini-4-hydrogen-high"]` under `models` — reviews the five
+decisions that matter, in parallel (`loop-protocol.md`). Then
 `loop.py init --tools claude,cursor,agy` writes, and you commit:
 
 - `.cursor/hooks.json` — the authority hook with `"failClosed": true`.
@@ -219,7 +222,7 @@ The framework repo is itself a CDD project: retros and feedback from
 real projects go into `journal/`, `[retro] all` surfaces patterns, and a
 Maintainer session applies accepted recommendations, bumps the version
 and tags a release. Deployed projects upgrade by diffing tags
-(`git diff v8.3.3..v8.4.0-preview.2 -- CLAUDE.md .claude/ skills/`) and
+(`git diff v8.3.3..v8.4.0-preview.3 -- CLAUDE.md .claude/ skills/`) and
 re-copying — never by patching template files in place. Git history is
 the changelog. Playbook: [`MAINTENANCE.md`](MAINTENANCE.md).
 

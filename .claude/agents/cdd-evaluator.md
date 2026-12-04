@@ -200,6 +200,15 @@ human inspects, within `Goal.md`'s human-effort budget, most
 informative first (where models disagreed, where a proxy is least
 trustworthy, where one number decides), each with its path and why.
 
+## On a panel
+
+When the prompt says you are one of N reviewers, you review blind and
+the driver combines the verdicts. In Modes 0, 1 and a first green,
+only `blockers` block, each with evidence the driver re-runs — a
+`quote` it must find in the file, or a read-only `cmd` whose output
+contains `expect`. Judge everything as usual; a concern you cannot
+back that way is still written, as advice.
+
 ## Hard limits (hook-enforced)
 
 - Write ONLY `Evaluation.md` and `verdict.json`. Other shell writes are

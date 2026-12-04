@@ -1673,3 +1673,107 @@ More from T2':
   still surfaced in front of the user.
 - One `forbid_read` denial, a false positive, now fixed (above).
 - Packet: 917 words.
+
+### 8.4.0-preview.3 — audits where an error starts to cost; a panel of evaluators
+
+The user's decisions (2026-12-04), after twaiOcrV2's first experiment
+showed a 7-minute per-ticket audit after each 2-minute ticket, and a
+56-minute, USD 23 plan phase:
+
+- **P1, milestone audits.** `evaluation_cadence` `milestone` is the new
+  default. A ticket is audited when it runs a trial, writes a criterion's
+  `source`, precedes a Trial ticket, or says `Audit: required`. Any
+  other ticket waits; the milestone audit is told which commits it
+  covers (`unaudited_text()`, `milestone_ticket()`).
+- **P2–P6, a panel.** `models.panel` (Goal.md or `.claude/cdd.json`,
+  never Experiment.md) reviews Mode 0, Mode 1, a first green, Mode 5
+  and Mode 6. Each member runs blind, in its own detached worktree
+  snapshot (`make_snapshot()`: the tree as the next commit would record
+  it, plus ignored files copied, or symlinked above 200 MB; `logs/` is
+  shared), and they run in parallel threads. `panel_combine()` holds
+  the whole rule:
+  - review / first green: only a blocker whose evidence
+    `verify_blocker()` reproduces blocks. Evidence is a quote of
+    another file, or a command that passes the hook and prints
+    `expect`. An unbacked concern is carried as advice. A gate concern
+    counts only when most members raised one.
+  - declaration: majority; a tie rejects; the dissent goes into the
+    reason.
+  - conclusion: every audit is shown; the answers are compared.
+  - fewer than two verdicts: the one that came back decides,
+    disclosed.
+
+  Splits go to `logs/panel.jsonl` and the packet; member verdicts go to
+  `logs/panel/`.
+- **P7, cheap probes.** The Planner never starts a model server,
+  downloads weights or runs a model; a number that needs one is a Phase 1
+  probe ticket (a metered `Trial:`). The Planner does not read the
+  driver's or the hook's source. twaiOcrV2's Planner made 159 shell
+  calls and launched vLLM while planning.
+
+Found by the live panel (toy 843, sonnet + grok-4.7 + gemini-4-neon
+on Cursor):
+
+- A quote of the reviewed document "verified" every concern. The
+  second goal review had nine blockers, each quoting Goal.md. A quote
+  of the text under review no longer counts
+  (`PANEL_REVIEWED`).
+- Grep with a glob and no path was denied as a whole-tree read; a glob
+  that matches no forbidden file is now allowed (`glob_reaches()`).
+- A `forbid_read` DIRECTORY did not cover the files under it (from
+  preview.2); fixed in `forbidden_path()`.
+- `journal/traces/` held the forbidden source an earlier session had
+  read. It is forbidden whenever `forbid_read` is set.
+- Each member reported every member's hook denials; the panel now
+  reports them once.
+- agy's model IDs carry their effort (`gemini-4-hydrogen-high`), and
+  agy refuses an `--effort` that disagrees. The panel's agy member died
+  twice on `--effort medium` and the panel degraded to two members, as
+  designed. The ID now wins (`other_cli()`).
+- A panel interrupted mid-review left three registered worktrees in
+  /tmp. Snapshot directories now carry the driver's PID, and
+  `drop_stale_snapshots()` removes those of a dead driver before each
+  panel.
+- agy's `grep_search` names the project root as its `SearchPath`, which
+  the hook did not read as the whole tree. Cursor's Grep names its path
+  under a key the hook did not know, and a search of one file was
+  denied as a whole-tree search (`search_paths()`). Brace globs
+  (`**/{Goal.md,Concept.md}`) are now expanded. A forbid denial now logs
+  the raw arguments.
+- Goal.md's `budgets.max_iterations`, which `check` asks for when a role
+  is unmetered, was read nowhere; it now caps every experiment.
+- What the evidence rule did on the toy: after the change, 3 of
+  sonnet's 4 blockers in round 4 were quotes of Goal.md and became
+  advice. Every member's verified blockers cited Findings.md,
+  Architecture.md, baseline.json or a command. The three models,
+  reviewing blind, converged on the same four defects (grid endpoints,
+  `name`/`note` against "lr only", U1 unbounded, the source in git
+  history).
+
+The goal run (toy 843, sonnet-5.5 + grok-4.7 on Cursor + gemini-4-
+hydrogen on agy; reached, USD 4.78 metered, 1.2 h): the panel decided at
+every point -- contract twice, first green, the declaration (3/3
+CONFIRM), the conclusion. Wall time per panel was the slowest member's
+(grok, 4-16 min; agy 1-5; sonnet under 2).
+
+- The first contract review's only blocker came from agy alone, with a
+  command the driver re-ran: the Planner's one-line Monitor Profile --
+  the form task-ticket-format.md shows -- parsed as kill string
+  ``SWEEP-FATAL`; `stall_min: 5`;``, which never matches. One member's
+  reproduced evidence blocked, as designed; the parser now ends a field
+  at `;` (`kill_signatures()`, `stall_profile()`).
+- Every conclusion was logged "split": three blind answers never match
+  word for word. Split now means the verdict words differ; each answer
+  is listed in the panel section.
+- A Grep of `.claude` filtered to `*.md`/`*.py` was denied because a
+  forbidden `.sh` sat under `.claude`, and one of `.claude/hooks` for
+  `*.py` because the glob string was read as a path. A search now reads
+  a forbidden file only when the file is under its path (none: the
+  whole tree) AND its glob matches it; a forbidden directory is matched
+  through the files in it.
+- Milestone deferral stayed unexercised live: the plan had two tickets,
+  the first preceding the Trial, so both were audited. The offline
+  tests carry it.
+- agy's member quoted `d714b93` (a `forbid_text` string) in its own
+  Evaluation.md and was denied the write; it rewrote it and confirmed.
+  The rule is mechanical by design.

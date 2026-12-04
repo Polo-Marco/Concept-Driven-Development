@@ -126,10 +126,28 @@ stops the driver.
   ticket with a Test Contract left `logs/tdd-red-<n>.log`, and no
   criterion it OWNS reads red. A miss is a RETRY; no audit is bought.
 - **Audit cadence**: first green and the final pass are always audited
-  on `models.evaluator`. A per-ticket audit is skipped for `Audit:
-  deferred` and for a Trial ticket whose Generator changed nothing; it
-  uses `models.evaluator_audit` when named. An audit leaves no trace:
-  files it changed besides `Evaluation.md`/`verdict.json` are restored.
+  on `models.evaluator`. `evaluation_cadence` `milestone` (the default)
+  audits a ticket that runs a trial, writes a criterion's `source`,
+  precedes a Trial ticket or says `Audit: required`; the others wait
+  for that audit, which covers them (`per-iteration`: every ticket;
+  `final-pass`: none between). A per-ticket audit is skipped for
+  `Audit: deferred` and for a Trial ticket whose Generator changed
+  nothing; it uses `models.evaluator_audit` when named. An audit leaves
+  no trace: files it changed besides `Evaluation.md`/`verdict.json` are
+  restored.
+- **A panel of evaluators** (`models.panel` in `Goal.md` or
+  `.claude/cdd.json`, two or more models; never from `Experiment.md`)
+  reviews the goal (Mode 0), the contract (Mode 1), a first green, a
+  declaration (Mode 5) and the conclusion (Mode 6) — each member blind,
+  in its own snapshot of the tree, in parallel. The driver combines:
+  a review or a first green is blocked only by a `blockers` entry whose
+  evidence it reproduces (a quote in a file, a command whose output
+  contains `expect`); an unbacked concern is carried as advice, and a
+  gate concern counts only when most members raised one. A declaration
+  goes by majority (a tie is a rejection; the dissent is in the
+  reason). The conclusion shows every member's audit. Fewer than two
+  usable verdicts: the one that came back decides, disclosed. Splits are
+  logged to `logs/panel.jsonl` and listed in the final evaluation.
 - **Carry**: `carry` lines reach every later dispatch until a verdict
   lists their id as `resolved`; `backlog` lines and carry still open
   become Open entries of `Findings.md` at close-out.

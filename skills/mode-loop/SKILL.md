@@ -102,6 +102,13 @@ get there are the Strategist's, later. Ask, until each is answered:
   `evaluator_audit` (optional) runs only the routine per-ticket audit;
   propose `claude-sonnet-5-5` / `medium` for proven harnesses. Effort is
   `low | medium | high | xhigh | max`; cost is the user's call.
+  `panel` (optional): two or more evaluator models from different
+  families (`["claude-opus-5-5", "cursor:grok-4.7-high",
+  "agy:<gemini>"]`) that review the goal, the contract, a first green,
+  a declaration and the conclusion blind and in parallel. Propose it
+  when a wrong "reached" would be costly; say what it adds — one more
+  session per member at five points, little wall time, the members'
+  disagreements in the final evaluation. Run `review-goal` with it.
 - **The first unknowns.** Questions the discussion raised that nothing
   has answered yet go into Findings as Open entries — `python3
   .claude/driver/loop.py findings add open "<question>"` — so the
@@ -288,10 +295,12 @@ before the first read.**
 
 **Per experiment**: `budgets` (`max_usd` required; `max_iterations`,
 `max_replans` — 5 when it builds something new, 3 for a re-run —
-`max_wall_hours`), `evaluation_cadence` by novelty (`final-pass` when
-every ticket reuses proven modules, `per-iteration` when any introduces
-a mechanism; a criterion's first green and the final pass are always
-audited), `monitor.kill_grace_s` (default 30) for a slow shutdown.
+`max_wall_hours`), `evaluation_cadence` (default `milestone`: audits
+where an error starts to cost — a trial, a criterion's evidence, the
+ticket before a trial; `final-pass` when every ticket reuses proven
+modules; `per-iteration` only when every ticket is risky; a first green
+and the final pass are always audited), `monitor.kill_grace_s`
+(default 30) for a slow shutdown.
 
 ## Hard rules
 

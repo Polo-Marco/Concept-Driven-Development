@@ -33,7 +33,7 @@ repo) and `git log -p` of this file.
 **Skills to Load:** @skills/[relevant-skill]/SKILL.md
 **Reference Docs:** @docs/[file].md (Section: [Name])   ← optional
 **Process Logging:** [Expensive | none]   ← optional, default none
-**Audit:** [deferred]   ← optional; only a no-code Trial ticket on a proven harness
+**Audit:** [deferred | required]   ← optional; see below
 **Depends On:** [Ticket IDs that must complete first, or "none"]
 **Parallel Group:** [Label, e.g. A | omit for sequential]   ← optional
 **Boundary:** [Exact directories/files the Generator may touch]
@@ -69,12 +69,12 @@ implementation; the Generator then also reads `docs/DEVIATIONS.md`.
 slow/costly pipeline; the Generator then emits structured stage logs
 per `governance.md` §3. Default `none`.
 
-**Audit:** Optional. `deferred` skips this ticket's per-ticket
-Evaluator audit under any cadence; the deterministic gate, the
-regression guard and the output gate still run, and a criterion's FIRST
-green or the final pass is never deferred. The driver applies the same
-skip on its own to a Trial ticket whose Generator changed nothing in
-the tree. Never write it on a ticket that introduces a mechanism.
+**Audit:** Optional. Under the default `milestone` cadence a ticket is
+audited when it runs a trial, writes a criterion's `source`, precedes
+a Trial ticket, or says `required`; any other waits for the next
+audited ticket, which covers it. `deferred` skips the per-ticket audit
+under any cadence; never on a ticket that introduces a mechanism. A
+FIRST green and the final pass are always audited.
 
 **Depends On:** Ticket IDs committed before this one starts; `none`
 for the first. Everything depends, transitively, on the Environment
@@ -173,7 +173,9 @@ Before ending the Planner session, verify for each ticket:
 - Any Run Command over ~5 minutes is a `Trial:` or launched detached.
 - **Every number** a Test Contract, tolerance, routing rule or Spec
   premise depends on names its probe (`probe: <command> → <output>` in
-  the Contract or `Findings.md`, or one you ran). A tolerance states its dtype and comes
+  the Contract or `Findings.md`, or one you ran in minutes; a number
+  that needs a model or a GPU is a Phase 1 probe ticket's output). A
+  tolerance states its dtype and comes
   from a measured noise floor; a time bar for a path this loop has not
   run is `smoke × 1.5` at the run's actual concurrency; a buffer or
   tensor the Spec implies is sized (shape × dtype) against the device.
