@@ -13,8 +13,8 @@ from datetime import datetime
 from pathlib import Path
 
 from harness import (
-    DriverCase, FakeClock, HERE, HOOK, PLAN, install_machinery, loop,
-    md_contract, use_root)
+    DriverCase, FAST_REAL_TIME, FakeClock, HERE, HOOK, PLAN,
+    install_machinery, loop, md_contract, use_root)
 
 
 class TestBudgets(DriverCase):
@@ -268,7 +268,7 @@ class TestStart(DriverCase):
                                 start_new_session=True)
         self.addCleanup(proc.kill)
         self.assertEqual(proc.stdout.readline().strip(), "up")
-        loop.time = time                        # the stop waits for real
+        loop.time = FAST_REAL_TIME              # the stop waits for real
         with contextlib.redirect_stdout(io.StringIO()) as out:
             loop.phase_stop()
         self.assertIn(f"stopped the driver (pid {proc.pid})", out.getvalue())
@@ -294,13 +294,17 @@ class TestStart(DriverCase):
                                 start_new_session=True)
         self.addCleanup(proc.kill)
         trial = int(proc.stdout.readline())
-        loop.time = time
+        loop.time = FAST_REAL_TIME
         with contextlib.redirect_stdout(io.StringIO()):
             loop.phase_stop()
         proc.wait(timeout=10)
-        time.sleep(0.5)
-        alive = subprocess.run(["ps", "-o", "stat=", "-p", str(trial)],
-                               text=True, capture_output=True).stdout.strip()
+        for _ in range(50):
+            alive = subprocess.run(["ps", "-o", "stat=", "-p", str(trial)],
+                                   text=True,
+                                   capture_output=True).stdout.strip()
+            if alive == "" or alive.startswith("Z"):
+                break
+            time.sleep(0.1)
         self.assertTrue(alive == "" or alive.startswith("Z"), alive)
 
     # 8.3.3: one driver per tree

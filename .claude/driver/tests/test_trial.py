@@ -281,7 +281,10 @@ class TestKillReachesTheTrial(DriverCase):
 
         class Clock(FakeClock):
             def sleep(self, _sec):
-                real_time.sleep(0.8)      # let the child really start
+                for _ in range(100):      # let the child really start
+                    if pid_file.exists() and pid_file.read_text():
+                        break
+                    real_time.sleep(0.02)
                 self.t += self.step
 
         loop.time = Clock(step=60)        # first sleep reaches the poll
@@ -356,10 +359,10 @@ class TestDriverDecidesStall(DriverCase):
             STDOUT=loop.subprocess.STDOUT)
 
     def test_a_fresh_log_is_not_a_stall(self):
-        body = "**Trial:** sleep 3\n**Monitor Profile:** stall_min: 120"
+        body = "**Trial:** sleep 0.3\n**Monitor Profile:** stall_min: 120"
         st = {"iteration": 1}
         # v8.1.18: 10**9, not 10**7. The fake clock advances 600 s per
-        # poll while the real `sleep 3` runs, so on a fast machine the
+        # poll while the real `sleep` runs, so on a fast machine the
         # loop spun past a +10**7 s stamp in ~16,700 polls and the
         # driver raised a real stall -- the test depended on CPU speed.
         self.stamp_log(-10 ** 9)                    # written "later"
@@ -368,7 +371,7 @@ class TestDriverDecidesStall(DriverCase):
         self.assertNotIn("trial_killed", kinds)
 
     def test_without_stall_min_the_driver_never_kills_on_stall(self):
-        body = "**Trial:** sleep 3\n**Monitor Profile:** cuda_oom only"
+        body = "**Trial:** sleep 0.3\n**Monitor Profile:** cuda_oom only"
         self.stamp_log(10 ** 6)                      # silent for days
         self.assertTrue(loop.run_trial("T", body, {"iteration": 1},
                                        self.cfg))
@@ -395,7 +398,7 @@ class TestDriverDecidesStall(DriverCase):
         """The trial log stopped 3 h ago, stall_min is 30, the Monitor
         says HEALTHY: the driver kills, and names its own clock."""
         self.monitor(status="HEALTHY")
-        body = "**Trial:** sleep 3\n**Monitor Profile:** stall_min: 30"
+        body = "**Trial:** sleep 0.3\n**Monitor Profile:** stall_min: 30"
         st = {"iteration": 2}
         self.stamp_log(3 * 3600)
         self.assertFalse(loop.run_trial("T", body, st, self.cfg))
@@ -413,7 +416,7 @@ class TestDriverDecidesStall(DriverCase):
         ckpt.write_text("x")
         t = self._real_time.time() + 10 ** 9        # written "later"
         os.utime(ckpt, (t, t))
-        body = ("**Trial:** sleep 3\n**Monitor Profile:**\n"
+        body = ("**Trial:** sleep 0.3\n**Monitor Profile:**\n"
                 "- stall_min: 30\n- writes: store/\n- noise: none")
         self.stamp_log(3 * 3600)                    # the log went quiet
         self.assertTrue(loop.run_trial("T", body, {"iteration": 3},
@@ -466,7 +469,7 @@ class TestOutcomeBlockCounts(DriverCase):
         loop.time = clock
         loop.claude = lambda *a, **k: json.dumps({"status": "HEALTHY"})
         cfg = self.write_goal(monitor={"interval_min": 1})
-        body = "**Trial:** sleep 1\n**Monitor Profile:** cuda_oom\n"
+        body = "**Trial:** sleep 0.3\n**Monitor Profile:** cuda_oom\n"
         loop.run_trial("Phase 1, Step 1", body, {"iteration": 2}, cfg, 1)
         done = [e for e in self.events() if e["event"] == "trial_done"]
         self.assertEqual(len(done), 1)
@@ -479,7 +482,7 @@ class TestDeadlineIsReadNotEnforced(DriverCase):
     """JEVI: a 4x-under Deadline had no effect because nothing read it;
     EBFT M3 polled a 25 h trial 137 times for no decision."""
 
-    BODY = ("**Trial:** sleep 3\n**Monitor Profile:** cuda_oom\n"
+    BODY = ("**Trial:** sleep 0.3\n**Monitor Profile:** cuda_oom\n"
             "**Deadline:** 24 × 5.0 min × 1.5 = 180 min "
             "(source: logs/trial-3-1.log)\n")
 
@@ -504,7 +507,7 @@ class TestDeadlineIsReadNotEnforced(DriverCase):
             return json.dumps({"status": "HEALTHY"})
         loop.claude = monitor
         cfg = self.write_goal(monitor={"interval_min": 1})
-        body = ("**Trial:** sleep 2\n**Monitor Profile:** cuda_oom\n"
+        body = ("**Trial:** sleep 0.3\n**Monitor Profile:** cuda_oom\n"
                 "**Deadline:** 1 × 2 min × 1.5 = 3 min\n")
         self.assertTrue(loop.run_trial("T", body, {"iteration": 1}, cfg))
         warned = [e for e in self.events() if e["event"] == "deadline_exceeded"]
@@ -583,7 +586,7 @@ class TestBudgetReloadInsideTrial(DriverCase):
                                        "max_gpu_hours": 1_000_000})
         # ... the dispatch-time dict still carries the old, tiny one
         cfg["budgets"]["max_gpu_hours"] = 0.01
-        body = "**Trial:** sleep 1\n**Monitor Profile:** cuda_oom"
+        body = "**Trial:** sleep 0.3\n**Monitor Profile:** cuda_oom"
         self.assertTrue(loop.run_trial("T", body, {"iteration": 1}, cfg))
         kinds = [e["event"] for e in self.events()]
         self.assertNotIn("escalate", kinds)
@@ -596,7 +599,7 @@ class TestBudgetReloadInsideTrial(DriverCase):
         cfg = self.write_goal(monitor={"interval_min": 1},
                               budgets={"max_iterations": 8, "max_usd": 10,
                                        "max_gpu_hours": 0.01})
-        body = "**Trial:** sleep 1\n**Monitor Profile:** cuda_oom"
+        body = "**Trial:** sleep 0.3\n**Monitor Profile:** cuda_oom"
         self.assertFalse(loop.run_trial("T", body, {"iteration": 1}, cfg))
         esc = [e for e in self.events() if e["event"] == "escalate"]
         self.assertTrue(esc and "budget" in esc[0]["detail"])
@@ -716,7 +719,7 @@ class TestKillIsTermThenKill(DriverCase):
                                 stderr=subprocess.DEVNULL,
                                 start_new_session=True)
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
-        self._real_time.sleep(0.4)               # let the trap install
+        self._real_time.sleep(0.2)               # let the trap install
         return proc, out
 
     def stopped(self):
@@ -731,7 +734,7 @@ class TestKillIsTermThenKill(DriverCase):
         self.assertFalse(self.stopped()[0]["sigkill"])
 
     def test_a_trial_that_ignores_sigterm_is_killed_after_the_grace(self):
-        loop.KILL_GRACE_SECONDS, real = 0.5, loop.KILL_GRACE_SECONDS
+        loop.KILL_GRACE_SECONDS, real = 0.2, loop.KILL_GRACE_SECONDS
         self.addCleanup(setattr, loop, "KILL_GRACE_SECONDS", real)
         proc, _ = self.launch("trap '' TERM; sleep 30 & wait")
         t0 = self._real_time.time()
@@ -746,7 +749,7 @@ class TestKillIsTermThenKill(DriverCase):
         cleaning up. Returning then let the RETRY launch a second trial
         beside the first."""
         proc, out = self.launch(
-            "bash -c 'trap \"sleep 1; echo cleaned > OUT; exit 0\" TERM; "
+            "bash -c 'trap \"sleep 0.3; echo cleaned > OUT; exit 0\" TERM; "
             "sleep 30 & wait' | cat")
         loop.kill_trial(proc)
         self.assertTrue(out.exists(),
@@ -820,14 +823,14 @@ class TestKillGraceAcrossEnvironments(DriverCase):
                                 stderr=subprocess.DEVNULL,
                                 start_new_session=True)
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
-        self._real_time.sleep(0.4)
+        self._real_time.sleep(0.2)
         t0 = self._real_time.time()
         loop.kill_trial(proc, loop.kill_grace(
-            {"monitor": {"kill_grace_s": 0.5}}))
+            {"monitor": {"kill_grace_s": 0.2}}))
         self.assertLess(self._real_time.time() - t0, 5)
         stopped = [e for e in self.events() if e["event"] == "trial_stopped"]
         self.assertTrue(stopped[0]["sigkill"])
-        self.assertIn("0.5 s", stopped[0]["detail"])
+        self.assertIn("0.2 s", stopped[0]["detail"])
 
     def test_a_grace_period_must_be_a_number(self):
         cfg = dict(VALID_GOAL,

@@ -9,6 +9,8 @@ import os
 import shutil
 import sys
 import tempfile
+import time
+import types
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -109,6 +111,13 @@ def install_machinery(tmp: Path, wired: bool = True) -> None:
              "onFailure": "block"}]}]}} \
         if wired else {"hooks": {}}
     (tmp / ".claude" / "settings.json").write_text(json.dumps(hooks))
+
+
+# Real time whose sleeps are capped at 50 ms: for a driver loop that
+# polls a real process once a second.
+FAST_REAL_TIME = types.SimpleNamespace(
+    time=time.time, monotonic=time.monotonic,
+    sleep=lambda s: time.sleep(min(s, 0.05)))
 
 
 class FakeClock:
