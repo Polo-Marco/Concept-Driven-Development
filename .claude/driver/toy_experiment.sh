@@ -50,6 +50,10 @@ mkdir -p "$DIR"
 cp -r "$FW/.claude" "$DIR/.claude"
 cp -r "$FW/skills" "$DIR/skills"
 cp "$FW/CLAUDE.md" "$DIR/CLAUDE.md"
+# preview.6: the toy scripts are the maintainer's, not the toy's: this
+# one carries the harness's source, which a goal's forbid_read on
+# bench/train.py left readable (preview.5 live).
+rm -f "$DIR"/.claude/driver/toy_*.sh
 cd "$DIR"
 mkdir -p bench configs logs results
 

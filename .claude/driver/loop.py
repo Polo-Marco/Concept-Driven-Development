@@ -786,10 +786,14 @@ def cli_problem() -> str:
 
 MANIFEST = ROOT / ".claude" / "driver" / "manifest.json"
 # Template files a deployment copies verbatim. Excluded: per-deployment
-# configuration (settings*.json, notify.sh), caches, and the manifest.
+# configuration (settings*.json, notify.sh), caches, the manifest, and
+# the maintainer's toy scripts (preview.6: a toy deletes them, and must
+# not then report itself as drifted).
 TEMPLATE_SKIP = {".claude/settings.json", ".claude/settings.local.json",
                  ".claude/driver/notify.sh", ".claude/driver/manifest.json",
-                 ".claude/cdd.json"}                       # 8.3.0
+                 ".claude/cdd.json",                       # 8.3.0
+                 ".claude/driver/toy_project.sh",
+                 ".claude/driver/toy_experiment.sh"}
 
 
 def framework_version() -> str:

@@ -43,6 +43,9 @@ mkdir -p "$DIR"
 cp -r "$FW/.claude" "$DIR/.claude"
 cp -r "$FW/skills" "$DIR/skills"
 cp "$FW/CLAUDE.md" "$DIR/CLAUDE.md"
+# preview.6: the toy scripts are the maintainer's, not the toy's:
+# toy_experiment.sh carries the experiment toy's harness source.
+rm -f "$DIR"/.claude/driver/toy_*.sh
 cd "$DIR"
 
 cat > Concept.md <<'EOF'

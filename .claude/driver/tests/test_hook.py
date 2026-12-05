@@ -281,6 +281,40 @@ class TestForbid(unittest.TestCase):
                 ({"pattern": "x", "path": "journal", "glob": "*.md"}, A)):
             self.assertEqual(self.decide("Grep", tin), want, str(tin))
 
+    def test_git_reads_what_it_does_not_exclude(self):
+        self.goal(forbid_read=["bench/train.py", "data"])
+        D, A = "deny", "allow"
+        for cmd, want in (
+                ("git diff A..B -- . ':!bench/train.py' ':!data'", A),
+                ("git diff A..B -- . ':(exclude)bench' ':^data/'", A),
+                (f"git diff A..B -- . ':!{self.root}/bench/train.py' :!data",
+                 A),
+                ("git diff A..B -- . ':!bench/train.py'", D),   # data is in .
+                ("git diff A..B -- bench ':!bench/eval.py'", D),
+                ("git show :bench/train.py", D),                # the index
+                ("git diff A -- bench/train.py | wc -c", D),
+                ("git diff --quiet A -- bench/train.py", A),
+                ("cat ':!bench/train.py'", A)):
+            self.assertEqual(self.decide("Bash", {"command": cmd}), want, cmd)
+        why = Path(self.root, "logs", "denials.log").read_text()
+        self.assertIn("--quiet", why)                   # the way out
+
+    def test_the_audit_record_may_quote_a_forbidden_text(self):
+        self.goal(forbid_text=["git clone"], forbid_write=["verdict.json"])
+        r, quote = self.root, {"content": "denied: `git clone . /tmp/x`"}
+        for path, role, want in (
+                ("Evaluation.md", "evaluator", "allow"),
+                ("/tmp/p/tree/Evaluation.md", "evaluator", "allow"),
+                ("verdict.json", "evaluator", "deny"),      # forbid_write
+                ("notes.md", "evaluator", "deny"),
+                ("src/run.sh", "generator", "deny"),
+                ("Evaluation.md", "generator", "deny")):    # the matrix
+            tin = {"file_path": path if path.startswith("/")
+                   else f"{r}/{path}", **quote}
+            self.assertEqual(self.decide("Write", tin, role), want, path)
+        self.assertEqual(self.decide("Bash", {"command": "git clone . /tmp/x"},
+                                     "evaluator"), "deny")
+
     def test_the_full_record_keeps_a_long_denied_command_whole(self):
         cmd = "echo " + "x" * 2000 + "; cat bench/train.py # THE-END"
         self.assertEqual(self.decide("Bash", {"command": cmd}), "deny")

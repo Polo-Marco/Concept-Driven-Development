@@ -122,7 +122,7 @@ get there are the Strategist's, later. Ask, until each is answered:
   allowed — reading them is denied to every role, running them is not),
   `forbid_write` (paths no role may change, e.g. a shipped harness), and
   `forbid_text` (a host, a dataset path, `curl` — any tool call
-  containing it is denied). Say what the hook cannot see: `python3 -c
+  containing it is denied; an Evaluator's record may quote it). Say what the hook cannot see: `python3 -c
   "open(...)"`, `git show <commit>` without a path, an import.
 - **A human gate, when a constraint protects something no close-out can
   undo** — data leaving the machine, money, a production system:

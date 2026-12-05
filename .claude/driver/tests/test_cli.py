@@ -910,6 +910,8 @@ class TestManifest(DriverCase):
         (self.tmp / "skills").mkdir(exist_ok=True)
         (self.tmp / "skills" / "x.md").write_text("skill\n")
         (self.tmp / ".claude" / "settings.local.json").write_text("{}")
+        (self.tmp / ".claude" / "driver").mkdir(parents=True, exist_ok=True)
+        (self.tmp / ".claude" / "driver" / "toy_project.sh").write_text("")
 
     def test_a_pristine_tree_reports_the_release(self):
         self.assertIsNone(loop.template_drift())
@@ -921,7 +923,8 @@ class TestManifest(DriverCase):
         self.assertIn("CLAUDE.md", files)
         self.assertIn("skills/x.md", files)
         for skip in (".claude/settings.json", ".claude/settings.local.json",
-                     ".claude/driver/manifest.json"):
+                     ".claude/driver/manifest.json",
+                     ".claude/driver/toy_project.sh"):     # a toy drops it
             self.assertNotIn(skip, files)
         loop.machinery()
         self.assertNotIn("template_drift", [e["event"] for e in self.events()])

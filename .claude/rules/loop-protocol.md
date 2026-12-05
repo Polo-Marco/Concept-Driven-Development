@@ -52,7 +52,10 @@ where it stopped.
    - `Goal.md`'s `forbid_read` (reading a path, by any tool or a
      reader command — running it stays allowed), `forbid_write` (a
      path no role may write, through any tool) and `forbid_text` (any
-     call containing the string) are denied to every role. Read and
+     call containing the string, except the audit's own record,
+     `Evaluation.md` / `verdict.json`, which may quote what was denied)
+     are denied to every role. A git reader reads what its
+     pathspecs do not exclude (`:!<path>`). Read and
      Grep reach the hook only if `.claude/settings.json`'s matcher names
      them; `machinery()` refuses a goal with `forbid_read` otherwise.
    - Denials go to `logs/denials.log` and surface as `hook_denials`.

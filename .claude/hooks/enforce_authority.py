@@ -331,7 +331,23 @@ def glob_reaches(glob: str, forbid: list) -> bool:
     return False
 
 
-def forbid_problem(name: str, args, root: str) -> str:
+def excluded_by(pathspecs: list, root: str) -> set:
+    """The paths git's exclusion pathspecs leave out (`:!x`, `:^x`,
+    `:(exclude)x`), relative to the root (preview.6: an audit's
+    `git diff A..B -- . ':!bench/train.py'` was denied as a read of the
+    file it excluded)."""
+    out = set()
+    for w in pathspecs:
+        m = re.match(r"^:(?:!|\^|\(exclude\))(.+)$", w.strip("'\""))
+        if m:
+            t = m.group(1)
+            if t.startswith(root.rstrip("/") + "/"):
+                t = t[len(root.rstrip("/")) + 1:]
+            out.add((t[2:] if t.startswith("./") else t).rstrip("/"))
+    return out
+
+
+def forbid_problem(name: str, args, root: str, record: bool = False) -> str:
     """Why Goal.md forbids this call, or "" (8.4.0-preview.2).
 
     The user's constraints bind every session, and with nobody between
@@ -344,18 +360,25 @@ def forbid_problem(name: str, args, root: str) -> str:
     (`cat`, `head`, `grep -r` on its directory, `git show <rev>:<path>`)
     -- while running it stays allowed. Best effort like everything here:
     `python3 -c "open(...)"` is not seen. Real confinement is the VM.
+
+    `record`: the call writes the audit's own record (`Evaluation.md`,
+    `verdict.json`), which is never run, so `forbid_text` does not apply
+    to it (preview.6: an Evaluator's record quoted the `git clone` the
+    hook had denied it, and the record was denied too).
     """
     fr, ft = goal_forbid(root)
     if not fr and not ft:
         return ""
     texts = strings_in(args)
-    for t in ft:
+    for t in ([] if record else ft):
         if any(t in x for x in texts):
             return f"Goal.md forbids `{t}` (forbid_text)"
     if not fr:
         return ""
+    user_fr = fr
     # preview.3: the session transcripts hold whatever an earlier session
-    # read -- the toy's panel found the forbidden source in one.
+    # read -- the toy's panel found the forbidden source in one. (Git
+    # cannot show them: they are gitignored.)
     fr = fr + ["journal/traces"]
     if name in ("Grep", "grep_search") and isinstance(args, dict):
         # preview.3: a search reads a forbidden file only when the file is
@@ -385,7 +408,8 @@ def forbid_problem(name: str, args, root: str) -> str:
                 return f"Goal.md forbids reading `{hit}` (forbid_read)"
         return ""
     if name in ("Bash",) or name in SHELL_TOOLS:
-        cmd = " ".join(texts)
+        # `:(exclude)x` is `:!x` (its parentheses would split the segment)
+        cmd = " ".join(texts).replace(":(exclude)", ":!")
         for seg in re.split(r"[|;&\n()]+|\$\(|`", QUOTED.sub(
                 lambda m: m.group(0).replace(" ", "\x00"), cmd)):
             words = [w.replace("\x00", " ") for w in seg.split()]
@@ -412,18 +436,28 @@ def forbid_problem(name: str, args, root: str) -> str:
             pattern_left = exe in ("grep", "rg", "egrep", "fgrep") \
                 and not any(w in ("-e", "-f") or w.startswith(("-e", "-f"))
                             for w in args_)
+            reach = fr
+            if exe == "git":                  # what it does not exclude
+                import fnmatch
+                out = excluded_by(args_, root)
+                reach = [f for f in user_fr if not any(
+                    f == e or f.startswith(e.rstrip("/") + "/")
+                    or fnmatch.fnmatchcase(f, e) for e in out)]
             for w in args_:
-                if w.startswith("-"):
+                if w.startswith("-") or excluded_by([w], root):
                     continue
                 if pattern_left:              # grep's first word is the
                     pattern_left = False      # pattern, not a file
                     continue
-                hit = forbidden_path(w, fr, root,
-                                     dirs=exe in ("grep", "rg", "egrep",
-                                                  "fgrep", "git"))
+                hit = next((f for f in reach if forbidden_path(
+                    w, [f], root, dirs=exe in ("grep", "rg", "egrep",
+                                               "fgrep", "git"))), "")
                 if hit:
                     return (f"Goal.md forbids reading `{hit}` "
-                            f"(forbid_read; `{exe}`)")
+                            f"(forbid_read; `{exe}`)" + (
+                                ". A summary (--stat, --name-only, --quiet) "
+                                "is not a read, and `:!<path>` leaves it out"
+                                if exe == "git" else ""))
     return ""
 
 
@@ -1165,8 +1199,11 @@ def main() -> None:
     raw_args = (call.get("toolCall") or {}).get("args") \
         if VIA == "agy" and "toolCall" in call else call.get("tool_input")
     tool, tin = as_claude_call(call)                       # 8.3.0
+    record = tool in ("Write", "Edit", "MultiEdit") and isinstance(tin, dict) \
+        and os.path.basename(str(tin.get("file_path", ""))) \
+        in ("Evaluation.md", "verdict.json")               # preview.6
     why = forbid_problem(raw_name, raw_args, os.environ.get(
-        "CLAUDE_PROJECT_DIR", os.getcwd()))                # preview.2
+        "CLAUDE_PROJECT_DIR", os.getcwd()), record)        # preview.2
     if why:
         # the command or path itself (the whole envelope cut at 300
         # characters lost the command in the first live denial)

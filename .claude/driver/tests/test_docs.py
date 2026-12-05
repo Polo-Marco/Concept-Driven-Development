@@ -40,6 +40,8 @@ class TestLoopModeHasNoAskPhase(unittest.TestCase):
             src = (HERE / sh_name).read_text()
             for part in ('"$FW/.claude"', '"$FW/skills"', '"$FW/CLAUDE.md"'):
                 self.assertIn(part, src, f"{sh_name} does not copy {part}")
+            # preview.6: and not the toy scripts, which hold the harness
+            self.assertIn('rm -f "$DIR"/.claude/driver/toy_*.sh', src)
 
 
 class TestPlannerGoalTypeMapping(unittest.TestCase):
