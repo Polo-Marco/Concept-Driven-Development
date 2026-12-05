@@ -1877,3 +1877,39 @@ passing run printed ~158,000 lines of driver log, and it took 41 s.
 
 597 tests, 9,182 lines, 41 s -> 311 tests, 5,755 lines (+ 455 lines of
 corpus data), 11.5 s; a passing run prints 5 lines.
+
+### 8.4.0-preview.6 — the audit record, git exclusions, the toy scripts
+
+From the preview.5 live runs; Mark (2026-12-05) chose 1A, 2A, 3A+3B
+and no change for 4 (the toy's own records commit an absolute path).
+
+- **An audit record may quote a forbidden text.** The project toy
+  forbade `git clone`; its goal-audit Evaluator was denied the clone,
+  quoted it in Evaluation.md, and that Write was denied too: the full
+  record was lost. A Write / Edit of `Evaluation.md` or `verdict.json`
+  now skips `forbid_text` (they are never run); `forbid_write`, the
+  matrix and every other file stay checked, so a /tmp script holding
+  the string is still denied. (preview.3 saw the same and kept it
+  mechanical; this reverses that.)
+- **A git reader reads what it does not exclude.** `git diff A..B -- .
+  ':!bench/train.py'` was denied: the `.` reached the file the
+  exclusion left out. `:!x`, `:^x`, `:(exclude)x` are now read; the
+  gitignored `journal/traces` is not a git reach. A git denial says
+  `--stat` / `--name-only` / `--quiet` are not reads. `git diff A..B`
+  with no path stays allowed (milestone audits use it), a known limit
+  like `git show <commit>`.
+- **The toy scripts leave the toy.** `toy_experiment.sh` carries the
+  harness source and was copied in with `.claude/`, so `forbid_read` on
+  `bench/train.py` left a readable copy. Both scripts delete
+  themselves from the toy, and are not template files (a toy without
+  them reports no drift).
+
+Live (2026-12-05), project toy only: goal review 2 rounds (USD 0.71;
+G2 the line format fixed, G1/G3 accepted as a maintainer test), reached
+in one experiment in 6 min, USD 2.90; 18 tests, 0 failed, cli_ok 1.
+The toy had no `toy_*.sh` and reported `8.4.0-preview.6` clean; the
+goal audit's record was kept (`journal/raw/goal-*/goal-evaluation.md`;
+lost in preview.5). The exemption itself was not exercised: no record
+quoted a forbidden string. One denial: the contract review checked the
+plan for forbidden strings with `grep -nE "...|curl |..."` and was
+denied — `forbid_text` is literal, a pattern included.
