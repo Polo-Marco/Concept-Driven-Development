@@ -1954,4 +1954,12 @@ does not belong in Findings. Two commits:
   - The conclusion lists decisions only the user can make, numbered;
     `signoff` names the ones the words leave out.
 
-311 → 325 tests. Not yet run live.
+- 0793577, A1 (found by the preview.7 toy's goal review): a copy or
+  archive of a directory holding a forbid_read file reads it (`tar`,
+  `zip`, `rsync`, `cp -r`, `git archive`, `find -exec`), unless it
+  leaves the file out or copies the whole project into /tmp, where the
+  copy stays guarded by its path; what is left is a known hook limit.
+  The later-round goal review prompt named only C1-C6; it reads the
+  range from GOAL_CHECKS.
+
+311 → 326 tests.
