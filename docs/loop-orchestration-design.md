@@ -1913,3 +1913,45 @@ lost in preview.5). The exemption itself was not exercised: no record
 quoted a forbidden string. One denial: the contract review checked the
 plan for forbidden strings with `grep -nE "...|curl |..."` and was
 denied — `forbid_text` is literal, a pattern included.
+
+### 8.4.0-preview.7 — from the twaiOcrV2 retro: the human where only they can judge
+
+The first real goal on 8.4 (twaiOcrV2, preview.2; reached at $290,
+signed off with caveats) and its retro's ten problems. Mark
+(2026-12-07): the Ask must ask far more about the human's evaluation
+— what display, how to minimise effort, and if the loop cannot judge,
+spend the user's time there; the human only at the Ask, at the final
+evaluation, and when the direction turns out wrong; technical debt
+does not belong in Findings. Two commits:
+
+- 82337af, mechanical:
+  - restore_tree() put back the driver's own files: before `start`
+    writes .gitignore, a review-goal round's events were deleted (the
+    preview.6 toy kept 5 events of two rounds; twaiOcrV2's $10.03 of
+    goal review never reached events.jsonl).
+  - A Planner ran the suite with GIT_DIR exported at the worktree; the
+    suite's own git commands wrote 27 commits and core.worktree into
+    the real repository. The hook denies a git location variable
+    outside /tmp; the driver puts back HEAD, the branch and git config
+    after every session (`git_restored`).
+  - Role tables from the sessions that ran (models per role; the goal
+    record's table includes the Strategist).
+  - Two Planner Self-Check lines (a one-item run before a long Trial; a
+    new file's directory-listing tests in its Boundary).
+  - `start` refuses while a signed-off goal is unmerged or Goal.md is
+    one already signed off.
+- 3595f78, the human:
+  - The Ask asks the human evaluation first and most: what, the rule
+    with worked examples the user judges, the screen (`human_display`),
+    the least effort, what the judgements decide; review check C7.
+  - Mode 7: before "reached", an Evaluator does the user's step on
+    public data by that rule; FAIL sends the chain on.
+  - `redirect`: the Strategist's third declaration, confirmed like the
+    others, stops the goal until the user changes Goal.md, reviews it
+    and starts again. `start` needs notify.sh or `--no-push`.
+  - Backlog by kind: defect carried, fact Known, question Open, debt
+    stays in the record. A plant the suite misses is RETRY or a defect.
+  - The conclusion lists decisions only the user can make, numbered;
+    `signoff` names the ones the words leave out.
+
+311 → 325 tests. Not yet run live.
