@@ -87,7 +87,8 @@ class TestDocsTruth(unittest.TestCase):
     CAPS = {"CLAUDE.md": 1200,
             ".claude/rules/loop-protocol.md": 2000,
             ".claude/rules/task-ticket-format.md": 1550,
-            ".claude/agents/cdd-evaluator.md": 1850,
+            # preview.7: Mode 7 (the human step) and the redirect
+            ".claude/agents/cdd-evaluator.md": 2000,
             "skills/mode-loop/SKILL.md": 3500}
     DEFAULT_CAPS = {".claude/rules": 1200, ".claude/agents": 1000,
                     "skills": 2000}

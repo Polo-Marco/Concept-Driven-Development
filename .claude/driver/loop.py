@@ -1401,6 +1401,11 @@ def goal_problems(g: dict) -> list:
             out.append(f"{k}: a list of non-empty strings, or leave it out")
     if g.get("human_gate") not in (None, "first-plan"):
         out.append('human_gate: "first-plan", or leave it out')
+    v = g.get("human_display", [])                          # preview.7
+    if not isinstance(v, list) or not all(
+            isinstance(x, str) and x.strip() for x in v):
+        out.append("human_display: a list of what the screen must show, "
+                   "or leave it out")
     models = g.get("models")
     if not isinstance(models, dict):
         out.append("models: name a full model ID per role "
@@ -2884,11 +2889,39 @@ def absorb_carry(st: dict, v: dict, source: str) -> None:
               + " | ".join(i.get("line", "") for i in gone))
     for i in gone:
         add_backlog(st, [i["line"]], i["from"])
-    add_backlog(st, [str(x).strip()[:300] for x in v.get("backlog") or []
-                     if str(x).strip()] + filed, source, announce=True)
+    back = [str(x).strip()[:300] for x in v.get("backlog") or []
+            if str(x).strip()] + filed
+    # preview.7 (D1): a defect is not backlog. A plant that left the suite
+    # green in code that writes a criterion was filed as backlog eleven
+    # times in twaiOcrV2 and fixed once; it is carried instead, so a
+    # later ticket must resolve it.
+    defects = [l for l in back if backlog_kind(l)[0] == "defect"]
+    if defects:
+        for line in defects:
+            seq += 1
+            st["carry"].append({"id": f"c{seq}", "from": source,
+                                "line": line})
+        st["carry_seq"] = seq
+        event("carry", detail=f"{source}: defect(s) carried, not "
+                              f"backlog: " + " | ".join(defects))
+    add_backlog(st, [l for l in back if l not in defects], source,
+                announce=True)
 
 
 MOVED_ID = re.compile(r"\W*(c\d+)\b")
+BACKLOG_KINDS = ("defect", "fact", "question", "debt")
+KIND = re.compile(r"\W*(?:c\d+\s*[:\-]\s*)?(defect|fact|question|debt)\s*:"
+                  r"\s*(\S.*)", re.I | re.S)
+
+
+def backlog_kind(line: str) -> tuple:
+    """(kind, text) of a backlog line (preview.7, D1): `defect:` is
+    carried, `fact:` becomes Known, `question:` Open, `debt:` stays in
+    the experiment's record. An unlabelled line is debt: the record
+    keeps it, and Findings stays what the project knows (twaiOcrV2:
+    Open grew 8 -> 45, 24 of them code debt nobody would choose)."""
+    m = KIND.match(line)
+    return (m.group(1).lower(), m.group(2).strip()) if m else ("debt", line)
 BACKLOG_IN_CARRY = re.compile(r"\W*backlog\s*:\s*(\S.*)", re.I | re.S)
 
 
@@ -2909,11 +2942,18 @@ def add_backlog(st: dict, lines: list, source: str,
 
 
 def open_findings(st: dict) -> list:
-    """What this loop leaves for a later one: its backlog, and every
-    carried finding no verdict resolved."""
-    return ([f"{b['line']} ({b['from']})" for b in st.get("backlog") or []]
-            + [f"{c['line']} ({c['from']}; carried, never resolved)"
-               for c in st.get("carry") or []])
+    """What this loop leaves for a later one, as (section, line): a fact
+    to Known, a question to Open, every carried finding no verdict
+    resolved to Open; debt stays in the record (preview.7, D1)."""
+    out = []
+    for b in st.get("backlog") or []:
+        kind, text = backlog_kind(b["line"])
+        if kind != "debt":
+            out.append(("known" if kind == "fact" else "open",
+                        f"{text} ({b['from']}"
+                        + ("; a defect" if kind == "defect" else "") + ")"))
+    return out + [("open", f"{c['line']} ({c['from']}; carried, never "
+                           f"resolved)") for c in st.get("carry") or []]
 
 
 def carry_text(st: dict, audit: bool = False) -> str:
@@ -4110,6 +4150,12 @@ def panel_combine(point: str, members: list) -> tuple:
                 seen.add(x.get("path"))
                 samples.append(x)
     v["samples"] = samples
+    dec = []                                   # preview.7: every member's
+    for m in valid:
+        for x in m["verdict"].get("decisions") or []:
+            if str(x).strip() and str(x).strip() not in dec:
+                dec.append(str(x).strip())
+    v["decisions"] = dec
     # preview.3 live: three blind answers never match word for word, so
     # comparing their text marked every conclusion "split". Each answer is
     # shown; split means only that the verdict words differ.
@@ -5174,10 +5220,17 @@ def write_journal(cfg: dict, st: dict) -> Path:
             for r in rows] + [""]
     if evs:
         out += ["## Notable events"] + evs + [""]
-    left = open_findings(st)                       # 8.2.6
-    if left:
-        out += ["## Backlog (to Findings.md at the close-out)"] \
-            + [f"- {l}" for l in left] + [""]
+    left = st.get("backlog") or []                 # 8.2.6
+    if left:                                       # preview.7: all kinds
+        out += ["## Backlog (fact -> Known, question -> Open at the "
+                "close-out; debt stays here)"] \
+            + [f"- [{backlog_kind(b['line'])[0]}] {b['line']} ({b['from']})"
+               for b in left] + [""]
+    stuck = st.get("carry") or []
+    if stuck:
+        out += ["## Carried, never resolved (to Open at the close-out)"] \
+            + [f"- [{c.get('id', '?')}] {c['line']} ({c['from']})"
+               for c in stuck] + [""]
     out += ["## Full trace",
             "journal/traces/ — auto-archived by the SessionEnd hook "
             "(Claude Code only).", "", feedback.rstrip() + "\n"]
@@ -5753,7 +5806,7 @@ def phase_start(cfg: dict, allow_here: bool) -> None:
 # Events whose whole purpose is to make a human do something. These are
 # never truncated in `status` (v8.1.4).
 ACTIONABLE = ("escalate", "machine_stopped", "goal_finished",
-              "experiment_done", "human_gate")
+              "experiment_done", "human_gate", "goal_redirect")
 
 
 def goal_roles(gs: dict) -> dict:
@@ -5869,6 +5922,11 @@ def phase_status(cfg: dict) -> None:
         if gs.get("phase") == "awaiting_signoff":
             print(f">> WAITING FOR YOU: read {gs.get('packet')}, then "
                   f"loop.py signoff accept|caveats|reject \"<your words>\"")
+        elif gs.get("phase") == "redirected":                # preview.7
+            r = gs.get("redirect") or {}
+            print(f">> WAITING FOR YOU: the direction needs you -- "
+                  f"{r.get('question', '?')}\n   edit Goal.md here, "
+                  f"loop.py review-goal, then loop.py start")
         elif not st:            # preview.4: between experiments, too
             held = driver_running(ROOT)
             print("driver    " + (f"running ({held})" if held else
@@ -6059,12 +6117,16 @@ def phase_strategize(g: dict, gs: dict, last_word: bool = False) -> str:
         if STRATEGY.exists():
             d = load(STRATEGY, None)
             if isinstance(d, dict) and d.get("decision") in (
-                    "reached", "impossible") \
-                    and str(d.get("evidence", "")).strip():
+                    "reached", "impossible", "redirect") \
+                    and str(d.get("evidence", "")).strip() \
+                    and (d.get("decision") != "redirect"
+                         or str(d.get("question", "")).strip()):
                 return "declared"
             objection = ('strategy.json must be {"decision": "reached" | '
                          '"impossible", "evidence": "<what on disk shows '
-                         'it>"}')
+                         'it>"}, or {"decision": "redirect", "evidence": '
+                         '"...", "question": "<what only the user can '
+                         'decide>"}')
         elif EXPERIMENT.exists():
             objection = contract_error(EXPERIMENT)
             if not objection:
@@ -6097,16 +6159,29 @@ def phase_declaration(g: dict, gs: dict) -> bool:
     """A declared 'reached' or 'impossible' stands only if an independent
     Evaluator confirms it (A6, D4): giving up early is self-grading too."""
     d = load(STRATEGY, {}) or {}
+    if d.get("decision") == "redirect":                     # preview.7
+        ask = (f"The Strategist asks to stop the goal for the user: "
+               f"{str(d.get('question', ''))[:600]}")
+        rule = ("CONFIRM only if the evidence on disk shows that going on "
+                "under Goal.md as written leads where the user would not "
+                "want -- a premise it rests on refuted, its judging rule "
+                "unusable on what was found -- and that no experiment, "
+                "Findings entry or line of Goal.md can settle it. REJECT a "
+                "question the loop can answer itself, saying how.")
+    else:
+        ask = (f"The Strategist declares the goal "
+               f"{str(d.get('decision')).upper()}.")
+        rule = ("CONFIRM only if the evidence on disk carries the "
+                "declaration -- for 'impossible', that no experiment "
+                "within what is left could plausibly reach the goal. "
+                "REJECT otherwise, saying what an experiment would have "
+                "to show.")
     evaluator_verdict(
-        gs, f"Mode 5 -- declaration review. The Strategist declares the "
-            f"goal {str(d.get('decision')).upper()}. Read Goal.md, "
+        gs, f"Mode 5 -- declaration review. {ask} Read Goal.md, "
             f"Concept.md, Findings.md, strategy.json and the experiment "
-            f"records:\n{experiment_list(gs)}\nCONFIRM only if the "
-            f"evidence on disk carries the declaration -- for 'impossible', "
-            f"that no experiment within what is left could plausibly reach "
-            f"the goal. REJECT otherwise, saying what an experiment would "
-            f"have to show. Write Evaluation.md and verdict.json "
-            f'{{"verdict": "CONFIRM" | "REJECT", "reason": "..."}}.',
+            f"records:\n{experiment_list(gs)}\n{rule} Write Evaluation.md "
+            f'and verdict.json {{"verdict": "CONFIRM" | "REJECT", '
+            f'"reason": "..."}}.',
         point="declaration")
     v = load(VERDICT, {}) or {}
     ok = v.get("verdict") == "CONFIRM"
@@ -6287,8 +6362,8 @@ def close_out(g: dict, gs: dict, outcome: str, reason: str,
     v = load(VERDICT, {}) or {}
     applied = apply_findings(v.get("findings"), record)
     f = findings_read()
-    for line in open_findings(st):                     # A2: backlog -> Open
-        fid = findings_add(f, "open", line, record)
+    for section, line in open_findings(st):   # A2; preview.7: by kind
+        fid = findings_add(f, section, line, record)
         if fid:
             applied.append(f"+{fid}")
     findings_write(f)
@@ -6407,6 +6482,12 @@ def write_goal_packet(g: dict, gs: dict, v: dict) -> Path:
     samples = v.get("samples") if isinstance(v.get("samples"), list) else []
     out += [f"- `{x.get('path')}` — {x.get('why', '')}" for x in samples
             if isinstance(x, dict)] or ["- (the audit chose none)"]
+    dec = [" ".join(str(x).split()) for x in v.get("decisions") or []
+           if str(x).strip()]
+    if dec:                    # preview.7 (twaiOcrV2 retro, problem 8)
+        out += ["", "## Decisions only you can make (answer each by its "
+                    "number in your sign-off)"]
+        out += [f"- S{i}: {x}" for i, x in enumerate(dec, 1)]
     out += ["", "## The chain of experiments", "",
             "| # | experiment | answers | outcome | what it showed | spend |",
             "|---|---|---|---|---|---|"]
@@ -6478,8 +6559,14 @@ def finish_goal(g: dict, gs: dict, decision: str, reason: str) -> None:
             f"caveats)? Then choose what the human should inspect, within "
             f"the human-effort budget, most informative first. Write "
             f'Evaluation.md and verdict.json {{"verdict": "REPORTED", '
+            f"List under `decisions` what only the user can decide at "
+            f"sign-off (a source to accept, a departure to weigh), one line "
+            f"each; an Open entry that bears on a reached criterion or a "
+            f"constraint is one. Write "
+            f'Evaluation.md and verdict.json {{"verdict": "REPORTED", '
             f'"answer": "...", "conclusion_audit": "...", "samples": '
-            f'[{{"path": "...", "why": "..."}}]}}.', point="conclusion")
+            f'[{{"path": "...", "why": "..."}}], "decisions": ["..."]}}.',
+        point="conclusion")
     v = load(VERDICT, {}) or {}
     packet = write_goal_packet(g, gs, v)
     keep_raw(raw, ["Evaluation.md"], {"Evaluation.md": "goal-evaluation.md"})
@@ -6507,6 +6594,121 @@ def machine_stop(gs: dict, why: str) -> None:
     sys.exit(1)
 
 
+def declared_end(g: dict, gs: dict, d: dict) -> bool:
+    """A confirmed declaration: a redirect stops for the user; 'reached'
+    first passes the human step; then the goal finishes. False when
+    the goal goes on (preview.7)."""
+    if d.get("decision") == "redirect":
+        goal_redirect(gs, d)
+        return True
+    if d.get("decision") == "reached" and human_step_problem(g, gs):
+        return False
+    finish_goal(g, gs, str(d.get("decision")), str(d.get("evidence", "")))
+    return True
+
+
+def goal_redirect(gs: dict, d: dict) -> None:
+    """The third time a person is asked (preview.7; Mark, 2026-12-07:
+    "人還是在ask跟final evaluation才涉入判斷或者中途發現方向不正確，要
+    調整"). Confirmed like any declaration, so the Strategist cannot use
+    it for a question the loop can answer; the goal stops until the user
+    changes Goal.md, has it reviewed, and starts it again."""
+    q = " ".join(str(d.get("question", "")).split())
+    gs["phase"] = "redirected"
+    gs["redirect"] = {"question": q[:1000], "at": now(),
+                      "evidence": str(d.get("evidence", ""))[:2000],
+                      "goal_hash": goal_hash()}
+    save(GSTATE, gs)
+    event("goal_redirect",
+          detail=f"the direction needs you: {q[:300]} -- edit Goal.md in "
+                 f"{ROOT}, `loop.py review-goal`, then `loop.py start`")
+
+
+def redirect_problem(gs: dict) -> str:
+    """Why a redirected goal may not resume yet, or ""."""
+    if (gs.get("redirect") or {}).get("goal_hash") == goal_hash():
+        return ("the goal is waiting for you: change Goal.md for the "
+                "redirect (" + str(gs["redirect"].get("question", ""))[:300]
+                + "), then review-goal, then start")
+    return goal_review_problem()
+
+
+def resume_redirect(g: dict, gs: dict) -> bool:
+    """Resume after the user changed Goal.md; False if they have not."""
+    why = redirect_problem(gs)
+    if why:
+        print(why)
+        return False
+    r = gs.pop("redirect")
+    gs.setdefault("redirects", []).append({**r, "resumed": now()})
+    gs["goal"], gs["phase"] = str(g.get("goal", "")), "strategize"
+    gs["objection"] = (f"The user changed Goal.md after your redirect "
+                       f"({r['question'][:400]}). Re-read it before you "
+                       f"choose.")
+    f = findings_read()
+    findings_add(f, "known", f"The user redirected the goal: "
+                             f"{r['question'][:300]}; Goal.md changed",
+                 "redirect")
+    findings_write(f)
+    save(GSTATE, gs)
+    event("goal_resumed", detail=f"after the redirect: {g.get('goal', '')}")
+    return True
+
+
+def human_step_problem(g: dict, gs: dict) -> str:
+    """Before 'reached': can the user do the step the goal ends on? ""
+    when it can, or when Goal.md names no `human_display` (preview.7).
+
+    twaiOcrV2 (retro, problem 1): the packet's crop was the box plus 2 %
+    of the page, a median 3.52x the unit; 50 Manual Verification lines
+    were written and nobody in the loop reads them, five audited item
+    images passed, and the owner found it while judging. Here an
+    Evaluator does the user's step on public data, by the rule and the
+    examples in Goal.md, before the goal may end reached; a FAIL becomes
+    an Open entry and the chain goes on."""
+    show = g.get("human_display") or []
+    if not show:
+        return ""
+    for f in ("Evaluation.md", "verdict.json"):
+        (ROOT / f).unlink(missing_ok=True)
+    evaluator_verdict(
+        gs, "Mode 7 -- the human step, before the goal may end reached. "
+            "Goal.md's `## Human effort` says what the user will judge, by "
+            "what rule, with worked examples; the screen must show: "
+            + "; ".join(show) + ". Open what the user will judge the way "
+            "they will (serve the page and read a headless screenshot "
+            "back, or open the file), on data that is not private, and "
+            "judge 3 items yourself by the rule and the examples. PASS only "
+            "if every element above is on the screen and each item could "
+            "be decided from what is shown. Write Evaluation.md and "
+            'verdict.json {"verdict": "PASS" | "FAIL", "reason": "...", '
+            '"evidence": ["..."]}.')
+    v = load(VERDICT, {}) or {}
+    ok = v.get("verdict") == "PASS"
+    why = " ".join(str(v.get("reason", "no usable verdict.json")).split())
+    if gs.get("experiments"):
+        last = gs["experiments"][-1].get("record", "")
+        if last:
+            keep_raw(ROOT / "journal" / "raw" / Path(last).stem,
+                     ["Evaluation.md"], {"Evaluation.md": "human-step.md"})
+    for f in ("Evaluation.md", "verdict.json"):
+        (ROOT / f).unlink(missing_ok=True)
+    event("human_step_" + ("ok" if ok else "failed"), detail=why[:300])
+    if ok:
+        gs.pop("human_step_failed", None)
+        return ""
+    gs["human_step_failed"] = f"the human step cannot be done: {why}"[:1000]
+    gs["objection"] = (f"The goal's criteria may read green, but the "
+                       f"human step FAILED: {why[:600]} Propose the "
+                       f"experiment that fixes it.")
+    f = findings_read()
+    findings_add(f, "open", f"The human step cannot be done as Goal.md "
+                            f"specifies: {why}", "human-step check")
+    findings_write(f)
+    save(GSTATE, gs)
+    return gs["human_step_failed"]
+
+
 def run_goal(g: dict, gs: dict) -> None:
     global DIE_HEAD
     DIE_HEAD = "EXPERIMENT STOPPED (the goal goes on)"
@@ -6519,6 +6721,8 @@ def run_goal(g: dict, gs: dict) -> None:
         if gs["phase"] == "awaiting_signoff":
             print(f"This goal is finished ({gs.get('decision')}). Read "
                   f"{gs.get('packet')} and sign off.")
+            return
+        if gs["phase"] == "redirected" and not resume_redirect(g, gs):
             return
         if gs["phase"] == "strategize":
             why = goal_out_of_budget(g, gs)
@@ -6536,8 +6740,9 @@ def run_goal(g: dict, gs: dict) -> None:
                     if phase_strategize(g, gs, last_word=True) == "declared":
                         d = load(STRATEGY, {}) or {}
                         if phase_declaration(g, gs):
-                            finish_goal(g, gs, str(d.get("decision")),
-                                        str(d.get("evidence", "")))
+                            if not declared_end(g, gs, d):
+                                finish_goal(g, gs, "unreached",
+                                            gs.get("human_step_failed", ""))
                             return
                 # preview.2: two independent reviews (the T2 conclusion
                 # audit, the T1 goal review) read "impossible" on a spent
@@ -6547,9 +6752,7 @@ def run_goal(g: dict, gs: dict) -> None:
             got = phase_strategize(g, gs)
             if got == "declared":
                 d = load(STRATEGY, {}) or {}
-                if phase_declaration(g, gs):
-                    finish_goal(g, gs, str(d.get("decision")),
-                                str(d.get("evidence", "")))
+                if phase_declaration(g, gs) and declared_end(g, gs, d):
                     return
                 if sum(1 for x in gs["declarations"]
                        if not x["confirmed"]) >= MAX_DECLARATIONS:
@@ -6576,7 +6779,7 @@ def run_goal(g: dict, gs: dict) -> None:
         close_out(g, gs, outcome, reason, st)
         if g.get("reached"):
             ok, crit = check_criteria({"criteria": g["reached"]})
-            if ok:
+            if ok and not human_step_problem(g, gs):        # preview.7
                 finish_goal(g, gs, "reached",
                             "the Goal's reached criteria read green: "
                             + "; ".join(criteria_line(r) for r in crit))
@@ -6613,6 +6816,13 @@ GOAL_CHECKS = {
     "C5": "every constraint the user stated is held by forbid_read / "
           "forbid_write / forbid_text, or is a known hook limit",
     "C6": "the budgets can buy at least one experiment",
+    # preview.7 (twaiOcrV2 retro, problems 1-2; Mark 2026-12-07): the
+    # owner's judging rule entered Concept.md after the goal, and the
+    # packet's crop could not show what it needed
+    "C7": "the human step can be done: the judging rule, with its worked "
+          "examples, lets someone else decide an item; `human_display` "
+          "names what the screen must show for that rule; and items x "
+          "seconds per item fit the human-effort budget",
 }
 KNOWN_HOOK_LIMITS = (
     "`git log -p` and its variants (`-u`, `--patch`, `-1 -p`)",
@@ -6944,6 +7154,9 @@ def phase_signoff(args: list) -> None:
         die('usage: loop.py signoff accept|caveats|reject "<your words>"')
     packet = ROOT / gs["packet"]
     text = packet.read_text()
+    asked = re.findall(r"^- (S\d+): (.*)$", text, re.M)       # preview.7
+    unanswered = [(n, q) for n, q in asked
+                  if not re.search(rf"\b{n}\b", words)]
     text = re.sub(r"## Sign-off \(yours\).*\Z",
                   f"## Sign-off (yours)\n- Verdict: **{verdict}**\n"
                   f"- Your words ({now()[:10]}): {words}\n", text, flags=re.S)
@@ -6966,7 +7179,11 @@ def phase_signoff(args: list) -> None:
           f"on this branch)\n"
           f"  primary   delete the Goal.md you wrote in the tree you started "
           f"from\n"
-          f"  worktree  git worktree remove {ROOT}")
+          f"  worktree  git worktree remove {ROOT}"
+          + ("\n\nYour words do not name these decisions; the record "
+             "keeps your words as given:\n"
+             + "\n".join(f"  {n}  {q[:200]}" for n, q in unanswered)
+             if unanswered else ""))
 
 
 def phase_findings(args: list, source: str = "discussion") -> None:
@@ -7103,6 +7320,11 @@ def main() -> None:
     g["budgets"] = {**(project_cfg().get("budgets") or {}), **g["budgets"]}
 
     if args and args[0] == "start":
+        gs0 = load(GSTATE, None)
+        if isinstance(gs0, dict) and gs0.get("phase") == "redirected":
+            why = redirect_problem(gs0)                      # preview.7
+            if why:
+                die(why)
         if not in_linked_worktree() and not GSTATE.exists():
             why = signoff_leftovers(g)                       # preview.7
             if why:
@@ -7111,6 +7333,12 @@ def main() -> None:
             why = goal_review_problem()
             if why:
                 die(why)
+        # preview.7: a goal now also stops for a confirmed redirect, and
+        # nothing else tells the user (twaiOcrV2 had no notify.sh in either
+        # tree). Watching `status` yourself is a choice you state.
+        if notify_gap() and "--no-push" not in argv:
+            die(notify_gap() + ".\n  Or `loop.py start --no-push` to "
+                "watch `loop.py status` yourself.")
         phase_start(g, allow_here)
         return
     if args and args[0] == "check":

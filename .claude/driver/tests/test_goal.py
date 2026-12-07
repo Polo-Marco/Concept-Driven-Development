@@ -38,6 +38,174 @@ class TestSignoffLeftovers(DriverCase):
         sh("git checkout -q -b loop/other && git commit -q --allow-empty "
            "-m 'wip(loop): not signed off' && git checkout -q master")
         self.assertEqual(loop.signoff_leftovers({"goal": "next"}), "")
+        sh("git checkout -q -b loop/x && git commit -q --allow-empty -m "
+           "'goal(loop): signed off (accept) -- x' && git checkout -q master")
+        self.write_goal()
+        self.assertIn("loop/x is not merged", self.run_cmd("check"))
+        with self.assertRaises(SystemExit), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.run_cmd("start", "--no-push")
+        self.assertIn("loop/x is not merged", err.getvalue())
+
+
+class TestPreview7Goal(GoalWorld):
+    """twaiOcrV2 retro and Mark's choices of 2026-12-07: the human at the
+    front, at the end, and when the direction needs them (redirect);
+    the human step done by an Evaluator before 'reached'; decisions only
+    the user can make, numbered."""
+
+    def declare_redirect(self, st, prompt, question="Is a scan judged by "
+                         "the text layer or by the image?"):
+        loop.STRATEGY.write_text(json.dumps(
+            {"decision": "redirect", "evidence": "e1: the text layer is "
+             "empty on 18 % of pages", "question": question}))
+        return "done"
+
+    def test_a_confirmed_redirect_waits_for_a_changed_reviewed_goal(self):
+        self.goal.pop("reached")
+        loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
+        self.script["strategist"] = [
+            lambda st, p: self.declare_redirect(st, p, question=""),
+            self.declare_redirect]
+        gs = self.run_goal()
+        self.assertEqual(gs["phase"], "redirected")
+        self.assertIn("strategist_refused", self.kinds())    # no question
+        self.assertIn("goal_redirect", self.kinds())
+        self.assertIn("text layer or by the image", gs["redirect"]["question"])
+        self.assertIn("waiting for you", loop.redirect_problem(gs))
+        out = self.run_cmd("status")
+        self.assertIn("WAITING FOR YOU: the direction needs you", out)
+        with self.assertRaises(SystemExit), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.run_cmd("start", "--here", "--no-push")
+        self.assertIn("waiting for you", err.getvalue())
+        gs = self.run_goal()                                   # unchanged
+        self.assertEqual(gs["phase"], "redirected")
+        self.goal["goal"] = "raise acc on scans, judged by the image"
+        loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
+        self.assertIn("not been reviewed", loop.redirect_problem(gs))
+        (self.tmp / loop.GOAL_REVIEW).write_text(json.dumps(
+            {"hash": loop.goal_hash(), "verdict": "OK"}))
+        self.assertEqual(loop.redirect_problem(gs), "")
+        self.goal["budgets"]["max_experiments"] = 1
+        loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
+        (self.tmp / loop.GOAL_REVIEW).write_text(json.dumps(
+            {"hash": loop.goal_hash(), "verdict": "OK"}))
+        gs = self.run_goal()
+        self.assertEqual(len(gs["redirects"]), 1)
+        self.assertIn("goal_resumed", self.kinds())
+        after = [p for r, p in self.prompts if r == "strategist"][2]
+        self.assertIn("changed Goal.md after your redirect", after)
+        self.assertTrue(any("The user redirected the goal" in t
+                            for _, t in loop.findings_read()["known"]))
+        self.assertEqual(len(gs["experiments"]), 1)
+
+    def test_reached_waits_for_the_human_step(self):
+        self.ACC = [0.5]
+        self.goal["human_display"] = ["the unit's box on the page image",
+                                      "the transcription beside it"]
+        self.assertEqual(loop.goal_problems(self.goal), [])
+        loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
+        fails, real = ["the crop shows the whole page, no box"], self.evaluator
+
+        def evaluator(st, prompt):
+            if not prompt.startswith("Mode 7"):
+                return real(st, prompt)
+            self.assertIn("the transcription beside it", prompt)
+            (self.tmp / "Evaluation.md").write_text("judged 3 items\n")
+            loop.VERDICT.write_text(json.dumps(
+                {"verdict": "FAIL", "reason": fails.pop(0)} if fails
+                else {"verdict": "PASS", "reason": "box and text shown"}))
+        self.evaluator = evaluator
+        gs = self.run_goal()
+        self.assertEqual(gs["decision"], "reached")
+        self.assertEqual(len(gs["experiments"]), 2)      # one more for it
+        k = self.kinds()
+        self.assertIn("human_step_failed", k)
+        self.assertIn("human_step_ok", k)
+        second = [p for r, p in self.prompts if r == "strategist"][1]
+        self.assertIn("human step FAILED: the crop shows the whole page",
+                      second)
+        self.assertTrue(any("The human step cannot be done" in t
+                            for _, t in loop.findings_read()["open"]))
+        rec = Path(gs["experiments"][0]["record"]).stem
+        self.assertTrue((self.tmp / "journal" / "raw" / rec /
+                         "human-step.md").exists())
+        self.assertEqual(loop.goal_problems(
+            {**self.goal, "human_display": "a box"})[-1:],
+            ["human_display: a list of what the screen must show, or "
+             "leave it out"])
+
+    def test_the_close_out_files_backlog_by_kind(self):
+        self.goal["budgets"]["max_experiments"] = 1
+        loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
+        real = self.evaluator
+
+        def evaluator(st, prompt):
+            real(st, prompt)
+            v = json.loads(loop.VERDICT.read_text())
+            if v.get("verdict") == "PASS":
+                v["backlog"] = ["fact: the bench caps at 40 steps",
+                                "question: does lr 0.003 transfer?",
+                                "debt: report.py repeats a loop"]
+                loop.VERDICT.write_text(json.dumps(v))
+        self.evaluator = evaluator
+        gs = self.run_goal()
+        f = loop.findings_read()
+        self.assertTrue(any("the bench caps at 40 steps" in t
+                            for _, t in f["known"]))
+        self.assertTrue(any("does lr 0.003 transfer?" in t
+                            for _, t in f["open"]))
+        self.assertFalse(any("report.py" in t for k in ("known", "open")
+                             for _, t in f[k]))
+        record = (self.tmp / gs["experiments"][0]["record"]).read_text()
+        self.assertIn("- [debt] debt: report.py repeats a loop", record)
+
+    def test_a_last_word_reached_whose_human_step_fails_is_unreached(self):
+        self.goal["budgets"]["max_experiments"] = 1
+        self.goal.pop("reached")
+        self.goal["human_display"] = ["the box"]
+        loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
+
+        def declare(st, prompt):
+            loop.STRATEGY.write_text(json.dumps(
+                {"decision": "reached", "evidence": "results/e1"}))
+            return "done"
+        self.script["strategist"] = [lambda st, p: None, declare]
+        real = self.evaluator
+
+        def evaluator(st, prompt):
+            if prompt.startswith("Mode 7"):
+                loop.VERDICT.write_text(json.dumps(
+                    {"verdict": "FAIL", "reason": "no box on the crop"}))
+                return
+            real(st, prompt)
+        self.evaluator = evaluator
+        gs = self.run_goal()
+        self.assertEqual(gs["decision"], "unreached")
+        self.assertIn("no box on the crop", gs["decision_reason"])
+
+    def test_decisions_only_the_user_can_make_are_numbered(self):
+        real = self.evaluator
+
+        def evaluator(st, prompt):
+            real(st, prompt)
+            if prompt.startswith("Mode 6"):
+                v = json.loads(loop.VERDICT.read_text())
+                v["decisions"] = ["accept dots-ocr's org from a card link?",
+                                  "do 87 cache writes breach the rule?"]
+                loop.VERDICT.write_text(json.dumps(v))
+        self.evaluator = evaluator
+        gs = self.run_goal()
+        text = (self.tmp / gs["packet"]).read_text()
+        self.assertIn("## Decisions only you can make", text)
+        self.assertIn("- S2: do 87 cache writes breach the rule?", text)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            loop.phase_signoff(["signoff", "caveats",
+                                "S1 accepted: the card links the repo"])
+        self.assertIn("do not name these decisions", out.getvalue())
+        self.assertIn("S2  do 87 cache writes", out.getvalue())
+        self.assertNotIn("S1  accept", out.getvalue())
 
 
 class TestGoalChain(GoalWorld):
@@ -467,10 +635,15 @@ class TestPanelRules(DriverCase):
         v, text, split = loop.panel_combine("conclusion", [
             member("a", {"verdict": "REPORTED", "answer": "yes",
                          "conclusion_audit": "holds",
-                         "samples": [{"path": "p1"}, {"path": "p2"}]}),
+                         "samples": [{"path": "p1"}, {"path": "p2"}],
+                         "decisions": ["accept the card link?"]}),
             member("b", {"verdict": "REPORTED", "answer": "no",
                          "conclusion_audit": "overclaims",
-                         "samples": [{"path": "p1"}, {"path": "p3"}]})])
+                         "samples": [{"path": "p1"}, {"path": "p3"}],
+                         "decisions": ["accept the card link?",
+                                       "weigh 87 cache writes?"]})])
+        self.assertEqual(v["decisions"], ["accept the card link?",
+                                          "weigh 87 cache writes?"])
         self.assertEqual(v["answer"], "yes")
         self.assertIn("[a] holds", v["conclusion_audit"])
         self.assertIn("[b] overclaims", v["conclusion_audit"])

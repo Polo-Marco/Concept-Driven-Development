@@ -303,7 +303,7 @@ echo "  2. review the goal (an Evaluator, ~\$0.5; start refuses without it):"
 echo "       python3 .claude/driver/loop.py review-goal"
 echo
 echo "  3. start the loop (creates ../$(basename "$DIR")-loop, runs detached; logs/driver.log):"
-echo "       python3 .claude/driver/loop.py start"
+echo "       python3 .claude/driver/loop.py start   # --no-push without notify.sh"
 echo
 echo "  4. nothing waits for you until the goal finishes; watch with:"
 echo "       python3 .claude/driver/loop.py status"

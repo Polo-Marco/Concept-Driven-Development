@@ -949,18 +949,44 @@ class TestCarry(IterateCase):
         self.assertIn("Already in the backlog", audit)
         self.assertIn("`c3: ...`", audit)
         self.assertNotIn("Already in the backlog", loop.carry_text(st))
-        self.assertEqual(len(loop.open_findings(st)), 5)
+        # unlabelled backlog is debt (preview.7): only the carry is left
+        self.assertEqual(loop.open_findings(st),
+                         [("open", "keep x (t1; carried, never resolved)")])
+
+    def test_backlog_kinds_decide_where_a_finding_goes(self):
+        """D1 (twaiOcrV2 retro): Open grew 8 -> 45, 24 of them code debt;
+        eleven planted breaks the suite missed were filed as backlog."""
+        st = {}
+        loop.absorb_carry(st, {"carry": ["guidance"], "backlog": [
+            "defect: planting acc := 0 in metrics() leaves the suite green",
+            "fact: the wrapper refuses dirs inside the repo",
+            "question: does the rule transfer to scans?",
+            "debt: _parse_errors reads the latest raw run",
+            "an unlabelled style note"]}, "t1")
+        loop.absorb_carry(st, {"backlog": [
+            "c1: fact: guidance turned out to be a fact"]}, "t1")
+        self.assertEqual([i["line"] for i in st["carry"]],
+                         ["defect: planting acc := 0 in metrics() leaves "
+                          "the suite green"])                # carried
+        got = loop.open_findings(st)
+        self.assertIn(("known", "the wrapper refuses dirs inside the repo "
+                                "(t1)"), got)
+        self.assertIn(("known", "guidance turned out to be a fact (t1)"), got)
+        self.assertIn(("open", "does the rule transfer to scans? (t1)"), got)
+        self.assertFalse([x for x in got if "_parse_errors" in x[1]
+                          or "style note" in x[1]])        # the record's
+        self.assertEqual(len(got), 4)
 
     def test_the_final_audit_resolves_and_leaves_a_backlog(self):
         st = self.iterate_state(phase="final_eval")
         loop.absorb_carry(st, {"carry": ["a", "b"]}, "t1")
         self.script([dict(self.PASS, resolved=["c1"],
-                          backlog=["for a later loop"])])
+                          backlog=["question: for a later loop"])])
         loop.phase_final(self.write_goal(), st)
         self.assertEqual(st["phase"], "done")
         self.assertEqual(loop.open_findings(st),
-                         ["for a later loop (final audit)",
-                          "b (t1; carried, never resolved)"])
+                         [("open", "for a later loop (final audit)"),
+                          ("open", "b (t1; carried, never resolved)")])
 
 
 class TestPauseAfter(IterateCase):

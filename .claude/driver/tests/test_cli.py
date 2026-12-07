@@ -239,6 +239,19 @@ class TestStart(DriverCase):
         self.assertEqual(loop.unfinished_other_goal(target,
                                                     {"goal": "goal A"}), "")
 
+    def test_start_needs_push_or_your_word_that_you_will_watch(self):
+        seen = self.capture_launch()
+        self.write_goal()
+        (self.tmp / loop.GOAL_REVIEW).write_text(json.dumps(
+            {"hash": loop.goal_hash(), "verdict": "OK"}))
+        with self.assertRaises(SystemExit), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.run_cmd("start", "--here")
+        self.assertIn("start --no-push", err.getvalue())
+        self.assertNotIn("cmd", seen)
+        self.run_cmd("start", "--here", "--no-push")
+        self.assertIn("cmd", seen)
+
     def test_one_driver_per_tree(self):
         loop.hold_driver_lock()
         self.assertRegex(loop.driver_running(), r"^pid \d+ since ")

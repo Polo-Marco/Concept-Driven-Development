@@ -166,7 +166,8 @@ You:     [loop] Verify the paper's claim that X improves Y on
          Gemma-4-e2b-it.
 Agent:   [shows what Findings learned since your last sign-off; asks
           what counts as verified, what as refuted, the budget, the
-          models, what you will inspect at the end]
+          models, what you will judge at the end, by what rule, on
+          what screen, with a few worked examples]
          "The goal is reached when an experiment shows the effect or
           rules it out at the pre-registered power; it stops at $150
           or 6 experiments; at the end I ask you to inspect 2
@@ -193,8 +194,10 @@ enforced by the hook for every role, as is `forbid_write`.
 overwritten, so add `Read|Grep|NotebookRead` to its PreToolUse matcher
 yourself; the driver refuses a goal with `forbid_read` until you do. Copy
 `.claude/driver/notify.sh.example` to `notify.sh` for push
-notifications: `experiment_done`, `goal_finished` and
-`machine_stopped` are the three you read.
+notifications: `experiment_done`, `goal_finished`, `machine_stopped`
+and `goal_redirect` (the Strategist found the direction wrong, an
+Evaluator agreed: change `Goal.md`, `review-goal`, `start`) are the ones
+you read; `start` refuses without it unless you pass `--no-push`.
 
 ## File Structure
 

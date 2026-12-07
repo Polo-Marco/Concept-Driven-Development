@@ -11,13 +11,13 @@ states the rules. The incident behind each one lives in
 ## Where the human is
 
 At the **front** — `[init]` sets the direction (`Concept.md`), the
-`[loop]` Ask phase writes the goal with the user (`Goal.md`) — and at
-the **end**, the final evaluation of a reached or impossible goal.
-Nowhere in between: no gate waits for a person — unless `Goal.md`
+`[loop]` Ask phase writes the goal with the user (`Goal.md`), and
+settles whatever only they can judge — and at the **end**, the final
+evaluation. In between only when the direction is wrong: a confirmed
+`redirect` stops the goal until the user changes `Goal.md`. No gate waits for a person — unless `Goal.md`
 asks for one (`"human_gate": "first-plan"`: the first experiment's plan
 waits for `approve` / `reject`), because a constraint protects
-something no close-out can undo. `start` refuses a goal whose current
-text was not reviewed (`review-goal`, Mode 0). The other exception is a
+something no close-out can undo. The other exception is a
 machine that cannot continue (a dead host, a lapsed login, a full disk,
 an outage past its wait): the driver alerts and stops; `start` resumes
 where it stopped.
@@ -90,8 +90,8 @@ where it stopped.
 ```
 Goal.md (frozen) + Findings.md
   → Strategist: next Experiment.md (answers an Open entry; every outcome
-    pre-registered)  — or strategy.json "reached" | "impossible"
-      → declaration: Evaluator CONFIRM ends the goal; REJECT goes back
+    pre-registered)  — or strategy.json "reached" | "impossible" |
+    "redirect" → Evaluator CONFIRM ends (or, redirect, pauses) the goal
   → per experiment: Planner → Evaluator contract review (OK|REVISE)
       → gate clears itself on OK with no CRITERIA CONCERN /
         OPEN ASSUMPTION — otherwise the experiment ENDS
@@ -104,8 +104,9 @@ Goal.md (frozen) + Findings.md
   → close-out: Evaluator drafts what it taught; the driver writes it
     into Findings.md, archives the record, commits `exp(loop):`, pushes
     a digest
-  → Goal.md `reached` criteria green, a confirmed declaration, or the
-    goal budget spent ("unreached", not "impossible") → final evaluation
+  → Goal.md `reached` criteria green and the human step done (Mode 7,
+    with `human_display`), a confirmed declaration, or the goal budget
+    spent ("unreached", not "impossible") → final evaluation
     → the user signs off
 ```
 
@@ -150,21 +151,20 @@ stops the driver.
   evidence it reproduces (a quote in a file, a command whose output
   contains `expect`); an unbacked concern is carried as advice, and a
   gate concern counts only when most members raised one. A declaration
-  goes by majority (a tie is a rejection; the dissent is in the
-  reason). The conclusion shows every member's audit. Fewer than two
-  usable verdicts: the one that came back decides, disclosed. Splits are
-  logged to `logs/panel.jsonl` and listed in the final evaluation.
+  goes by majority (a tie rejects). The conclusion shows every member's
+  audit. One usable verdict decides alone, disclosed. Splits go to
+  `logs/panel.jsonl` and the final evaluation.
 - **Carry**: `carry` lines reach every later dispatch until a verdict
-  lists their id as `resolved`; `backlog` lines and carry still open
-  become Open entries of `Findings.md` at close-out.
+  lists their id as `resolved`. A `backlog` line opens with its kind:
+  `defect:` is carried instead, `fact:` becomes Known, `question:` Open,
+  `debt:` (or none) stays in the record. Open carry becomes Open.
 - **Adjudication (Mode 3)** for a Generator `STATUS: stopped`, an
   exhausted retry cap and a trial that dies twice identically: REPLAN /
   RETRY / ESCALATE, fail-CLOSED.
 - **Dead sessions**: re-dispatched once. Connectivity deaths stop the
-  runtime clock, probe every 60 s up to `budgets.max_network_wait_min`
-  (default 120) and re-dispatch on `network_restored`; past it, the
-  machine cannot continue. A live Evaluator that wrote no verdict is
-  asked once more.
+  clock and probe every 60 s up to `budgets.max_network_wait_min`
+  (default 120), then the machine cannot continue. An Evaluator that
+  wrote no verdict is asked once more.
 - **Trial checks**: no model watches a trial. The driver kills on its
   own clock — `stall` is `now − max(mtime(log), mtime(writes:))` against
   `stall_min` (none, no stall kill) — and on a `kill_on:` string of the
@@ -176,13 +176,12 @@ stops the driver.
   end the chain — with money left, the Strategist first gets one last
   word: a declaration only, reviewed like any other. Goal budgets are hot-reloadable from the worktree's
   `Goal.md`. `max_wall_hours` meters driver runtime, not the calendar.
-- **GPU-hours** are a trial's wall time × `**GPUs:**` (default 1).
+- **GPU-hours**: a trial's wall time × `**GPUs:**` (default 1).
 - **A replan that fixes an environment fact fixes the environment**
   (the environment script or a `Preflight` check, never only the Trial
   line).
-- **Where the time went**: each record's Outcome splits runtime into
-  trials and the sessions outside them, with the GPU's mean utilisation
-  during trials.
+- **Where the time went**: each record splits runtime into trials and
+  sessions, with the GPU's mean utilisation during trials.
 
 ## User commands
 
@@ -199,13 +198,15 @@ python3 .claude/driver/loop.py note "<what you changed and why>"
 python3 .claude/driver/loop.py signoff accept|caveats|reject "<your words>"
 ```
 
-- `review-goal` blocks only on six fixed checks (C1–C6), each blocker
+- `review-goal` blocks only on seven fixed checks (C1–C7), each blocker
   with the wrong ending it would cause and evidence the driver
   reproduces; items get ids, the user accepts one with a reason, the
   next round reviews only the change and the open items, and at most
   five questions come back. What the user accepted is listed in the
   final evaluation.
-- `start` runs the driver detached; its output is `logs/driver.log`.
+- `start` runs the driver detached (`logs/driver.log`); it refuses an
+  unreviewed goal, a signed-off goal left unmerged, and no `notify.sh`
+  (`--no-push`: you watch `status`).
 - `pause-after` stops cleanly after the named ticket PASSES and
   commits (`paused`); `start` resumes.
 - `note` records a manual change under a running goal when it is made.
@@ -213,9 +214,9 @@ python3 .claude/driver/loop.py signoff accept|caveats|reject "<your words>"
   (`journal/goal-*.md`), archives `Goal.md`, and commits. It prints,
   never runs, the merge.
 
-**Push (recommended):** `.claude/driver/notify.sh` (see the `.example`)
-receives every event; `experiment_done`, `goal_finished` and
-`machine_stopped` are the three a person reads.
+**Push:** `.claude/driver/notify.sh` (see the `.example`) receives
+every event; a person reads `experiment_done`, `goal_finished`,
+`goal_redirect` and `machine_stopped`.
 
 ## Machine-readable artifacts
 

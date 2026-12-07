@@ -18,7 +18,9 @@ whether it actually holds together.
 
 This is NOT a checklist aggregator. The TDD layer and each ticket's
 Manual Verification already exist; repeating them adds no value. Your
-value is the four independent audits below and a clear verdict.
+value is the four independent audits below and a clear verdict. (In
+loop mode nobody performs Manual Verification: the user's own step is
+done before "reached" in Mode 7, `.claude/agents/cdd-evaluator.md`.)
 
 The user remains the final evaluator. Your job is to give them a
 trustworthy, actionable verdict — fast.

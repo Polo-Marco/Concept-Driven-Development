@@ -44,10 +44,15 @@ degraded loop produces a false record of how the work was done.
    the answer, the conclusion audit, what Findings learned, and the
    samples it chose for them to inspect. Their verdict goes in their own
    words: `python3 .claude/driver/loop.py signoff accept|caveats|reject
-   "<their words>"`. Never sign off for them.
+   "<their words>"`. Never sign off for them. If the packet lists
+   `## Decisions only you can make`, ask each one by its number
+   (`S1`…) and put the answers in their words.
    A signed-off goal's `Findings.md` lives on its `loop/<goal>` branch:
    if `git branch --no-merged` lists it, merge it first, or this
-   discussion starts from stale ground.
+   discussion starts from stale ground (`start` refuses until then).
+   **A goal in phase `redirected`** waits for the user the same way:
+   read the Strategist's question and its evidence with them, change
+   `Goal.md` in the worktree together, `review-goal`, then `start`.
 2. **Run `python3 .claude/driver/loop.py findings`** and walk the user
    through every entry new since the last sign-off — Known, Ruled out,
    Open. This is where the next goal starts from; a Ruled out entry is
@@ -82,9 +87,25 @@ get there are the Strategist's, later. Ask, until each is answered:
   (required), `max_gpu_hours`, `max_wall_hours`,
   `max_network_wait_min` (default 120). Each experiment is clamped to
   what the goal has left. Propose; the user confirms.
-- **The human-effort budget** — what the user will do at the end:
-  "inspect 3 PDFs", "read the report and one diff". The final audit
-  chooses that many samples, the most informative first.
+- **The human evaluation — ask the most here.** The user is not asked
+  again until the end, so whatever only they can judge is settled now,
+  well enough that someone else could judge for them:
+  - **what** they judge (a page, a block, a field) and **how many**;
+  - **the rule** — what counts as right, which errors they tolerate —
+    and **3–5 worked examples** from real data if any exists: the user
+    judges each and says why. These go into `Goal.md`; the loop's
+    Evaluators judge by them;
+  - **the screen** — what it must show for that rule (the source region
+    and its box, the context around it, zoom or rotation, the output
+    beside it) and what it must hide (model names, agreement). Each
+    element is a line of `human_display`;
+  - **the least effort** — one key per item, only items the machine
+    cannot decide, a sample size from the interval they need (≈33 per
+    stratum ≈ ±15 points), seconds per item × items within their time;
+  - **what the judgements decide** — the scoring script and the number
+    that matters at sign-off.
+  Then the human-effort budget: "judge 100 items, ~20 s each", "read
+  the report and one diff". The final audit picks that many samples.
 - **Constraints**: models the WORK may use (a base model, an API), data,
   compute, what must never be touched, cost the user will not pay.
 - **Models and effort, one per role, by FULL ID** (a bare tier name is
@@ -147,7 +168,10 @@ get there are the Strategist's, later. Ask, until each is answered:
 [Models the work may use, data, compute, what never to touch.]
 
 ## Human effort
-[What the user will inspect at the end.]
+[What the user judges and how many; the rule; the worked examples, each
+with the user's verdict and why; what the screen shows and hides; the
+scoring script. Or, for a goal with nothing to judge: what the user will
+inspect at the end.]
 
 ## Environment
 [Each fact a pasted command + output.]
@@ -161,6 +185,7 @@ get there are the Strategist's, later. Ask, until each is answered:
   "reached": [{"metric": "delta", "op": ">=", "value": 0.02,
                "source": "results/best.json"}],
   "human_effort": "inspect 3 transcripts the audit picks",
+  "human_display": ["the transcript beside the task it answers"],
   "forbid_read": ["data/private/*"], "forbid_text": ["api.openai.com"],
   "models": {"strategist": "claude-opus-5-5", "planner": "claude-opus-5-5",
              "generator": "claude-sonnet-5-5", "evaluator": "claude-opus-5-5"},
@@ -178,8 +203,8 @@ reached (which is not "impossible"), at $400 or 10 experiments. At the end I wil
 inspect 3 transcripts. **Nothing else decides it.** Correct?"*
 
 **Then review it, with the user still here**: `python3
-.claude/driver/loop.py review-goal`. An Evaluator blocks only on six
-fixed checks, each blocker with the wrong ending it would cause and
+.claude/driver/loop.py review-goal`. An Evaluator blocks only on seven
+fixed checks (C7: the human step can be done), each blocker with the wrong ending it would cause and
 evidence the driver re-checks; it returns numbered items (`G1`…), advice
 that does not block, and at most five questions for the user. Ask the
 user the questions; for each item, revise `Goal.md` or let the user
@@ -190,7 +215,10 @@ item or whose current text was not reviewed.
 
 After confirmation `Goal.md` is frozen — the hook denies every loop
 session's edit, and you do not edit it either. The user may raise a
-budget in the worktree's `Goal.md`; nothing else in it changes.
+budget in the worktree's `Goal.md`; nothing else in it changes, except
+after a confirmed redirect (step 1). With `human_display` set, an
+Evaluator does the user's step on public data before the goal may end
+reached.
 
 ### 5. Start the driver yourself
 
@@ -209,16 +237,17 @@ Relay `start`'s output, then stay available:
   commit; `start` resumes. Never kill the driver as a pause.
 - **Any manual change under a running goal gets a note the moment it is
   made**: `python3 .claude/driver/loop.py note "<what and why>"`.
-- **A `machine_stopped` alert** is the one mid-goal event that needs a
-  person: say what the machine needs (a login, disk, the network), and
-  after it is fixed run `start` — it resumes where it stopped.
+- **A `machine_stopped` alert** needs a person: say what the machine
+  needs (a login, disk, the network); after it is fixed, `start`
+  resumes. **A `goal_redirect` alert** is the direction itself: step 1.
 - **At the end**, `goal_finished`: open the packet with the user (step
   1.1). Never sign off yourself.
 
 Tell the user: nothing waits for them until the goal is reached or
-shown impossible; each experiment ends with a one-line digest
-(`experiment_done`) if `notify.sh` is set up — say plainly if `start`
-warned it is missing; `max_wall_hours` is driver runtime, not calendar.
+shown impossible, or the direction needs them; each experiment ends
+with a one-line digest (`experiment_done`). `start` refuses without
+`notify.sh` unless the user says they will watch `status`
+(`start --no-push`); `max_wall_hours` is driver runtime, not calendar.
 
 ## Experiment contracts — the rules the Strategist follows
 
