@@ -315,6 +315,15 @@ class TestContractReview(DriverCase):
                       [e["event"] for e in self.events()])
         self.assertIn("NOT completed", st["contract"])
 
+    def test_the_share_counts_this_plan_phase_only(self):
+        # preview.8: a replan after $6 of $10 went on execution still
+        # gets its revision reviewed (847 experiment toy)
+        calls, st = [], {"spent_usd": 6.0, "plan_phase_usd": 6.0}
+        loop.claude = self.reviewer(calls, ("REVISE", "OK"), usd=1.0)
+        loop.phase_contract_review(self.write_goal(), st)
+        self.assertEqual(calls, ["evaluator", "planner", "evaluator"])
+        self.assertIn("OK", st["contract"])
+
     def test_the_first_review_is_always_bought(self):
         calls, st = [], {"spent_usd": 9.5}                 # over half
         loop.claude = self.reviewer(calls, ("OK",), usd=3.0)
@@ -645,6 +654,20 @@ class TestGoalAndExperimentContracts(DriverCase):
         self.assertIn('"question"', " ".join(loop.experiment_problems(
             "## From the direction to this experiment\n" + "x" * 60,
             {"answers": "new"}, f)))
+
+    def test_recorders_alone_cannot_read_red(self):
+        """preview.8 (the 847 toys): all `>= 0` let an empty run pass."""
+        f = {"known": [], "ruled_out": [], "open": [("U1", "q")],
+             "history": []}
+        text = "## From the direction to this experiment\n" + "x" * 60
+        rec = {"metric": "n", "op": ">=", "value": 0, "source": "r.json"}
+        bad = loop.experiment_problems(
+            text, {"answers": "U1", "criteria": [rec, rec]}, f)
+        self.assertIn("every criterion is a recorder", " ".join(bad))
+        ran = dict(rec, op=">=", value=1,
+                   probe="by construction: nothing ran writes 0")
+        self.assertEqual(loop.experiment_problems(
+            text, {"answers": "U1", "criteria": [rec, ran]}, f), [])
 
     def test_models_come_from_the_goal_and_budgets_are_clamped(self):
         self.write_goal(models=dict(loop.DEFAULT_MODELS,

@@ -81,7 +81,10 @@ Rules the driver and the contract review enforce:
   experiment completes whichever way it comes out, and let the
   close-out read the answer. Use a real bar only where the experiment
   is meaningless below it — and then it needs a `probe` (the command
-  run and what it printed) or `by construction: <why>`.
+  run and what it printed) or `by construction: <why>`. Recorders
+  alone are refused: one criterion reads red when nothing ran (what
+  ran `>= 1`, `by construction`). A `build` or `modify` is not a
+  question: its criteria are the bars that define done.
 - **Each `source` is a path only this experiment writes**
   (`results/<experiment-slug>/…`). A path an earlier experiment wrote
   is refused.

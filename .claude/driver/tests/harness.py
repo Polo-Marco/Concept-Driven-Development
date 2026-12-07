@@ -387,7 +387,8 @@ class GoalWorld(DriverCase):
     def write_experiment(self, k, answers="U1", **over):
         c = {"goal": f"measure acc {k}", "type": "modify",
              "answers": answers, "builds_on": [],
-             "criteria": [{"metric": "acc", "op": ">=", "value": 0,
+             "criteria": [{"metric": "acc", "op": ">", "value": 0,
+                           "probe": "by construction: no run writes 0",
                            "source": f"results/e{k}/out.json"}],
              "budgets": {"max_usd": 30, "max_iterations": 6},
              "evaluation_cadence": "per-iteration"}

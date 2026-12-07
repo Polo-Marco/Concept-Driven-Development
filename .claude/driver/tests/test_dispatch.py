@@ -128,6 +128,14 @@ class TestDispatch(SessionCase):
         self.assertTrue(all(len(a) < 128_000 for a in cmd))
         # capped at what the loop has left
         self.assertEqual(cmd[cmd.index("--max-budget-usd") + 1], "6.00")
+        # the final evaluation may run past the cap by its reserve
+        with loop.final_evaluation():
+            loop.claude({"spent_usd": 10.0}, "planner", "p")
+        self.assertEqual(seen[-1][0][seen[-1][0].index(
+            "--max-budget-usd") + 1], "1.00")
+        loop.claude({"spent_usd": 10.0}, "planner", "p")
+        self.assertEqual(seen[-1][0][seen[-1][0].index(
+            "--max-budget-usd") + 1], "0.01")
         self.assertEqual(cmd[cmd.index("--effort") + 1], "high")
         cmd = seen[1][0]
         self.assertEqual(cmd[cmd.index("--effort") + 1], "xhigh")
@@ -230,7 +238,10 @@ class TestRoleClocks(SessionCase):
         exp_roles = {"planner": {"sessions": 2, "minutes": 9.0, "usd": 4.0,
                                  "models": {"fable": 1, "opus": 1}}}
         gs = {"roles": {"strategist": {"sessions": 1, "minutes": 1.0,
-                                       "usd": 1.0, "models": {"opus": 1}}},
+                                       "usd": 1.0, "models": {"opus": 1}},
+                        "evaluator_panel": {"sessions": 2, "minutes": 3.0,
+                                            "usd": 0.5,
+                                            "models": {"opus": 1, "grok": 1}}},
               "experiments": [{"roles": exp_roles}, {"roles": exp_roles}]}
         roles = loop.goal_roles(gs)
         self.assertEqual(roles["planner"]["sessions"], 4)
@@ -238,6 +249,8 @@ class TestRoleClocks(SessionCase):
         table = "\n".join(loop.role_table(cfg, {"roles": roles}, live=False))
         self.assertRegex(table, r"planner\s+fable\+opus\s+\S+\s+4\s")
         self.assertRegex(table, r"strategist\s+opus\s+\S+\s+1\s")
+        # preview.8: the panel has its row
+        self.assertRegex(table, r"evaluator_panel\s+opus\+grok\s+\S+\s+2\s")
         record = "\n".join(loop.role_table(cfg, {"roles": exp_roles},
                                            live=False))
         self.assertIn("strategist      (runs per goal: see the goal record)",

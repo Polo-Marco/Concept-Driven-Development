@@ -120,7 +120,7 @@ stops the driver.
 ## What the driver guarantees
 
 - **Contract review** is bought at most twice per plan phase and only
-  while the pre-gate phases spent under half of `max_usd`; the first is
+  while that plan phase spent under half of `max_usd`; the first is
   always bought. REVISE re-reviews count toward
   `budgets.max_review_rounds` (default 6) across replans.
 - **Commits**: `plan(loop):` when a gate clears, `feat(loop):` per
@@ -173,14 +173,14 @@ stops the driver.
 - **Budgets**: an experiment's are clamped to what the goal has left;
   the goal's (`max_usd`, `max_experiments`, optional `max_gpu_hours`)
   end the chain — with money left, the Strategist first gets one last
-  word: a declaration only, reviewed like any other. Goal budgets are hot-reloadable from the worktree's
+  word: a declaration only, reviewed like any other. The final
+  evaluation may pass `max_usd` by 10%. Goal budgets hot-reload from
   `Goal.md`. `max_wall_hours` meters driver runtime, not the calendar.
 - **GPU-hours**: a trial's wall time × `**GPUs:**` (default 1).
 - **A replan that fixes an environment fact fixes the environment**
-  (the environment script or a `Preflight` check, never only the Trial
-  line).
+  script or a `Preflight` check, not only the Trial line.
 - **Where the time went**: each record splits runtime into trials and
-  sessions, with the GPU's mean utilisation during trials.
+  sessions, with mean GPU utilisation during trials.
 
 ## User commands
 

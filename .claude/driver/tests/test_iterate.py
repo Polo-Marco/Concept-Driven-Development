@@ -976,6 +976,10 @@ class TestCarry(IterateCase):
         self.assertFalse([x for x in got if "_parse_errors" in x[1]
                           or "style note" in x[1]])        # the record's
         self.assertEqual(len(got), 4)
+        # preview.8: a carried defect reaches Open without its label
+        self.assertIn(("open", "planting acc := 0 in metrics() leaves the "
+                               "suite green (t1; carried, never resolved)"),
+                      got)
 
     def test_the_final_audit_resolves_and_leaves_a_backlog(self):
         st = self.iterate_state(phase="final_eval")

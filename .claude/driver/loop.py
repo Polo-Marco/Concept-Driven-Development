@@ -1244,7 +1244,8 @@ def probe_problems(c: dict, where: str) -> list:
             f"the command that was run and what it printed (`\"probe\": "
             f"\"<command> -> <output>\"`), or `by construction: <why>` "
             f"for a number the Spec fixes. With neither, write it as a "
-            f"recorder (`>= 0`) and keep the bar in the report."]
+            f"recorder (`>= 0`) and keep the bar in the report -- beside "
+            f"one criterion that reads red when nothing ran."]
 
 
 def validate_goal(cfg: dict) -> None:
@@ -1468,6 +1469,16 @@ def experiment_problems(text: str, cfg: dict, f: dict) -> list:
         if gone:
             out.append(f"builds_on: {', '.join(map(str, gone))} not in "
                        f"Findings.md (or moved to History)")
+    # preview.8: recorders alone cannot read red. The 847 toys: a build's
+    # `>= 0` let a broken suite read done (two REVISEs, then the end), a
+    # sweep's let an empty summary read done.
+    crit = [c for c in cfg.get("criteria") or [] if isinstance(c, dict)]
+    if crit and all(is_recorder(c) for c in crit):
+        out.append("every criterion is a recorder (`>= 0`), so an empty "
+                   "or broken run reads green: add one that reads red when "
+                   "nothing ran (what ran `>= 1`, `\"probe\": \"by "
+                   "construction: nothing ran writes 0\"`) -- or, for a "
+                   "build or modify, the bar that defines done")
     return out
 
 
@@ -1958,7 +1969,8 @@ def claude(st: dict, role: str, prompt: str, boundary: str = "",
         cap = (goal_cfg() if st.get("kind") == "goal"
                else cfg).get("budgets", {}).get("max_usd")
         if is_number(cap):
-            left = max(0.01, cap - st.get("spent_usd", 0.0))
+            left = max(0.01, cap * (1 + _FINAL_RESERVE[0])
+                       - st.get("spent_usd", 0.0))
             cmd += ["--max-budget-usd", f"{left:.2f}"]
         if role in DISALLOWED_TOOLS:
             cmd += ["--disallowedTools", DISALLOWED_TOOLS[role]]
@@ -2952,8 +2964,10 @@ def open_findings(st: dict) -> list:
             out.append(("known" if kind == "fact" else "open",
                         f"{text} ({b['from']}"
                         + ("; a defect" if kind == "defect" else "") + ")"))
-    return out + [("open", f"{c['line']} ({c['from']}; carried, never "
-                           f"resolved)") for c in st.get("carry") or []]
+    # preview.8: a carried `defect: x` reached Open label and all (U8)
+    return out + [("open", f"{backlog_kind(c['line'])[1]} ({c['from']}; "
+                           f"carried, never resolved)")
+                  for c in st.get("carry") or []]
 
 
 def carry_text(st: dict, audit: bool = False) -> str:
@@ -3526,6 +3540,11 @@ def phase_plan(cfg: dict, st: dict, replan_reason: str = "") -> None:
            f"{ev.read_text() if ev.exists() else '(none on disk)'}\n"
            f"Reason: {replan_reason}\n" if replan_reason
            else ""))
+    # preview.8: the pre-gate share is THIS plan phase's spend. A replan
+    # was measured on the whole experiment's, execution included, so one
+    # free deterministic rejection after half the budget had run ended
+    # the experiment (847 experiment toy, $5.93 of $8).
+    st["plan_phase_usd"] = st.get("spent_usd", 0.0)
     claude(st, "planner", prompt)
     plan = ROOT / "Plan.md"
     n = sum(1 for _ in tickets(plan.read_text())) if plan.exists() else 0
@@ -3613,7 +3632,7 @@ def phase_contract_review(cfg: dict, st: dict) -> None:
         reload_budgets(cfg)
         hard = budget_exceeded(st, cfg)
         cap = cfg.get("budgets", {}).get("max_usd")
-        spent = st.get("spent_usd", 0.0)
+        spent = st.get("spent_usd", 0.0) - st.get("plan_phase_usd", 0.0)
         if hard:
             event("escalate", detail=(
                 f"budget exhausted during contract review: {hard} -- "
@@ -3627,7 +3646,8 @@ def phase_contract_review(cfg: dict, st: dict) -> None:
         if cap is not None and spent >= PREGATE_SHARE * cap and revision:
             st["contract"] = (
                 f"NOT completed -- stopped after {revision} revision(s) "
-                f"at ${spent:.2f} of the ${cap} cap "
+                f"with ${spent:.2f} spent on this plan phase, of the "
+                f"${cap} cap "
                 f"({int(PREGATE_SHARE * 100)}% is the pre-gate share). "
                 f"Last round said: {why}")
             event("contract_review_halted", detail=st["contract"])
@@ -4064,6 +4084,7 @@ def panel_combine(point: str, members: list) -> tuple:
         note = (f"panel degraded to one member ({valid[0]['model']}): "
                 f"{len(members) - 1} abstained")
         v["reason"] = f"[{note}] " + str(v.get("reason", ""))
+        v["panel_note"] = note          # preview.8: the record says so
         v.pop("_verified", None)        # only the driver may say so
         return v, "\n".join(lines + [f"- {note}"]), False
     words = [str(m["verdict"].get("verdict", "")).upper() for m in valid]
@@ -5835,6 +5856,9 @@ def role_table(cfg: dict, st: dict, live: bool = True) -> list:
     rows = ["roles             model                       effort  sessions  time     spend"]
     shown = list(ROLES) + [t for t in MODEL_TIERS
                      if t in cfg.get("models", {}) or t in st.get("roles", {})]
+    # preview.8: the panel's sessions, which the rows left out (the 847
+    # experiment toy's rows summed to $7.20 of $12.28)
+    shown += [k for k in st.get("roles", {}) if k not in shown]
     for role in shown:
         base, _, tier = role.partition("_")
         _k, model, effort = session_choice(cfg, base, tier)
@@ -6346,6 +6370,17 @@ def close_out(g: dict, gs: dict, outcome: str, reason: str,
     record = rec.stem
     raw = ROOT / "journal" / "raw" / record
     keep_raw(raw, EXPERIMENT_RAW)
+    # preview.8: what the audits filed goes in FIRST, so the close-out
+    # reads it and does not draft it again -- drafted after, the 847
+    # experiment toy's Findings held K2 = K7, U2 = U5, U3 ~ U7.
+    f = findings_read()
+    routed = [fid for section, line in open_findings(st)   # A2; by kind
+              if (fid := findings_add(f, section, line, record))]
+    findings_write(f)
+    filed = (f"\nFindings.md already holds what this experiment's audits "
+             f"filed: {', '.join(routed)}. Do not add these again; "
+             f"supersede one only if your entry replaces it."
+             if routed else "")
     evaluator_verdict(
         gs, f"Mode 4 -- close-out of experiment {exp['n']} "
             f"({exp['title']}). It ended: {outcome} -- {reason[:800]}\n"
@@ -6359,15 +6394,11 @@ def close_out(g: dict, gs: dict, outcome: str, reason: str,
             f'{{"add": [{{"section": "known"|"ruled_out"|"open", "text": '
             f'"..."}}], "supersede": [{{"id": "...", "why": "..."}}], '
             f'"answer": {{"id": "{exp["answers"]}", "status": '
-            f'"answered"|"partial"|"unanswered", "how": "..."}}}}}}.')
+            f'"answered"|"partial"|"unanswered", "how": "..."}}}}}}.'
+            + filed)
     v = load(VERDICT, {}) or {}
-    applied = apply_findings(v.get("findings"), record)
-    f = findings_read()
-    for section, line in open_findings(st):   # A2; preview.7: by kind
-        fid = findings_add(f, section, line, record)
-        if fid:
-            applied.append(f"+{fid}")
-    findings_write(f)
+    applied = [f"+{fid}" for fid in routed] \
+        + apply_findings(v.get("findings"), record)
     keep_raw(raw, ["Evaluation.md"], {"Evaluation.md": "closeout.md"})
     n_words = words(FINDINGS.read_text()) if FINDINGS.exists() else 0
     if n_words > FINDINGS_WARN_WORDS:                       # preview.2
@@ -6457,8 +6488,11 @@ def write_goal_packet(g: dict, gs: dict, v: dict) -> Path:
            f"{' '.join(str(gs.get('decision_reason', '')).split())[:600]}",
            f"- Answer: {v.get('answer', '(the goal-level audit wrote none)')}",
            f"- Conclusion audit (Evaluator): "
-           f"{v.get('conclusion_audit', '(none)')}", "",
-           "## What Findings learned during this goal"]
+           f"{v.get('conclusion_audit', '(none)')}"]
+    if v.get("panel_note"):                 # preview.8 (847 experiment toy)
+        out.append(f"- **One evaluator audited this conclusion**: "
+                   f"{v['panel_note']}")
+    out += ["", "## What Findings learned during this goal"]
     # preview.2: counts, then what bears on the answer, each one line;
     # the T2 packet listed all 22 entries in full (2,092 words).
     by = {}
@@ -6539,6 +6573,25 @@ def write_goal_packet(g: dict, gs: dict, v: dict) -> Path:
     return path
 
 
+# preview.8: the final evaluation (Mode 7, Mode 6) may run past max_usd
+# by this share of it. The chain spends to the cap; the 847 experiment
+# toy's declaration left $0.02, a conclusion member died on the cap in
+# 5 s and one member decided. The final evaluation is the one audit the
+# user reads; it is bought. A list, not a state field: a crash must not
+# leave a later session holding the reserve.
+FINAL_RESERVE = 0.1
+_FINAL_RESERVE = [0.0]
+
+
+@contextlib.contextmanager
+def final_evaluation():
+    _FINAL_RESERVE[0] = FINAL_RESERVE
+    try:
+        yield
+    finally:
+        _FINAL_RESERVE[0] = 0.0
+
+
 def finish_goal(g: dict, gs: dict, decision: str, reason: str) -> None:
     """Reached or impossible: the goal-level audit, the packet, the push.
     Then the driver stops; the human's sign-off closes the goal."""
@@ -6550,24 +6603,24 @@ def finish_goal(g: dict, gs: dict, decision: str, reason: str) -> None:
     raw.mkdir(parents=True, exist_ok=True)
     (raw / "Findings-at-start.md").write_text(
         gs.get("findings_at_start") or "(no Findings.md when the goal began)\n")
-    evaluator_verdict(
-        gs, f"Mode 6 -- the goal is finished: {decision} ({reason[:600]}). "
-            f"Read Goal.md (including its human-effort budget), Concept.md, "
-            f"Findings.md, {raw.relative_to(ROOT)}/Findings-at-start.md and "
-            f"the experiment records:\n{experiment_list(gs)}\n"
-            f"Audit the CONCLUSION, not the tickets: does the evidence carry "
-            f"it, or does it say more than was shown (scope, effect size, "
-            f"caveats)? Then choose what the human should inspect, within "
-            f"the human-effort budget, most informative first. Write "
-            f'Evaluation.md and verdict.json {{"verdict": "REPORTED", '
-            f"List under `decisions` what only the user can decide at "
-            f"sign-off (a source to accept, a departure to weigh), one line "
-            f"each; an Open entry that bears on a reached criterion or a "
-            f"constraint is one. Write "
-            f'Evaluation.md and verdict.json {{"verdict": "REPORTED", '
-            f'"answer": "...", "conclusion_audit": "...", "samples": '
-            f'[{{"path": "...", "why": "..."}}], "decisions": ["..."]}}.',
-        point="conclusion")
+    with final_evaluation():
+        evaluator_verdict(
+            gs, f"Mode 6 -- the goal is finished: {decision} ({reason[:600]}). "
+                f"Read Goal.md (including its human-effort budget), Concept.md, "
+                f"Findings.md, {raw.relative_to(ROOT)}/Findings-at-start.md and "
+                f"the experiment records:\n{experiment_list(gs)}\n"
+                f"Audit the CONCLUSION, not the tickets: does the evidence carry "
+                f"it, or does it say more than was shown (scope, effect size, "
+                f"caveats)? Then choose what the human should inspect, within "
+                f"the human-effort budget, most informative first. "
+                f"List under `decisions` what only the user can decide at "
+                f"sign-off (a source to accept, a departure to weigh), one line "
+                f"each; an Open entry that bears on a reached criterion or a "
+                f"constraint is one. Write "
+                f'Evaluation.md and verdict.json {{"verdict": "REPORTED", '
+                f'"answer": "...", "conclusion_audit": "...", "samples": '
+                f'[{{"path": "...", "why": "..."}}], "decisions": ["..."]}}.',
+            point="conclusion")
     v = load(VERDICT, {}) or {}
     packet = write_goal_packet(g, gs, v)
     keep_raw(raw, ["Evaluation.md"], {"Evaluation.md": "goal-evaluation.md"})
@@ -6672,18 +6725,19 @@ def human_step_problem(g: dict, gs: dict) -> str:
         return ""
     for f in ("Evaluation.md", "verdict.json"):
         (ROOT / f).unlink(missing_ok=True)
-    evaluator_verdict(
-        gs, "Mode 7 -- the human step, before the goal may end reached. "
-            "Goal.md's `## Human effort` says what the user will judge, by "
-            "what rule, with worked examples; the screen must show: "
-            + "; ".join(show) + ". Open what the user will judge the way "
-            "they will (serve the page and read a headless screenshot "
-            "back, or open the file), on data that is not private, and "
-            "judge 3 items yourself by the rule and the examples. PASS only "
-            "if every element above is on the screen and each item could "
-            "be decided from what is shown. Write Evaluation.md and "
-            'verdict.json {"verdict": "PASS" | "FAIL", "reason": "...", '
-            '"evidence": ["..."]}.')
+    with final_evaluation():
+        evaluator_verdict(
+            gs, "Mode 7 -- the human step, before the goal may end reached. "
+                "Goal.md's `## Human effort` says what the user will judge, "
+                "by what rule, with worked examples; the screen must show: "
+                + "; ".join(show) + ". Open what the user will judge the way "
+                "they will (serve the page and read a headless screenshot "
+                "back, or open the file), on data that is not private, and "
+                "judge 3 items yourself by the rule and the examples. PASS "
+                "only if every element above is on the screen and each item "
+                "could be decided from what is shown. Write Evaluation.md "
+                'and verdict.json {"verdict": "PASS" | "FAIL", "reason": '
+                '"...", "evidence": ["..."]}.')
     v = load(VERDICT, {}) or {}
     ok = v.get("verdict") == "PASS"
     why = " ".join(str(v.get("reason", "no usable verdict.json")).split())

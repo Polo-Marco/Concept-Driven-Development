@@ -141,7 +141,12 @@ class TestPreview7Goal(GoalWorld):
         loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
         real = self.evaluator
 
+        seen = {}
+
         def evaluator(st, prompt):
+            if prompt.startswith("Mode 4"):     # preview.8: filed first
+                seen["prompt"] = prompt
+                seen["findings"] = loop.FINDINGS.read_text()
             real(st, prompt)
             v = json.loads(loop.VERDICT.read_text())
             if v.get("verdict") == "PASS":
@@ -151,6 +156,9 @@ class TestPreview7Goal(GoalWorld):
                 loop.VERDICT.write_text(json.dumps(v))
         self.evaluator = evaluator
         gs = self.run_goal()
+        self.assertIn("the bench caps at 40 steps", seen["findings"])
+        self.assertRegex(seen["prompt"], r"audits filed: K\d+, U\d+\. Do "
+                                         r"not add these again")
         f = loop.findings_read()
         self.assertTrue(any("the bench caps at 40 steps" in t
                             for _, t in f["known"]))
@@ -184,6 +192,23 @@ class TestPreview7Goal(GoalWorld):
         gs = self.run_goal()
         self.assertEqual(gs["decision"], "unreached")
         self.assertIn("no box on the crop", gs["decision_reason"])
+
+    def test_a_conclusion_one_member_audited_says_so(self):
+        real = self.evaluator
+
+        def evaluator(st, prompt):
+            real(st, prompt)
+            if prompt.startswith("Mode 6"):
+                self.assertEqual(loop._FINAL_RESERVE[0], loop.FINAL_RESERVE)
+                v = json.loads(loop.VERDICT.read_text())
+                v["panel_note"] = "panel degraded to one member (b): 1 abstained"
+                loop.VERDICT.write_text(json.dumps(v))
+        self.evaluator = evaluator
+        gs = self.run_goal()
+        self.assertEqual(loop._FINAL_RESERVE[0], 0.0)
+        text = (self.tmp / gs["packet"]).read_text()
+        self.assertIn("**One evaluator audited this conclusion**: panel "
+                      "degraded to one member (b)", text)
 
     def test_decisions_only_the_user_can_make_are_numbered(self):
         real = self.evaluator
@@ -657,6 +682,7 @@ class TestPanelRules(DriverCase):
                                             "reason": "r"})])
         self.assertEqual(v["verdict"], "REVISE")
         self.assertIn("degraded", v["reason"])
+        self.assertIn("degraded", v["panel_note"])
         self.assertIsNone(loop.panel_combine("contract", [
             member("a", None), member("b", None)])[0])
 
