@@ -1963,3 +1963,27 @@ does not belong in Findings. Two commits:
   range from GOAL_CHECKS.
 
 311 → 326 tests.
+
+### 8.4.0-preview.8 — from the preview.7 toys
+
+The two preview.7 toys both reached (project: 2 experiments, $6.82;
+experiment: REFUTED in 2 experiments, $12.28 of $12). Six findings;
+Mark (2026-12-07): "1–6 照你的提案做". One commit, 86a1097:
+
+1. The contract review's pre-gate share counts the plan phase's own
+   spend. A replan was measured on the whole experiment's: at $5.93 of
+   $8 one free deterministic rejection ended the experiment unchecked.
+2. The final evaluation (Mode 6, Mode 7) may pass `max_usd` by 10%:
+   the declaration left $0.02 and a conclusion member died on the cap.
+3. A conclusion one member audited says so in the goal record.
+4. The audits' backlog and carry lines are filed into Findings before
+   the close-out drafts, and the close-out is told their ids: drafted
+   after, Findings held three pairs of duplicates. A carried line
+   loses its kind label.
+5. The role table has a row for the panel.
+6. Recorders alone (`>= 0`) are refused: an empty run read green. The
+   probe rule had been sending every bar without a probe to `>= 0`;
+   one criterion now reads red when nothing ran, and a build gates on
+   the bars that define done.
+
+326 → 329 tests.

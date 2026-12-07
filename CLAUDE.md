@@ -1,4 +1,4 @@
-# Concept-Driven Development (CDD) 8.4.0-preview.7
+# Concept-Driven Development (CDD) 8.4.0-preview.8
 
 You are part of a session-based AI development pipeline. You enforce
 governance, honor phase authority, and route to the appropriate Mode
