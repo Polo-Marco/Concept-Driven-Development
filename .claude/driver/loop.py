@@ -484,6 +484,81 @@ def sh(cmd: str, **kw) -> subprocess.CompletedProcess:
                           capture_output=True, **kw)
 
 
+_RUN = subprocess.run      # the guard's own: a test stub of the session
+                          # process must not answer its git questions
+
+
+def git_sh(cmd: str) -> subprocess.CompletedProcess:
+    return _RUN(cmd, shell=True, cwd=ROOT, text=True, capture_output=True)
+
+
+def git_marks() -> dict:
+    """HEAD, the branch it is on, and the repository's config files'
+    bytes, taken before a session; {} outside a repository."""
+    head = git_sh("git rev-parse -q --verify HEAD").stdout.strip()
+    if not head:
+        return {}
+    files = {}
+    for opt, name in (("--git-common-dir", "config"),
+                      ("--git-dir", "config.worktree")):
+        d = git_sh(f"git rev-parse {opt}").stdout.strip()
+        if d:
+            f = (Path(d) if os.path.isabs(d) else ROOT / d) / name
+            files[str(f)] = f.read_bytes() if f.exists() else None
+    return {"head": head, "files": files,
+            "ref": git_sh("git symbolic-ref -q HEAD").stdout.strip()}
+
+
+def git_restore(before: dict, role: str) -> list:
+    """Put the repository back where a session found it; return what was
+    put back (preview.7).
+
+    Sessions never write git, and the hook denies the commands that do,
+    but not a program that runs git inside it. twaiOcrV2 e06: a Planner
+    ran the suite with GIT_DIR pointing at the worktree; the suite's own
+    `git init` / `git commit` put 27 commits on the loop branch and
+    `core.worktree=/tmp/...` into the shared config, and the driver
+    committed on top without a word. Config first: a stray
+    `core.worktree` would aim every later git command at the wrong tree.
+    The working tree is not touched (restore_tree() decides that for
+    an audit); the index is reset to the restored HEAD, because the
+    driver commits with `git add -A` and stray entries would go in."""
+    if not before:
+        return []
+    done = []
+    for path, data in before["files"].items():
+        f = Path(path)
+        now = f.read_bytes() if f.exists() else None
+        if now != data:
+            if data is None:
+                f.unlink(missing_ok=True)
+            else:
+                f.write_bytes(data)
+            done.append(f"{f.name} restored")
+    ref = before["ref"]
+    now_ref = git_sh("git symbolic-ref -q HEAD").stdout.strip()
+    if ref and now_ref != ref:
+        git_sh(f"git symbolic-ref HEAD {shlex.quote(ref)}")
+        done.append(f"HEAD back on {ref} (was {now_ref or 'detached'})")
+    tip = git_sh(f"git rev-parse -q --verify {shlex.quote(ref or 'HEAD')}"
+             ).stdout.strip()
+    if tip and tip != before["head"]:
+        n = git_sh(f"git rev-list --count {before['head']}..{tip}"
+                   ).stdout.strip()
+        if ref:
+            git_sh(f"git update-ref {shlex.quote(ref)} {before['head']}")
+        else:
+            git_sh(f"git update-ref --no-deref HEAD {before['head']}")
+        git_sh("git reset -q")
+        done.append(f"{n or '?'} commit(s) taken off "
+                    f"{(ref or 'HEAD').replace('refs/heads/', '')}"
+                    f" ({tip[:7]}), index reset")
+    if done:
+        event("git_restored", detail=f"{role} changed the repository: "
+                                     + "; ".join(done))
+    return done
+
+
 def git_commit(message: str) -> str:
     """Commit the whole tree. Returns the new short SHA, or "" if
     nothing was committed.
@@ -622,7 +697,14 @@ def restore_tree(before: str, role: str) -> list:
     diff = sh(f"git diff --name-status --no-renames -z {before} {after}")
     parts = diff.stdout.split("\0")
     for status, rel in zip(parts[0::2], parts[1::2]):
-        if not rel or rel in AUDIT_WRITES or rel.startswith("logs/"):
+        # preview.7: nor the driver's own files. Before `start` writes
+        # .gitignore (a `review-goal` round), events.jsonl and the traces
+        # were in the tree, so the round's own session events were
+        # "restored" away (twaiOcrV2 retro, problem 10; the preview.6
+        # toy kept 5 events of two rounds).
+        if not rel or rel in AUDIT_WRITES or rel.startswith("logs/") \
+                or "/" + rel in DRIVER_IGNORED \
+                or rel.startswith("journal/traces/"):
             continue
         dest = ROOT / rel
         if status == "A":
@@ -1894,6 +1976,7 @@ def claude(st: dict, role: str, prompt: str, boundary: str = "",
                              "effort": effort, "started_epoch": t0}
     save(state_file(st), st)
     denials_before = denials_seen()
+    marks = git_marks()                                     # preview.7
     # v8.1.19: a connectivity death is a WAIT, not an attempt. The
     # one-shot re-dispatch below bridges a sub-minute blip; a 37-minute
     # DNS outage produced six dead Generator dispatches = three
@@ -1936,6 +2019,7 @@ def claude(st: dict, role: str, prompt: str, boundary: str = "",
                      f"-- re-dispatching {role}")
         clock_start(st)
         waited_from = None
+    git_restore(marks, key)                                 # preview.7
     if out is None and "session_died_why" not in st:
         st["session_died_why"] = why
     if out is not None:
@@ -1960,6 +2044,10 @@ def claude(st: dict, role: str, prompt: str, boundary: str = "",
     tot["sessions"] += 1
     tot["minutes"] = round(tot["minutes"] + minutes, 2)
     tot["usd"] = round(tot["usd"] + usd, 4)
+    # preview.7: the models that ran, not the one configured now (a
+    # mid-goal change showed every session on the new model)
+    used = tot.setdefault("models", {})
+    used[model] = used.get(model, 0) + 1
     event("session_done", detail=f"{key} finished in {minutes:.1f}m, "
                                  f"${usd:.2f}"
                                  + ("" if backend in METERED else
@@ -2739,7 +2827,7 @@ def absorb_carry(st: dict, v: dict, source: str) -> None:
     Now each item has an id; a verdict's `resolved` ids leave the list
     (`carry_resolved`, so a wrong one is visible); a line that repeats a
     carried one is dropped; `backlog` lines -- findings no remaining
-    Boundary can act on -- are kept for `close` (journal/backlog.md)
+    Boundary can act on -- are kept for the close-out (Findings.md)
     instead of riding every dispatch, and so is anything evicted.
     """
     items = list(st.get("carry") or [])
@@ -4098,6 +4186,9 @@ def panel_verdict(st: dict, prompt: str, point: str, members: list) -> None:
                 k, {"sessions": 0, "minutes": 0.0, "usd": 0.0})
             for f in ("sessions", "minutes", "usd"):
                 tot[f] = round(tot[f] + r.get(f, 0), 4)
+            for m, n in (r.get("models") or {}).items():
+                tot.setdefault("models", {})[m] = \
+                    tot.get("models", {}).get(m, 0) + n
         Path(sub["panel_file"]).unlink(missing_ok=True)
     for snap in snaps:
         drop_snapshot(snap)
@@ -4977,7 +5068,8 @@ def write_journal(cfg: dict, st: dict) -> Path:
                # 8.2.6
                "carry_resolved", "backlog", "core_doc_oversize",
                # 8.2.8
-               "audit_restored")
+               "audit_restored",
+               "git_restored")                             # preview.7
     evs = []
     # v8.1.18: a STREAK of `session_died` is one line with a count and a
     # time window. A 37-minute DNS outage wrote 50 identical lines into
@@ -5084,7 +5176,7 @@ def write_journal(cfg: dict, st: dict) -> Path:
         out += ["## Notable events"] + evs + [""]
     left = open_findings(st)                       # 8.2.6
     if left:
-        out += ["## Backlog (appended to journal/backlog.md at close)"] \
+        out += ["## Backlog (to Findings.md at the close-out)"] \
             + [f"- {l}" for l in left] + [""]
     out += ["## Full trace",
             "journal/traces/ — auto-archived by the SessionEnd hook "
@@ -5664,6 +5756,22 @@ ACTIONABLE = ("escalate", "machine_stopped", "goal_finished",
               "experiment_done", "human_gate")
 
 
+def goal_roles(gs: dict) -> dict:
+    """Every session of the goal by role: its own (the Strategist, the
+    close-outs, declarations, the conclusion) plus each experiment's
+    (preview.7)."""
+    out = {}
+    for roles in [gs.get("roles") or {}] + [
+            e.get("roles") or {} for e in gs.get("experiments", [])]:
+        for k, r in roles.items():
+            t = out.setdefault(k, {"sessions": 0, "minutes": 0.0, "usd": 0.0})
+            for f in ("sessions", "minutes", "usd"):
+                t[f] = round(t[f] + r.get(f, 0), 4)
+            for m, n in (r.get("models") or {}).items():
+                t.setdefault("models", {})[m] = t.get("models", {}).get(m, 0) + n
+    return out
+
+
 def role_table(cfg: dict, st: dict, live: bool = True) -> list:
     """Per-role model, effort, sessions, time and spend (v8.1.17), with
     the running session's elapsed time when `live`."""
@@ -5677,6 +5785,13 @@ def role_table(cfg: dict, st: dict, live: bool = True) -> list:
         base, _, tier = role.partition("_")
         _k, model, effort = session_choice(cfg, base, tier)
         t = st.get("roles", {}).get(role, {})
+        if t.get("models"):              # preview.7: what ran, each model
+            model = "+".join(t["models"])
+        elif not live and role == "strategist" and not t.get("sessions"):
+            # it runs between experiments, on the goal's state: an
+            # experiment record showed it at 0 sessions (twaiOcrV2 retro)
+            rows.append(f"  {role:<16}(runs per goal: see the goal record)")
+            continue
         mins = t.get("minutes", 0.0)
         clock = f"{int(mins // 60)}h{int(mins % 60):02d}m" if mins >= 60 \
             else f"{mins:.0f}m"
@@ -6191,7 +6306,8 @@ def close_out(g: dict, gs: dict, outcome: str, reason: str,
                 "record": str(rec.relative_to(ROOT)), "summary": summary,
                 "findings": applied, "ended": now(),
                 "spent_usd": round(st.get("spent_usd", 0.0), 4),
-                "gpu_hours": round(st.get("gpu_hours", 0.0), 3)})
+                "gpu_hours": round(st.get("gpu_hours", 0.0), 3),
+                "roles": st.get("roles", {})})              # preview.7
     # preview.2: the copy made at the top missed the close-out's own
     # events (its Evaluator session, a Findings warning); refresh it.
     keep_raw(raw, ["events.jsonl"])
@@ -6332,6 +6448,8 @@ def write_goal_packet(g: dict, gs: dict, v: dict) -> Path:
             + (f" of {b['max_gpu_hours']}" if 'max_gpu_hours' in b else "")
             + f" · {len(gs['experiments'])} of {b.get('max_experiments')} "
               f"experiments · {cal:.1f} h on the calendar", "",
+            "```"] + role_table(experiment_cfg(), {"roles": goal_roles(gs)},
+                                 live=False) + ["```", "",
             "## Sign-off (yours)",
             "- Verdict: [accept | caveats | reject]",
             "- Your words:", ""]
@@ -6779,6 +6897,41 @@ def phase_human(args: list) -> None:
           f"on")
 
 
+def signoff_leftovers(g: dict) -> str:
+    """Why a new goal must not start from this tree yet, or "" (preview.7).
+
+    `signoff` prints the merge, the stale Goal.md and the worktree as the
+    user's to do, and does none of them. twaiOcrV2 (retro problem 9): a
+    month later the primary tree still held the first goal's Goal.md,
+    untracked, reviewed, and the worktree was still registered -- so
+    `start` would have run the signed-off goal again, and a next goal
+    started before the merge would have lost the Findings.md the first
+    one wrote."""
+    done = set()
+    for f in (ROOT / "journal" / "raw").glob("goal-*/Goal.md"):
+        c = read_contract(f)
+        if isinstance(c, dict) and c.get("goal"):
+            done.add(str(c["goal"]))
+    refs = sh("git for-each-ref --format='%(refname:short)' refs/heads/loop/"
+              ).stdout.split()
+    for b in refs:
+        subj = sh(f"git log -1 --format=%s {shlex.quote(b)}").stdout.strip()
+        m = re.match(r"goal\(loop\): signed off \(\w+\) -- (.*)$", subj)
+        if not m:
+            continue
+        done.add(m.group(1))
+        if sh(f"git merge-base --is-ancestor {shlex.quote(b)} HEAD"
+              ).returncode:
+            return (f"the signed-off goal on {b} is not merged here: the "
+                    f"Findings.md it wrote would not reach the next goal. "
+                    f"`git merge {b}` (or delete the branch if you reject "
+                    f"its work), then `git worktree remove` its tree.")
+    if str(g.get("goal", "")) in done:
+        return (f"Goal.md is a goal already signed off ('{g.get('goal')}'): "
+                f"write the next goal, or delete this Goal.md.")
+    return ""
+
+
 def phase_signoff(args: list) -> None:
     """`loop.py signoff accept|caveats|reject "<your words>"` -- the
     human's verdict on a finished goal, in their own words (A7)."""
@@ -6950,6 +7103,10 @@ def main() -> None:
     g["budgets"] = {**(project_cfg().get("budgets") or {}), **g["budgets"]}
 
     if args and args[0] == "start":
+        if not in_linked_worktree() and not GSTATE.exists():
+            why = signoff_leftovers(g)                       # preview.7
+            if why:
+                die(why)
         if not GSTATE.exists() and not unfinished_here():   # preview.2
             why = goal_review_problem()
             if why:
@@ -6967,6 +7124,9 @@ def main() -> None:
         gap = notify_gap()
         if gap:
             print(f"!! {gap}")
+        left = "" if in_linked_worktree() else signoff_leftovers(g)
+        if left:
+            print(f"!! {left}")
         return
 
     require_isolation(g, allow_here)

@@ -1028,6 +1028,37 @@ def bash_write_targets(cmd: str) -> list:
             if t and t != "/dev/null" and "$" not in t]
 
 
+GIT_ENV = re.compile(r"(?<![\w$])(GIT_(?:DIR|WORK_TREE|INDEX_FILE|"
+                     r"OBJECT_DIRECTORY|COMMON_DIR))="
+                     r"(\"[^\"]*\"|'[^']*'|[^\s;|&<>)]*)")
+
+
+def git_env_denied(cmd: str) -> str:
+    """The git location variable this command sets to a repository that
+    is not scratch, or "" (preview.7).
+
+    twaiOcrV2 e06: a Planner ran the suite on /tmp copies with GIT_DIR
+    exported at the worktree's git directory. Tests that build their own
+    repository (`git init`, `git commit`) then wrote into the real one:
+    27 commits on the loop branch, a fixture index, `core.worktree` in
+    the shared config. The command was `pytest`; the git calls ran inside
+    it, where the hook cannot see. So the variable is the decision: set
+    to a /tmp repository it is scratch; set anywhere else, or to anything
+    unresolved, it is denied. A quoted span or a heredoc body that merely
+    mentions it is data."""
+    m = HEREDOC.search(cmd)
+    if m:
+        cmd = cmd[:m.start()]
+    quoted = [q.span() for q in QUOTED.finditer(cmd)]
+    for g in GIT_ENV.finditer(cmd):
+        if any(a <= g.start() < b for a, b in quoted):
+            continue
+        val = g.group(2).strip("'\"")
+        if not val or "$" in val or "`" in val or not is_scratch(val):
+            return g.group(1)
+    return ""
+
+
 def git_write_denied(cmd: str) -> str:
     """The git write subcommand this command would run against THIS
     repository, or "" when there is none.
@@ -1287,6 +1318,14 @@ def main() -> None:
         if sub:
             deny("Git write commands are driver-only in loop mode.",
                  net="git", token=sub)
+        var = git_env_denied(cmd)                          # preview.7
+        if var:
+            deny(f"Setting {var} points git -- and every program this "
+                 f"command runs that calls git, a test suite included -- "
+                 f"at a repository the hook cannot see. To run something "
+                 f"on a copy, copy the tree without .git (`cp -r` then "
+                 f"`rm -rf <copy>/.git`), or point {var} under /tmp.",
+                 net="git", token=var)
         # Loose net for the driver/user-owned files, kept alongside the
         # precise scan below for the cases quoting or expansion can hide
         # a target from it (`cp goal.json{,.bak}`).

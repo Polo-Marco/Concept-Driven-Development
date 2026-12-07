@@ -49,6 +49,9 @@ where it stopped.
      same hook, wired fail-closed in that CLI's own file (`loop.py
      init`); a tool the hook cannot map is denied.
    - `/tmp` is scratch for every role; `logs/` is writable by every role.
+   - A git location variable (`GIT_DIR`, `GIT_WORK_TREE`, …) set
+     outside `/tmp` is denied; after each session the driver puts
+     back HEAD, its branch and `.git/config` (`git_restored`).
    - `Goal.md`'s `forbid_read` (reading a path, by any tool or a
      reader command — running it stays allowed), `forbid_write` (a
      path no role may write, through any tool) and `forbid_text` (any

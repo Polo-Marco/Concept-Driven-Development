@@ -42,9 +42,9 @@ repo) and `git log -p` of this file.
 
 ## Field Definitions
 
-**Input:** What exists before execution. Source files, schema definitions.
+**Input:** What exists before execution.
 
-**Output:** Exact files to create or modify. Be specific.
+**Output:** Exact files to create or modify.
 
 **Spec:** Behavioral requirements. Typed function signatures, explicit
 error types, edge cases. No judgment calls for the Generator.
@@ -80,12 +80,8 @@ FIRST green and the final pass are always audited.
 for the first. Everything depends, transitively, on the Environment
 Setup ticket.
 
-**Parallel Group:** Optional label, manual mode only (the loop driver runs
-tickets in order). Tickets sharing it run concurrently
-(`.claude/rules/parallel-execution.md`), valid only with
-**pairwise-disjoint Boundaries** and **no intra-group dependency**. The
-Environment Setup ticket is NEVER grouped; group only independent,
-non-trivial tickets.
+**Parallel Group:** Optional, manual mode only (the loop driver runs
+tickets in order); the rules are `.claude/rules/parallel-execution.md`.
 
 **Boundary:** Every file the Generator may touch; anything outside
 stops the session. A nested `CLAUDE.md` inside it binds the ticket.
@@ -171,6 +167,9 @@ Before ending the Planner session, verify for each ticket:
 - Does the Environment Setup ticket's Run Command EXERCISE a pinned
   harness's runtime path, not only install it?
 - Any Run Command over ~5 minutes is a `Trial:` or launched detached.
+- Before a Trial over ~10 minutes, does a Run Command run its script
+  on ONE item and read each owned criterion back non-null? Does each
+  new file's Boundary hold every test enumerating its directory?
 - **Every number** a Test Contract, tolerance, routing rule or Spec
   premise depends on names its probe (`probe: <command> → <output>` in
   the Contract or `Findings.md`, or one you ran in minutes; a number

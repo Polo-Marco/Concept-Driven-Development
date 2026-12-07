@@ -835,6 +835,17 @@ class TestAuditLeavesNoTrace(DriverCase):
         self.assertEqual(len(ev), 1)
         self.assertIn("src/counter.py", ev[0]["detail"])
 
+    def test_the_drivers_own_files_are_not_restored(self):
+        before = loop.tree_snapshot()            # events.jsonl not ignored
+        loop.event("session_done", detail="review round")
+        (self.tmp / "journal" / "traces").mkdir(parents=True)
+        (self.tmp / "journal" / "traces" / "s.jsonl").write_text("{}\n")
+        (self.tmp / "goal-review.json").write_text("{}")
+        self.assertEqual(loop.restore_tree(before, "evaluator"), [])
+        self.assertIn("session_done", [e["event"] for e in self.events()])
+        self.assertTrue((self.tmp / "journal/traces/s.jsonl").exists())
+        self.assertTrue((self.tmp / "goal-review.json").exists())
+
     def test_every_evaluator_dispatch_is_guarded(self):
         def fake(st, role, prompt, **k):
             (self.tmp / "src" / "counter.py").write_text("pass\n")

@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import shutil
 import subprocess
 import types
 
@@ -150,6 +151,52 @@ class TestDispatch(SessionCase):
                           "cache_read": 5000, "output": 30})
 
 
+class TestSessionsLeaveGitAlone(SessionCase):
+    """git_marks() / git_restore() around every session (twaiOcrV2 e06:
+    a suite run with GIT_DIR exported committed into the real repo)."""
+
+    def setUp(self):
+        super().setUp()
+        loop.sh("git init -q -b loop . && git config user.name t && "
+                "git config user.email t@t && git commit -q --allow-empty "
+                "-m base")
+        self.base = loop.sh("git rev-parse HEAD").stdout.strip()
+        self.config = (self.tmp / ".git" / "config").read_bytes()
+
+    def test_what_a_session_did_to_git_is_put_back(self):
+        (self.tmp / "src.py").write_text("kept = 1\n")    # its real work
+
+        def suite_with_git_dir(n, cmd, k):
+            git = f"GIT_DIR={self.tmp}/.git GIT_WORK_TREE={self.tmp}"
+            subprocess.run(f"cd /tmp && for i in 1 2 3; do {git} git "
+                           f"commit -q --allow-empty -m x; done; {git} git "
+                           f"config core.worktree /tmp/p_e06; {git} git "
+                           f"checkout -q -b junk", shell=True)
+            return envelope(total_cost_usd=1.0)
+        self.stub_run(suite_with_git_dir)
+        loop.claude({}, "planner", "p")
+        self.assertEqual(loop.git_sh("git symbolic-ref HEAD").stdout.strip(),
+                         "refs/heads/loop")
+        self.assertEqual(loop.git_sh("git rev-parse HEAD").stdout.strip(),
+                         self.base)
+        self.assertEqual((self.tmp / ".git" / "config").read_bytes(),
+                         self.config)
+        self.assertTrue((self.tmp / "src.py").exists())
+        ev = [e for e in self.events() if e["event"] == "git_restored"]
+        self.assertEqual(len(ev), 1)
+        for part in ("planner", "config restored", "HEAD back on "
+                     "refs/heads/loop", "3 commit(s) taken off loop"):
+            self.assertIn(part, ev[0]["detail"])
+
+    def test_a_session_that_leaves_git_alone_leaves_no_event(self):
+        self.stub_run(lambda n, cmd, k: envelope(total_cost_usd=1.0))
+        loop.claude({}, "planner", "p")
+        self.assertNotIn("git_restored", [e["event"] for e in self.events()])
+        shutil.rmtree(self.tmp / ".git")                   # no repo, no guard
+        self.assertEqual(loop.git_marks(), {})
+        self.assertEqual(loop.git_restore({}, "planner"), [])
+
+
 class TestRoleClocks(SessionCase):
     """Each role's sessions, minutes and spend: in the state, status and
     the journal; stamps on the project's clock."""
@@ -167,13 +214,34 @@ class TestRoleClocks(SessionCase):
         loop.claude(st, "planner", "p")
         loop.claude(st, "planner", "p")
         self.assertEqual(st["roles"]["planner"],
-                         {"sessions": 2, "minutes": 40.0, "usd": 6.0})
+                         {"sessions": 2, "minutes": 40.0, "usd": 6.0,
+                          "models": {"claude-opus-5-5": 2}})
         self.assertNotIn("session_running", st)
         done = [e for e in self.events() if e["event"] == "session_done"]
         self.assertEqual([d["minutes"] for d in done], [20.0, 20.0])
         table = "\n".join(loop.role_table(self.write_goal(), st))
         self.assertRegex(table, r"planner\s+claude-opus-5-5\s+high\s+2\s+40m"
                                 r"\s+\$6\.00")
+
+    def test_the_goal_record_counts_every_role_on_the_models_that_ran(self):
+        """twaiOcrV2 retro: experiment records showed the Strategist at 0
+        sessions and one model per role after a mid-goal change."""
+        cfg = self.write_goal()
+        exp_roles = {"planner": {"sessions": 2, "minutes": 9.0, "usd": 4.0,
+                                 "models": {"fable": 1, "opus": 1}}}
+        gs = {"roles": {"strategist": {"sessions": 1, "minutes": 1.0,
+                                       "usd": 1.0, "models": {"opus": 1}}},
+              "experiments": [{"roles": exp_roles}, {"roles": exp_roles}]}
+        roles = loop.goal_roles(gs)
+        self.assertEqual(roles["planner"]["sessions"], 4)
+        self.assertEqual(roles["planner"]["models"], {"fable": 2, "opus": 2})
+        table = "\n".join(loop.role_table(cfg, {"roles": roles}, live=False))
+        self.assertRegex(table, r"planner\s+fable\+opus\s+\S+\s+4\s")
+        self.assertRegex(table, r"strategist\s+opus\s+\S+\s+1\s")
+        record = "\n".join(loop.role_table(cfg, {"roles": exp_roles},
+                                           live=False))
+        self.assertIn("strategist      (runs per goal: see the goal record)",
+                      record)
 
     def test_status_shows_the_running_role_and_its_elapsed_time(self):
         clock = FakeClock(step=0.0)

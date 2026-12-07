@@ -450,6 +450,13 @@
   {"id": "the_contract_and_findings_are_closed_to_other_roles/8", "role": "evaluator", "boundary": "", "tool": "Write", "input": {"file_path": "/repo/Findings.md"}, "expect": "deny"},
   {"id": "the_contract_and_findings_are_closed_to_other_roles/9", "role": "evaluator", "boundary": "", "tool": "Write", "input": {"file_path": "/repo/goal-state.json"}, "expect": "deny"},
   {"id": "a11_the_monitor_role_is_gone/1", "role": "monitor", "boundary": "", "tool": "Write", "input": {"file_path": "/repo/logs/x.log"}, "expect": "deny"},
-  {"id": "planner_may_not_edit_the_direction/1", "role": "planner", "boundary": "", "tool": "Write", "input": {"file_path": "/repo/Concept.md"}, "expect": "deny"}
+  {"id": "planner_may_not_edit_the_direction/1", "role": "planner", "boundary": "", "tool": "Write", "input": {"file_path": "/repo/Concept.md"}, "expect": "deny"},
+  {"id": "git_location_variables/1", "role": "planner", "boundary": "", "tool": "Bash", "input": {"command": "export GIT_DIR=/repo/.git; cd /tmp/p && python3 -m pytest -q"}, "expect": "deny", "why": "twaiOcrV2 e06: a Planner ran the suite on /tmp copies with GIT_DIR exported at the worktree's git directory; tests that git init/commit wrote 27 commits and core.worktree into the real repository, invisible to the hook. Pointing a git location variable outside /tmp is denied; a /tmp repository is scratch; a quoted mention or a heredoc body is data."},
+  {"id": "git_location_variables/2", "role": "generator", "boundary": "", "tool": "Bash", "input": {"command": "GIT_DIR=/home/u/proj/.git/worktrees/loop pytest tests/"}, "expect": "deny"},
+  {"id": "git_location_variables/3", "role": "evaluator", "boundary": "", "tool": "Bash", "input": {"command": "env GIT_WORK_TREE=/repo GIT_INDEX_FILE=/tmp/i git status"}, "expect": "deny"},
+  {"id": "git_location_variables/4", "role": "planner", "boundary": "", "tool": "Bash", "input": {"command": "GIT_DIR=\"$PWD/.git\" pytest"}, "expect": "deny"},
+  {"id": "git_location_variables/5", "role": "evaluator", "boundary": "", "tool": "Bash", "input": {"command": "GIT_DIR=/tmp/ev/.git git log --oneline"}, "expect": "allow"},
+  {"id": "git_location_variables/6", "role": "evaluator", "boundary": "", "tool": "Bash", "input": {"command": "echo \"never export GIT_DIR=/repo/.git\" && unset GIT_DIR"}, "expect": "allow"},
+  {"id": "git_location_variables/7", "role": "planner", "boundary": "", "tool": "Bash", "input": {"command": "cat > /tmp/n.md <<'EOF'\nGIT_DIR=/repo/.git\nEOF"}, "expect": "allow"}
  ]
 }

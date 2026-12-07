@@ -12,6 +12,34 @@ from harness import (
     DriverCase, FINDINGS_START, GoalWorld, HERE, loop, md_contract, member)
 
 
+class TestSignoffLeftovers(DriverCase):
+    """A new goal does not start over a signed-off one left unmerged, or
+    from the Goal.md that was already signed off (twaiOcrV2 retro,
+    problem 9)."""
+
+    def test_the_next_goal_waits_for_the_merge_and_a_new_goal(self):
+        sh = loop.sh
+        sh("git init -q -b master . && git config user.name t && "
+           "git config user.email t@t && git commit -q --allow-empty -m b")
+        sh("git checkout -q -b loop/raise-acc && git commit -q --allow-empty"
+           " -m 'goal(loop): signed off (caveats) -- raise acc' && "
+           "git checkout -q master")
+        why = loop.signoff_leftovers({"goal": "next"})
+        self.assertIn("loop/raise-acc is not merged", why)
+        sh("git merge -q --ff-only loop/raise-acc")
+        self.assertIn("already signed off ('raise acc')",
+                      loop.signoff_leftovers({"goal": "raise acc"}))
+        self.assertEqual(loop.signoff_leftovers({"goal": "next"}), "")
+        old = self.tmp / "journal" / "raw" / "goal-1"
+        old.mkdir(parents=True)
+        (old / "Goal.md").write_text(md_contract("Goal", {"goal": "older"}))
+        self.assertIn("already signed off",
+                      loop.signoff_leftovers({"goal": "older"}))
+        sh("git checkout -q -b loop/other && git commit -q --allow-empty "
+           "-m 'wip(loop): not signed off' && git checkout -q master")
+        self.assertEqual(loop.signoff_leftovers({"goal": "next"}), "")
+
+
 class TestGoalChain(GoalWorld):
     """A frozen goal runs as a chain of experiments to its sign-off,
     with no human between."""
