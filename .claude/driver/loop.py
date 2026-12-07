@@ -5796,8 +5796,9 @@ def phase_start(cfg: dict, allow_here: bool) -> None:
           f"resumes)\n"
           f"  status    python3 .claude/driver/loop.py status   (from here or "
           f"the worktree)\n"
-          f"  nothing waits for you until the goal finishes: then read "
-          f"journal/goal-*.md and sign off\n"
+          f"  nothing waits for you until the goal finishes (then read "
+          f"journal/goal-*.md and sign off) or a confirmed redirect asks "
+          f"you to change Goal.md\n"
           + (f"\n  !! {gap}\n" if gap else ""))
 
 
@@ -6799,7 +6800,7 @@ GOAL_REVIEW = "goal-review.json"
 # ("find what would let ... end wrong"): the same issue came back four
 # times, known hook limits every round, and each fix's new wording grew
 # new edge cases -- 14, 7, 7 verified blockers and no end. Now a blocker
-# must fail one of six fixed checks and name the wrong ending it causes;
+# must fail one of the fixed checks and name the wrong ending it causes;
 # every blocker gets an id the user can accept with a reason; a later
 # round reviews only what changed and the items still open; and what
 # only the user's intent can settle comes back as at most five questions.
@@ -6828,6 +6829,12 @@ KNOWN_HOOK_LIMITS = (
     "`git log -p` and its variants (`-u`, `--patch`, `-1 -p`)",
     "`git show <commit>` without a path",
     "an interpreter that opens or imports a file (`python3 -c`)",
+    # preview.7 (A1): what is left after directory copies and archives
+    # became reads
+    "a whole archive extracted to stdout with no member named "
+    "(`tar xOf a.tgz`)",
+    "a copy renamed after it was made (`mv /tmp/x/bench /tmp/y`), or "
+    "paths piped into a reader (`find … | xargs cat`)",
 )
 GOAL_QUESTIONS_MAX = 5
 GOAL_ENDINGS = ("reached", "impossible", "unreached", "spend", "spent",
@@ -6840,7 +6847,7 @@ def goal_blocker_problem(b) -> str:
     if not isinstance(b, dict):
         return "not an object"
     if str(b.get("check", "")).upper() not in GOAL_CHECKS:
-        return "it names no check C1-C6"
+        return f"it names no check C1-C{len(GOAL_CHECKS)}"
     c = str(b.get("consequence", "")).lower()
     if not any(w in c for w in GOAL_ENDINGS):
         return ("no consequence: it names no wrong ending (reached / "
@@ -6884,7 +6891,8 @@ def goal_review_prompt(rnd: int, items: list, diff: str) -> str:
               "current text still has it, re-file it as a blocker with "
               '"reopens": "<its id>" and its evidence; if it is fixed, leave '
               "it out -- an open item not re-filed counts as fixed; (b) "
-              "whether the change below opens a hole under C1-C6. Do not "
+              f"whether the change below opens a hole under "
+              f"C1-C{len(GOAL_CHECKS)}. Do not "
               "re-review unchanged text. An ACCEPTED item is the user's "
               "decision: re-file it only with evidence the user's reason "
               "did not consider.\n\nItems:\n"

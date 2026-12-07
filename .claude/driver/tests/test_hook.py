@@ -299,6 +299,53 @@ class TestForbid(unittest.TestCase):
         why = Path(self.root, "logs", "denials.log").read_text()
         self.assertIn("--quiet", why)                   # the way out
 
+    def test_a_copy_or_archive_reads_what_it_holds(self):
+        """A1 (preview.7 toy goal review): a directory copy or archive
+        read the forbidden file while the hook allowed it."""
+        Path(self.root, "bench").mkdir()
+        Path(self.root, "bench", "train.py").write_text("x")
+        copy = tempfile.mkdtemp(dir="/tmp")
+        self.addCleanup(shutil.rmtree, copy, ignore_errors=True)
+        Path(copy, "bench").mkdir()
+        Path(copy, "bench", "train.py").write_text("x")
+        D, A, r = "deny", "allow", self.root
+        for cmd, want in (
+                ("tar cf - bench | tar xOf -", D),
+                ("tar czf /tmp/b.tgz bench", D),
+                ("tar xOf /tmp/b.tgz bench/train.py", D),
+                ("zip -r /tmp/b.zip bench", D),
+                ("unzip -p /tmp/b.zip bench/train.py", D),
+                ("git archive HEAD bench", D),
+                ("git archive HEAD", D),
+                ("rsync -a bench/ /tmp/bb/", D),
+                ("cp -r bench /tmp/bb", D),
+                ("cp -r * /tmp/x", D),
+                ("tar cf - . | tar xOf -", D),
+                ("find bench -name '*.py' -exec cat {} +", D),
+                ("find . -name '*.py' -exec cat {} +", D),
+                (f"cat {copy}/bench/train.py", D),     # the copy is guarded
+                ("cp -a . /tmp/whole", A),               # an audit's copy
+                (f"cp -r {r} /tmp/whole", A),
+                ("rsync -a ./ /tmp/w/", A),
+                ("tar czf /tmp/all.tgz .", A),
+                ("tar --exclude=bench/train.py -czf - . | wc -c", A),
+                ("rsync -a --exclude bench bench /tmp/q", A),
+                ("zip -r /tmp/b.zip bench -x bench/train.py", A),
+                ("git archive HEAD -o /tmp/h.tar", A),
+                ("git archive HEAD bench ':!bench/train.py'", A),
+                ("find . -name '*.md' -exec cat {} +", A),
+                ("find bench -name '*.py'", A),
+                ("tar xzf /tmp/all.tgz -C /tmp/u", A),
+                ("cp -r src /tmp/s", A),
+                (f"ls {copy}", A)):
+            self.assertEqual(self.decide("Bash", {"command": cmd}, "evaluator"),
+                             want, cmd)
+        for tool, tin, want in (
+                ("Read", {"file_path": f"{copy}/bench/train.py"}, D),
+                ("Grep", {"pattern": "x", "path": copy}, D),
+                ("Grep", {"pattern": "x", "path": copy, "glob": "*.md"}, A)):
+            self.assertEqual(self.decide(tool, tin, "evaluator"), want, tin)
+
     def test_the_audit_record_may_quote_a_forbidden_text(self):
         self.goal(forbid_text=["git clone"], forbid_write=["verdict.json"])
         r, quote = self.root, {"content": "denied: `git clone . /tmp/x`"}

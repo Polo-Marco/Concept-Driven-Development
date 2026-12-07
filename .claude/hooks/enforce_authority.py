@@ -197,6 +197,7 @@ READER_CMDS = {
     "cat", "head", "tail", "less", "more", "sed", "awk", "grep", "rg",
     "egrep", "fgrep", "strings", "xxd", "od", "hexdump", "nl", "tac",
     "cut", "diff", "cmp", "cp", "base64", "vim", "vi", "nano", "bat",
+    "tar", "unzip",                     # preview.7: a member named
 }
 GIT_READERS = {"show", "diff", "log", "blame", "cat-file", "grep"}
 GIT_SUMMARY = {"--stat", "--shortstat", "--numstat", "--name-only",
@@ -247,10 +248,13 @@ def strings_in(v) -> list:
 
 
 def forbidden_path(token: str, forbid: list, root: str,
-                   dirs: bool = False) -> str:
+                   dirs: bool = False, copies: bool = False) -> str:
     """The forbid_read entry `token` reaches, or "". A glob token
     (`bench/*.py`) reaches what it matches; with `dirs`, a directory
-    reaches what is under it (a recursive grep)."""
+    reaches what is under it (a recursive grep). With `copies`
+    (preview.7, A1), a path outside the project that ends in an entry
+    (`/tmp/x/bench/train.py`, a copy of the tree) is that entry, and a
+    directory outside it holding the entry reaches it."""
     import fnmatch
     for part in token.split(":"):          # `git show HEAD:bench/x.py`
         t = part.strip("'\"")
@@ -260,6 +264,15 @@ def forbidden_path(token: str, forbid: list, root: str,
             t = t[len(root.rstrip("/")) + 1:]
         elif t.rstrip("/") == root.rstrip("/"):
             t = "."              # preview.3: agy's grep_search names the root
+        elif copies and t.startswith("/"):
+            for f in forbid:
+                e = f.rstrip("/")
+                if fnmatch.fnmatchcase(t.rstrip("/"), "*/" + e) \
+                        or fnmatch.fnmatchcase(t, "*/" + e + "/*") \
+                        or (dirs and os.path.isdir(t) and __import__(
+                            "glob").glob(os.path.join(t, e))):
+                    return f
+            continue
         t = t[2:] if t.startswith("./") else t
         if dirs and t in (".", ""):           # the whole tree holds them all
             return forbid[0]
@@ -347,6 +360,134 @@ def excluded_by(pathspecs: list, root: str) -> set:
     return out
 
 
+COPY_VALUE_OPTS = {"-f", "--file", "-C", "--directory", "-o", "--output",
+                   "--prefix", "--format", "--remote", "-T", "-X", "-t",
+                   "--exclude", "-x", "-i", "--include"}
+
+
+def copy_reach(exe: str, args: list, fr: list, user_fr: list,
+               root: str) -> str:
+    """The forbid_read entry a directory copy or archive would read, or
+    "" (preview.7, A1).
+
+    The preview.7 toy's goal review showed `tar cf - bench | tar xOf -`,
+    `git archive HEAD bench`, `zip -r`, `rsync -a bench/ /tmp/bb` and
+    `cp -r bench /tmp/bb` + `cat` all reading a forbid_read file the
+    hook allowed: a reader was only seen when its argument WAS the file
+    or under it. A copy or archive whose source is a directory holding
+    an entry now reads it, unless it leaves the entry out (`--exclude`,
+    `-x`, `:!path`) or copies the whole project into /tmp -- the copy an
+    audit plants in, which `forbidden_path(copies=True)` then guards."""
+    import fnmatch
+    words = [w.strip("'\"") for w in args]
+    excl, srcs, dest, i = [], [], "", 0
+    mode = ""
+    if exe == "git":
+        if not words or words[0] != "archive":
+            return ""
+        words, fr = words[1:], user_fr          # git cannot show the traces
+    elif exe == "tar" and words and not words[0].startswith("-"):
+        mode, words = words[0], ["-" + words[0]] + words[1:]
+    elif exe not in ("cp", "rsync", "zip", "7z", "find"):
+        return ""
+    if exe == "7z":
+        if not words or words[0] not in ("a", "u"):
+            return ""
+        words = words[1:]
+    pending = ""
+    while i < len(words):
+        w = words[i]
+        i += 1
+        if pending:
+            if pending in ("--exclude", "-x", "-X"):
+                excl.append(w)
+                if exe == "zip":        # zip -x takes every pattern after it
+                    while i < len(words) and not words[i].startswith("-"):
+                        excl.append(words[i])
+                        i += 1
+            elif pending in ("-f", "--file", "-o", "--output"):
+                dest = w
+            pending = ""
+            continue
+        if w.startswith("--exclude="):
+            excl.append(w.split("=", 1)[1])
+        elif w.startswith("-xr!") or w.startswith("-x!"):
+            excl.append(w.split("!", 1)[1])
+        elif re.match(r"^:(?:!|\^)", w):
+            excl.append(w[2:])
+        elif w.startswith(("--file=", "--output=")):
+            dest = w.split("=", 1)[1]
+        elif w in COPY_VALUE_OPTS:
+            pending = w
+        elif exe == "tar" and re.match(r"^-[A-Za-z]+$", w):
+            mode += w[1:]
+            if "f" in w[1:]:
+                pending = "-f"
+        elif exe == "find" and w.startswith(("-", "(", "!")):
+            break
+        elif not w.startswith("-"):
+            srcs.append(w)
+    if exe == "tar" and not set(mode) & set("cru"):
+        return ""                       # tar x / t: members, read below
+    if exe in ("cp", "rsync"):
+        if exe == "cp" and not any(re.match(r"^-[A-Za-z]*[rRa]", w)
+                                   or w in ("--recursive", "--archive")
+                                   for w in words):
+            return ""                   # a file copy: the reader net has it
+        if len(srcs) < 2:
+            return ""
+        srcs, dest = srcs[:-1], srcs[-1]
+    if exe == "zip":
+        srcs = srcs[1:]                 # the first is the archive
+    if exe == "7z":
+        srcs = srcs[1:]
+    if exe == "find":
+        rest = words[words.index(srcs[-1]) + 1:] if srcs else words
+        if not any(x in ("-exec", "-execdir", "-ok") and j + 1 < len(rest)
+                   and os.path.basename(rest[j + 1]) in READER_CMDS
+                   for j, x in enumerate(rest)):
+            return ""
+        names = [rest[j + 1] for j, x in enumerate(rest[:-1])
+                 if x in ("-name", "-iname", "-path")]
+        srcs = srcs or ["."]
+    if exe == "git" and not srcs[1:]:
+        srcs = srcs + ["."]             # the whole tree-ish
+    elif exe == "git":
+        srcs = srcs[1:]                 # the first is the tree-ish
+
+    def whole(t):
+        return t in (".", "./", "*") or t.rstrip("/") == root.rstrip("/")
+
+    def left_out(f):
+        for p in excl:
+            p = p[len(root.rstrip("/")) + 1:] if p.startswith(
+                root.rstrip("/") + "/") else p
+            p = (p[2:] if p.startswith("./") else p).rstrip("/")
+            if f == p or f.startswith(p + "/") or fnmatch.fnmatchcase(f, p) \
+                    or ("/" not in p and any(fnmatch.fnmatchcase(part, p)
+                                             for part in f.split("/"))):
+                return True
+        return False
+    for src in srcs:
+        if whole(src) and src != "*" and dest and dest != "-" \
+                and is_scratch(dest if os.path.isabs(dest)
+                               else os.path.join(root, dest)):
+            continue                    # the whole project into /tmp
+        for f in fr:
+            if left_out(f):
+                continue
+            if not (whole(src) or forbidden_path(src, [f], root, dirs=True,
+                                                 copies=True)):
+                continue
+            if exe == "find" and names and not any(
+                    fnmatch.fnmatchcase(os.path.basename(f), n)
+                    or fnmatch.fnmatchcase(f, n.lstrip("./*") or n)
+                    or fnmatch.fnmatchcase("./" + f, n) for n in names):
+                continue
+            return f
+    return ""
+
+
 def forbid_problem(name: str, args, root: str, record: bool = False) -> str:
     """Why Goal.md forbids this call, or "" (8.4.0-preview.2).
 
@@ -390,7 +531,8 @@ def forbid_problem(name: str, args, root: str, record: bool = False) -> str:
         g = args.get("glob") or args.get("Includes") or ""
         g = ",".join(map(str, g)) if isinstance(g, list) else str(g).strip()
         for f in fr:
-            if where and not any(forbidden_path(w, [f], root, dirs=True)
+            if where and not any(forbidden_path(w, [f], root, dirs=True,
+                                                copies=True)
                                  for w in where):
                 continue
             if g and not glob_reaches(g, [f] + files_under(root, f)):
@@ -403,7 +545,7 @@ def forbid_problem(name: str, args, root: str, record: bool = False) -> str:
         return ""
     if name in CONTENT_READ_TOOLS:
         for x in texts:
-            hit = forbidden_path(x, fr, root, dirs=True)
+            hit = forbidden_path(x, fr, root, dirs=True, copies=True)
             if hit:
                 return f"Goal.md forbids reading `{hit}` (forbid_read)"
         return ""
@@ -419,6 +561,13 @@ def forbid_problem(name: str, args, root: str, record: bool = False) -> str:
             if not words:
                 continue
             exe = os.path.basename(words[0])
+            hit = copy_reach(exe, words[1:], fr, user_fr, root)  # preview.7
+            if hit:
+                return (f"Goal.md forbids reading `{hit}` (forbid_read; "
+                        f"`{exe}` copies or packs a directory holding it). "
+                        f"Leave it out (`rsync -a --exclude={hit} . "
+                        f"/tmp/x`, `tar --exclude`, `zip -x`, `:!{hit}`), "
+                        f"or copy the whole project into /tmp")
             if exe == "git" and len(words) > 1 and words[1] in GIT_READERS:
                 # A summary is not a read (the T2' audit checked the
                 # harness was untouched with `git diff --stat -- bench`);
@@ -431,6 +580,10 @@ def forbid_problem(name: str, args, root: str, record: bool = False) -> str:
                 args_ = words[2:]
             elif exe in READER_CMDS:
                 args_ = words[1:]
+                if exe == "tar" and not (re.match(r"^-?[A-Za-z]*[xt]",
+                                                  args_[0] if args_ else "")
+                                         or "--extract" in args_):
+                    continue            # creating: copy_reach() decided
             else:
                 continue
             pattern_left = exe in ("grep", "rg", "egrep", "fgrep") \
@@ -451,7 +604,9 @@ def forbid_problem(name: str, args, root: str, record: bool = False) -> str:
                     continue
                 hit = next((f for f in reach if forbidden_path(
                     w, [f], root, dirs=exe in ("grep", "rg", "egrep",
-                                               "fgrep", "git"))), "")
+                                               "fgrep", "git", "tar",
+                                               "unzip"),
+                    copies=True)), "")
                 if hit:
                     return (f"Goal.md forbids reading `{hit}` "
                             f"(forbid_read; `{exe}`)" + (

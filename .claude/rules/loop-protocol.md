@@ -48,12 +48,13 @@ where it stopped.
    - A role on Cursor (`agent`) or Antigravity (`agy`) is held by the
      same hook, wired fail-closed in that CLI's own file (`loop.py
      init`); a tool the hook cannot map is denied.
-   - `/tmp` is scratch for every role; `logs/` is writable by every role.
+   - `/tmp` is scratch and `logs/` writable for every role.
    - A git location variable (`GIT_DIR`, `GIT_WORK_TREE`, …) set
      outside `/tmp` is denied; after each session the driver puts
      back HEAD, its branch and `.git/config` (`git_restored`).
-   - `Goal.md`'s `forbid_read` (reading a path, by any tool or a
-     reader command — running it stays allowed), `forbid_write` (a
+   - `Goal.md`'s `forbid_read` (reading a path, by any tool, a reader
+     command, or copying or archiving its directory, bar the whole
+     project into `/tmp`; running it stays allowed), `forbid_write` (a
      path no role may write, through any tool) and `forbid_text` (any
      call containing the string, except the audit's own record,
      `Evaluation.md` / `verdict.json`, which may quote what was denied)
@@ -126,8 +127,7 @@ stops the driver.
   passed ticket, `wip(loop):` before a replan or an ending,
   `exp(loop):` at each close-out, `goal(loop):` at the end and at
   sign-off.
-- **A retry carries WHY**: attempt 2+ receives the verdict that
-  rejected the last one.
+- **A retry carries WHY**: the last rejecting verdict.
 - **Output gate**: before any audit, every **Output:** path exists, a
   ticket with a Run Command left a log written during this dispatch, a
   ticket with a Test Contract left `logs/tdd-red-<n>.log`, and no
@@ -158,9 +158,8 @@ stops the driver.
   lists their id as `resolved`. A `backlog` line opens with its kind:
   `defect:` is carried instead, `fact:` becomes Known, `question:` Open,
   `debt:` (or none) stays in the record. Open carry becomes Open.
-- **Adjudication (Mode 3)** for a Generator `STATUS: stopped`, an
-  exhausted retry cap and a trial that dies twice identically: REPLAN /
-  RETRY / ESCALATE, fail-CLOSED.
+- **Adjudication (Mode 3)** for a Generator stop, an exhausted retry
+  cap or a trial dying twice alike: REPLAN / RETRY / ESCALATE.
 - **Dead sessions**: re-dispatched once. Connectivity deaths stop the
   clock and probe every 60 s up to `budgets.max_network_wait_min`
   (default 120), then the machine cannot continue. An Evaluator that
