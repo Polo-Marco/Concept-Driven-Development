@@ -2257,3 +2257,22 @@ own component, not the framework's.
   review instead of two.
 
 383 → 391 tests (six removed with what they tested, fourteen added).
+
+Found by the first live run (8413 experiment toy, 2026-12-08) and fixed
+in the same release:
+
+- **A run's replan was refused for naming its own outputs.** The gate
+  asked `git ls-files`, and the first ticket's `feat(loop):` commit had
+  made the run's own files tracked: three free fixes went on it, the
+  last allowed. "Tracked" is now tracked at the commit the unit began
+  at (`st["base"]`).
+- **A Boundary entry is read literally.** `lr-{0.003,0.01,…}.log` was
+  split on its commas into entries `0.01`, …, which the output gate
+  looked for as files: a RETRY after a 26-minute trial, an adjudication
+  and a replan. `plan_problems()` now refuses a glob or a brace
+  expansion in a Boundary (the hook's `in_boundary()` never matched
+  one). The audit filed this defect itself.
+- The record's `## Request` is the owner's words whole (`"words"` in
+  the driver-written contract), not the 90-character title.
+
+391 → 393 tests.

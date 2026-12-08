@@ -131,6 +131,7 @@ class TestAChange(Units):
         c = loop.read_contract(loop.EXPERIMENT)
         self.assertEqual((c["kind"], c["type"], c["criteria"]),
                          ("change", "modify", []))
+        self.assertEqual(c["words"], "add a judge after recognition")
         self.assertEqual(c["budgets"], {"max_usd": 7.0, "max_replans": 1})
         self.assertEqual(loop.queue_read(), [])
         self.assertEqual(loop.unit_kind(loop.experiment_cfg()), "change")
@@ -234,6 +235,10 @@ class TestARun(Units):
         self.addCleanup(setattr, loop, "sh", real)
 
         def sh(cmd, *a, **k):
+            if cmd == "git ls-tree -r --name-only abc123":
+                class B:
+                    stdout = "src/convert.py\n"
+                return B()
             if cmd == "git ls-files":
                 class R:
                     stdout = "\n".join(self.TRACKED) + "\n"
@@ -241,7 +246,7 @@ class TestARun(Units):
             return real(cmd, *a, **k)
         loop.sh = sh
 
-    def refusals(self, contract, tickets=RUN_TICKET):
+    def refusals(self, contract, tickets=RUN_TICKET, base=""):
         cfg = dict(kind="run", type="experiment", budgets={"max_usd": 5},
                    models=dict(loop.DEFAULT_MODELS), criteria=[])
         body = plan(contract, tickets)
@@ -250,7 +255,8 @@ class TestARun(Units):
             return " | ".join(problems)
         cfg.update(fields)
         cfg["criteria"] = [loop.norm_criterion(c) for c in cfg["criteria"]]
-        return " | ".join(loop.unit_problems(cfg, body, True))
+        return " | ".join(loop.unit_problems(cfg, body, not base, base)
+                          + loop.plan_problems(cfg, body))
 
     def test_what_the_gate_refuses_in_a_run(self):
         self.assertEqual(self.refusals({"criteria": RUN_CRITERIA}), "")
@@ -276,12 +282,33 @@ class TestARun(Units):
         self.assertIn("criteria sources already exist",
                       self.refusals({"criteria": RUN_CRITERIA}))
 
+    def test_a_replan_may_name_what_the_run_itself_wrote(self):
+        # tracked NOW (the first ticket's commit), not when the run began
+        old = RUN_TICKET.replace("results/r1/pages/", "results/old/")
+        self.assertIn("reaches the tracked file", self.refusals(
+            {"criteria": RUN_CRITERIA}, old))
+        self.assertEqual(self.refusals(
+            {"criteria": RUN_CRITERIA}, old, base="abc123"), "")
+        self.assertIn("reaches the tracked file `src/convert.py`",
+                      self.refusals({"criteria": RUN_CRITERIA},
+                                    RUN_TICKET.replace("results/r1/pages/",
+                                                       "src/"), base="abc123"))
+
+    def test_a_boundary_entry_is_read_literally(self):
+        for entry in ("results/r1/launches/lr-{0.003,0.01}.log",
+                      "results/r1/launches/lr-*.log", "results/r1/p?.txt"):
+            got = self.refusals(
+                {"criteria": RUN_CRITERIA},
+                RUN_TICKET.replace("results/r1/pages/", entry))
+            self.assertIn("is a glob or a brace expansion", got, entry)
+
     def test_one_audit_at_the_end_and_what_to_open_first(self):
         self.run_cmd("next", "--run", "convert every pdf in data/")
 
         def planner(st, prompt):
             self.assertIn("the owner's RUN, not an experiment", prompt)
-            self.assertIn("NO ticket may reach a tracked file", prompt)
+            self.assertIn("tracked when the run began", prompt)
+            self.assertIn("read literally", prompt)
             (self.tmp / "Plan.md").write_text(
                 plan({"criteria": RUN_CRITERIA}, RUN_TICKET))
             return "done"

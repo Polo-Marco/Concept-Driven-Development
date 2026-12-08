@@ -42,9 +42,8 @@ repo) and `git log -p` of this file.
 
 ## Field Definitions
 
-**Input:** What exists before execution.
-
-**Output:** Exact files to create or modify.
+**Input:** What exists before execution. **Output:** Exact files to
+create or modify.
 
 **Spec:** Behavioral requirements. Typed function signatures, explicit
 error types, edge cases. No judgment calls for the Generator.
@@ -60,7 +59,7 @@ must load. The Overview is always loaded implicitly — list additional
 sections (e.g. `API Surface, Data Models`). `Full` only if the ticket
 genuinely needs the entire document.
 
-**Skills to Load:** `@skills/` references for patterns and rules.
+**Skills to Load:** `@skills/` references.
 
 **Reference Docs:** Optional. Files in `docs/` that constrain the
 implementation; the Generator then also reads `docs/DEVIATIONS.md`.
@@ -81,10 +80,10 @@ for the first. Everything depends, transitively, on the Environment
 Setup ticket.
 
 **Parallel Group:** Optional, manual mode only (the loop driver runs
-tickets in order); the rules are `.claude/rules/parallel-execution.md`.
+tickets in order): `.claude/rules/parallel-execution.md`.
 
 **Boundary:** Every file the Generator may touch; anything outside
-stops the session. A nested `CLAUDE.md` inside it binds the ticket.
+stops the session. An entry is one path, read literally (no glob). A nested `CLAUDE.md` inside it binds the ticket.
 
 **Run Command:** Exact shell command piped through
 `2>&1 | tee logs/latest.log` (`run-logging.md`). **Under ten minutes,

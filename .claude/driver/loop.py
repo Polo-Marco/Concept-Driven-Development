@@ -2637,6 +2637,18 @@ def plan_problems(cfg: dict, plan_text: str) -> list:
         # denied (toy run on the 8.2.4 head, 2026-11-10). Refused, not
         # interpreted: reading names out of prose would admit exactly
         # the files such a sentence excludes.
+        # preview.13: an entry is a file or a directory, read literally
+        # by the hook. `lr-{0.003,0.01}.log` was split on its commas into
+        # entries `0.01`, ... which the output gate then looked for as
+        # files: a RETRY after a 26-minute trial, an adjudication and a
+        # replan (8413 experiment toy). A glob covers nothing either.
+        wild = [e for e in bnd if re.search(r"[*?{}]", e)]
+        if wild:
+            problems.append(
+                f"{tid}: Boundary entry `{wild[0][:60]}` is a glob or a "
+                f"brace expansion. An entry is one file or one directory, "
+                f"read literally and split on commas: name each path, or "
+                f"the directory that holds them.")
         prose = [e for e in bnd if re.search(r"\s", e)]
         if prose and not boundary_is_none(body):
             problems.append(
@@ -3276,7 +3288,7 @@ def write_owner_unit(g: dict, gs: dict, step: dict) -> None:
     title = f"{kind}: {text}"
     title = title if len(title) <= 90 else title[:89] + "…"
     contract = {"goal": title, "kind": kind, "type": UNIT_TYPE[kind],
-                "criteria": [],
+                "words": text, "criteria": [],
                 "budgets": {"max_usd": min(usd, left) if is_number(usd)
                             and usd > 0 else left, "max_replans": 1}}
     EXPERIMENT.write_text(
@@ -3311,9 +3323,14 @@ def plan_contract(text: str, kind: str) -> tuple:
     return d, []
 
 
-def unit_problems(cfg: dict, text: str, fresh: bool) -> list:
+def unit_problems(cfg: dict, text: str, fresh: bool,
+                  base: str = "") -> list:
     """What the deterministic gate holds the owner's change or run to,
-    beyond plan_problems(). `cfg` already carries the plan's Contract."""
+    beyond plan_problems(). `cfg` already carries the plan's Contract.
+    `base` is the commit the unit began at: a run may rewrite what it
+    wrote itself. (The first live run's replan was refused three times
+    for naming its own outputs, which its first ticket's commit had
+    made tracked files -- 8413 experiment toy.)"""
     kind, out = unit_kind(cfg), []
     out += contract_problems(cfg) + criteria_shape_problems(cfg)
     if fresh:       # as evidence_gate(), which ran before there were any
@@ -3354,7 +3371,9 @@ def unit_problems(cfg: dict, text: str, fresh: bool) -> list:
             out.append("a run has a ticket with a `**Trial:**` the driver "
                        "launches (experiment-ticket format): none here "
                        "has one")
-        tracked = [f.lower() for f in sh("git ls-files").stdout.splitlines()]
+        tracked = [f.lower() for f in sh(
+            f"git ls-tree -r --name-only {shlex.quote(base)}" if base
+            else "git ls-files").stdout.splitlines()]
         for tid, _t, body, _d in tix:
             for e in boundary_paths(body):
                 hit = next((f for f in tracked if covers(e, f)), None)
@@ -3437,7 +3456,7 @@ def phase_owner_gate(cfg: dict, st: dict) -> None:
         trial.setdefault("criteria", [])
         if isinstance(trial.get("criteria"), list):
             trial["criteria"] = [norm_criterion(c) for c in trial["criteria"]]
-        problems = unit_problems(trial, text, fresh)
+        problems = unit_problems(trial, text, fresh, st.get("base", ""))
         if not problems:
             problems = plan_problems(trial, text)
         if not problems:
@@ -4206,8 +4225,10 @@ def owner_plan_prompt(kind: str, cfg: dict) -> str:
         '"monitor", "evaluation_cadence". Plan the run as experiment '
         'tickets: a `**Trial:**` the driver launches, its Monitor Profile '
         'and Disk arithmetic, a one-item smoke before a long one. NO '
-        'ticket may reach a tracked file: a run writes new outputs and '
-        'changes nothing. If the system must change before it can run '
+        'ticket may reach a file that was tracked when the run began: a '
+        'run writes new outputs and changes nothing. A Boundary entry is '
+        'one file or one directory, read literally -- no glob, no '
+        '`{a,b}`. If the system must change before it can run '
         'what the owner named, say so in Plan.md under `## Needs a change '
         'first` and plan only what can run as it is.\n')
 
@@ -5997,8 +6018,8 @@ def write_journal(cfg: dict, st: dict) -> Path:
            "_Driver-written and rewritten on every driver exit. Only the "
            "`## Feedback` block survives a rewrite; put anything else "
            "you want kept in that block._", "",
-           "## Request", cfg.get("goal", "(no goal)"), "",
-           "## Outcome",
+           "## Request", cfg.get("words") or cfg.get("goal", "(no goal)"),
+           "", "## Outcome",
            f"- framework: {framework_label()}",            # v8.1.20
            ] + ([f"- unit: the owner's {unit_kind(cfg)} -- no Strategist, "
                  f"no contract review; the deterministic gate and the "

@@ -70,8 +70,9 @@ session runs ahead of the user.
   hour, hundreds of items): do not run it here. Record it —
   `python3 .claude/driver/loop.py findings add open "<the question>"` —
   and leave the row `open`; a `[loop]` answers it while they are away.
-- **Running the settled system at scale**: that is a goal for
-  `[loop]`. A pair session runs the example and small samples.
+- **Running the settled system at scale**: inside a goal, `python3
+  .claude/driver/loop.py next --run "<what>"`. A pair session runs the
+  example and small samples.
 - **A command over ten minutes.** Your Bash call dies with it.
 - **What counts as reached.** `Goal.md` is frozen while its goal runs;
   changing it is `[loop]`'s Ask phase and `review-goal`.
