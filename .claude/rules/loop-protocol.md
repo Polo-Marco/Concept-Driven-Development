@@ -118,14 +118,14 @@ stops the driver.
 
 ## What the driver guarantees
 
-- **Contract review** is bought at most twice per plan phase and only
-  while that plan phase spent under half of `max_usd`; the first is
-  always bought. REVISE re-reviews count toward
-  `budgets.max_review_rounds` (default 6) across replans.
-- **Commits**: `plan(loop):` when a gate clears, `feat(loop):` per
-  passed ticket, `wip(loop):` before a replan or an ending,
-  `exp(loop):` at each close-out, `goal(loop):` at the end and at
-  sign-off.
+- **Contract review**: one full round, then one of the change, while
+  the plan phase spent under half of `max_usd`. It blocks only on a
+  check it names (K1–K5) with its consequence; the rest is carried. A
+  deterministic refusal costs no round. After round two an open K3
+  (irreversible or forbidden spend) ends the experiment; any other
+  blocker rides as carry. Re-reviews count toward
+  `budgets.max_review_rounds`.
+- **Commits**: `governance.md` §1.
 - **A retry carries WHY**: the last rejecting verdict.
 - **Output gate**: before any audit, every **Output:** path exists, a
   ticket with a Run Command left a log written during this dispatch, a
@@ -143,16 +143,16 @@ stops the driver.
   restored.
 - **A panel of evaluators** (`models.panel` in `Goal.md` or
   `.claude/cdd.json`, two or more models; never from `Experiment.md`)
-  reviews the goal (Mode 0), the contract (Mode 1), a first green, a
-  declaration (Mode 5) and the conclusion (Mode 6) — each member blind,
+  reviews the goal, a declaration and the conclusion, and the contract
+  and first green of a **counted** experiment (`"counted": true`, or a
+  criterion whose `source` the goal's `reached` reads) — each member blind,
   in its own snapshot of the tree, in parallel. The driver combines:
   a review or a first green is blocked only by a `blockers` entry whose
   evidence it reproduces (a quote in a file, a command whose output
   contains `expect`); an unbacked concern is carried as advice, and a
   gate concern counts only when most members raised one. A declaration
   goes by majority (a tie rejects). The conclusion shows every member's
-  audit. One usable verdict decides alone, disclosed. Splits go to
-  `logs/panel.jsonl` and the final evaluation.
+  audit. One usable verdict decides alone, disclosed.
 - **Carry**: `carry` lines reach every later dispatch until a verdict
   lists their id as `resolved`. A `backlog` line opens with its kind:
   `defect:` is carried instead, `fact:` becomes Known, `question:` Open,
@@ -175,7 +175,6 @@ stops the driver.
   word: a declaration only, reviewed like any other. The final
   evaluation may pass `max_usd` by 10%. Goal budgets hot-reload from
   `Goal.md`. `max_wall_hours` meters driver runtime, not the calendar.
-- **GPU-hours**: a trial's wall time × `**GPUs:**` (default 1).
 - **A replan that fixes an environment fact fixes the environment**
   script or a `Preflight` check, not only the Trial line.
 - **The owner's pages**: at each close-out the driver runs

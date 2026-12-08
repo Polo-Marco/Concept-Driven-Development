@@ -262,11 +262,30 @@ class TestContractReview(DriverCase):
             if role == "evaluator":
                 v = seq.pop(0) if len(seq) > 1 else seq[0]
                 if v is not None:
-                    loop.VERDICT.write_text(json.dumps({"verdict": v}))
+                    loop.VERDICT.write_text(json.dumps(self.verdict(v)))
             if role == "planner" and rewrite:
                 (self.tmp / "Plan.md").write_text(PLAN + "\n<!-- v2 -->\n")
             return ""
         return fake
+
+    # preview.11: a review blocks through a blocker that names a check
+    # and its consequence; `open` keeps a round-1 blocker by its id.
+    B = {"check": "K2", "claim": "Step 2 reads a file no step writes",
+         "consequence": "the Generator stops at Step 2"}
+    VERDICTS = {
+        "REVISE": {"verdict": "REVISE", "blockers": [B]},
+        "OPEN": {"verdict": "REVISE", "open": ["B1"]},
+        "SPEND": {"verdict": "REVISE", "blockers": [
+            {"check": "K3", "claim": "Step 3 reads the held-out split",
+             "consequence": "the split can never be read again"}]},
+        "TASTE": {"verdict": "REVISE", "reason": "I would name it better",
+                  "blockers": [{"claim": "the ticket titles are vague"}],
+                  "carry": ["check the cache dir exists before Step 2"]},
+    }
+
+    def verdict(self, v):
+        return v if isinstance(v, dict) else \
+            self.VERDICTS.get(v, {"verdict": v})
 
     def test_missing_or_corrupt_verdict_is_revise_not_ok(self):
         calls = []
@@ -288,20 +307,133 @@ class TestContractReview(DriverCase):
 
     def test_the_last_revision_is_reviewed_not_discarded(self):
         calls, st = [], {}
-        loop.claude = self.reviewer(calls, ("REVISE", "REVISE", "OK"))
+        loop.claude = self.reviewer(calls, ("REVISE", "OK"))
         loop.phase_contract_review(self.write_goal(), st)
         self.assertEqual(st["phase"], "gate")
-        self.assertEqual(calls, ["evaluator", "planner",
-                                 "evaluator", "planner", "evaluator"])
+        self.assertEqual(calls, ["evaluator", "planner", "evaluator"])
+        self.assertIn("OK after 1 revision", st["contract"])
 
     def test_no_revision_is_bought_that_nothing_will_review(self):
-        calls = []
-        loop.claude = self.reviewer(calls, ("REVISE",))
-        with self.assertRaises(SystemExit):
-            loop.phase_contract_review(self.write_goal(), {})
+        calls, st = [], {}
+        loop.claude = self.reviewer(calls, ("REVISE", "OPEN"))
+        loop.phase_contract_review(self.write_goal(), st)
         self.assertEqual(calls[-1], "evaluator")
         self.assertEqual(calls.count("planner"), loop.MAX_REVISIONS)
         self.assertEqual(calls.count("evaluator"), loop.MAX_REVISIONS + 1)
+
+    # ---- preview.11: the review converges ------------------------------
+
+    def prompts(self, verdicts):
+        """Run a review; returns (state, [(role, prompt)])."""
+        seen, st, seq = [], {}, list(verdicts)
+
+        def fake(_st, role, prompt, *a, **k):
+            seen.append((role, prompt))
+            if role == "evaluator":
+                v = seq.pop(0) if len(seq) > 1 else seq[0]
+                loop.VERDICT.write_text(json.dumps(self.verdict(v)))
+            return ""
+        loop.claude = fake
+        try:
+            loop.phase_contract_review(self.write_goal(), st)
+        except SystemExit:
+            st["exited"] = True
+        return st, seen
+
+    def test_a_blocker_names_a_check_and_its_consequence(self):
+        st, seen = self.prompts(("TASTE",))
+        self.assertEqual([r for r, _ in seen], ["evaluator"])
+        self.assertEqual(st["phase"], "gate")
+        self.assertIn("OK after 0 revision", st["contract"])
+        carried = " | ".join(i["line"] for i in st["carry"])
+        self.assertIn("the ticket titles are vague (advice", carried)
+        self.assertIn("check the cache dir exists", carried)
+        self.assertIn("named no blocker: I would name it better", carried)
+        for k in loop.CONTRACT_CHECKS:
+            self.assertIn(f"  {k}: ", seen[0][1])
+
+    def test_round_two_reads_the_change_and_the_open_blockers_only(self):
+        (self.tmp / "Plan.md").write_text(PLAN)
+        st, seen = self.prompts(("REVISE", "OK"))
+        roles = [r for r, _ in seen]
+        self.assertEqual(roles, ["evaluator", "planner", "evaluator"])
+        self.assertIn("[B1 K2] Step 2 reads a file no step writes",
+                      seen[1][1])
+        self.assertIn("round 2: the change only", seen[2][1])
+        self.assertIn("[B1 K2] Step 2 reads a file no step writes",
+                      seen[2][1])
+        self.assertIn("allowed only where the text changed", seen[2][1])
+        self.assertEqual((self.tmp / loop.CONTRACT_KEPT / "Plan.md")
+                         .read_text(), PLAN)
+        self.assertEqual(st["review"]["blockers"], [])
+
+    def test_an_open_blocker_rides_as_carry_and_the_experiment_runs(self):
+        st, seen = self.prompts(("REVISE", "OPEN"))
+        self.assertNotIn("exited", st)
+        self.assertEqual(st["phase"], "gate")
+        self.assertIn("cleared with 1 open blocker(s) carried (B1 K2)",
+                      st["contract"])
+        self.assertIn("open review blocker K2: Step 2 reads a file",
+                      " | ".join(i["line"] for i in st["carry"]))
+        self.assertIn("contract_open", [e["event"] for e in self.events()])
+        self.assertNotIn("escalate", [e["event"] for e in self.events()])
+
+    def test_what_a_replan_cannot_put_back_still_ends_it(self):
+        st, _ = self.prompts(("SPEND", {"verdict": "REVISE",
+                                        "open": ["B1"]}))
+        self.assertTrue(st.get("exited"))
+        esc = [e for e in self.events() if e["event"] == "escalate"]
+        self.assertIn("what a replan cannot put back", esc[0]["detail"])
+        self.assertIn("[B1 K3] Step 3 reads the held-out split",
+                      esc[0]["detail"])
+
+    def test_a_new_blocker_in_round_two_is_numbered_on(self):
+        st, _ = self.prompts(("REVISE", {
+            "verdict": "REVISE", "open": [], "blockers": [
+                {"check": "k1", "claim": "the fix lets a fixture write the "
+                                         "source", "consequence": "green "
+                                                                  "with no run"}]}))
+        self.assertEqual([(b["id"], b["check"])
+                          for b in st["review"]["blockers"]], [("B2", "K1")])
+        self.assertIn("(B2 K1)", st["contract"])
+
+    def test_a_gate_refusal_costs_no_round(self):
+        bad = PLAN.replace("**Boundary:** src/other/",
+                           "**Boundary:** `src/other/` (new files)")
+        (self.tmp / "Plan.md").write_text(bad)
+        self.assertTrue(loop.plan_problems(self.write_goal(), bad))
+        seen, st, fixed = [], {}, []
+
+        def fake(_st, role, prompt, *a, **k):
+            seen.append(role)
+            if role == "planner" and "deterministic gate" in prompt:
+                fixed.append(1)
+                if len(fixed) == 2:
+                    (self.tmp / "Plan.md").write_text(PLAN)
+            if role == "evaluator":
+                loop.VERDICT.write_text(json.dumps(self.verdict(
+                    "REVISE" if seen.count("evaluator") == 1 else "OK")))
+            return ""
+        loop.claude = fake
+        loop.phase_contract_review(self.write_goal(), st)
+        # two free fixes, then a full review AND its revision's review
+        self.assertEqual(seen, ["planner", "planner", "evaluator",
+                                "planner", "evaluator"])
+        self.assertEqual(st["phase"], "gate")
+        self.assertEqual(st["review_rounds"], 1)
+
+    def test_a_plan_the_gate_keeps_refusing_ends(self):
+        bad = PLAN.replace("**Boundary:** src/other/",
+                           "**Boundary:** `src/other/` (new files)")
+        (self.tmp / "Plan.md").write_text(bad)
+        seen = []
+        loop.claude = lambda _st, role, *a, **k: seen.append(role) or ""
+        with self.assertRaises(SystemExit):
+            loop.phase_contract_review(self.write_goal(), {})
+        self.assertEqual(seen, ["planner"] * loop.MAX_GATE_FIXES)
+        self.assertIn("deterministic plan gate after",
+                      [e for e in self.events()
+                       if e["event"] == "escalate"][0]["detail"])
 
     # ---- money: half of max_usd before the gate ------------------------
 
@@ -385,7 +517,7 @@ class TestContractReview(DriverCase):
         st = {"review_rounds": 7}
         with self.assertRaises(SystemExit):
             loop.phase_contract_review(cfg, st)
-        self.assertEqual(st["review_rounds"], 9)      # 2 re-reviews
+        self.assertEqual(st["review_rounds"], 8)      # 1 re-review
 
     # ---- resume: a review already bought is not bought again -----------
 
@@ -409,7 +541,8 @@ class TestContractReview(DriverCase):
     def test_a_revise_of_an_unchanged_plan_buys_the_revision_first(self):
         (self.tmp / "Plan.md").write_text(PLAN)
         calls, st = self.resumed({"plan_hash": loop.plan_hash(),
-                                  "verdict": "REVISE", "revision": 1},
+                                  "verdict": "REVISE", "revision": 0,
+                                  "blockers": [dict(self.B, id="B1")]},
                                  rewrite=True)
         self.assertEqual(calls, ["planner", "evaluator"])
         self.assertEqual(st["phase"], "gate")
@@ -422,10 +555,15 @@ class TestContractReview(DriverCase):
         self.assertEqual(st["review"]["verdict"], "OK")
 
     def test_the_round_count_resumes_too(self):
+        # the last round was already bought and left a blocker open: it
+        # is not bought again, and the blocker rides as carry
         (self.tmp / "Plan.md").write_text(PLAN)
-        with self.assertRaises(SystemExit):
-            self.resumed({"plan_hash": loop.plan_hash(), "verdict": "REVISE",
-                          "revision": loop.MAX_REVISIONS})
+        calls, st = self.resumed({
+            "plan_hash": loop.plan_hash(), "verdict": "REVISE",
+            "revision": loop.MAX_REVISIONS,
+            "blockers": [dict(self.B, id="B1")]})
+        self.assertEqual(calls, [])
+        self.assertIn("cleared with 1 open blocker", st["contract"])
 
 
 class TestCriteriaDue(DriverCase):

@@ -3850,7 +3850,8 @@ def phase_plan(cfg: dict, st: dict, replan_reason: str = "") -> None:
     save(STATE, st)
 
 
-MAX_REVISIONS = 2
+MAX_REVISIONS = 1          # preview.11: one full review, one of the change
+MAX_GATE_FIXES = 3         # deterministic refusals, which cost no round
 
 # Share of max_usd the pre-gate phases (Planner + contract review) may
 # consume before the driver stops buying rounds and hands the plan to
@@ -3877,41 +3878,148 @@ PREGATE_SHARE = 0.5
 MAX_REVIEW_ROUNDS = 6
 
 
-def phase_contract_review(cfg: dict, st: dict) -> None:
-    """Review, revise, review again -- never the other way round.
+# preview.11: what a contract review may send a plan back for. twaiOcrV2's
+# second goal: 18 of 35 rounds were REVISE, each round's blockers new;
+# four experiments ended at review with no ticket run ($134, 6 h), the
+# last on a blocker its own round-2 fix had caused; and five plans the
+# review passed still failed in execution. A review of 84 KB of text
+# always finds something. So a blocker names one of these checks AND
+# what goes wrong if the plan runs as written; the rest is advice the
+# Generator and the audits carry. Mode 0 converged the same way (C1-C7).
+CONTRACT_CHECKS = {
+    "K1": "no criterion can read green without the work it stands for: "
+          "an empty set, a file a fixture or a second ticket can write, a "
+          "qualifier Goal.md or Experiment.md states and the Contract "
+          "drops",
+    "K2": "the plan can run as written: every command, path, key and "
+          "import a Spec uses exists where it is used, and no two steps "
+          "contradict each other",
+    "K3": "nothing irreversible or forbidden is spent wrongly: a "
+          "`forbid_*` path, data that may be read only once, evidence "
+          "deleted or overwritten, a budget or disk the arithmetic "
+          "exceeds",
+    "K4": "nothing settled is contradicted: a `decided` row of Design.md, "
+          "a constraint of Goal.md, a Ruled out entry re-run with nothing "
+          "different",
+    "K5": "the experiment can answer what it names: each outcome it "
+          "pre-registered maps to something the tickets measure",
+}
+# After the last round an open blocker rides to the Generator as carry,
+# except these: what they protect cannot be put back by a replan.
+CONTRACT_ENDING = ("K3",)
+CONTRACT_KEPT = "logs/contract-review"
+BLOCKER_SHAPE = (
+    '"blockers": [{"check": "K<n>", "claim": "<the defect: the ticket and '
+    'the words>", "consequence": "<what goes wrong if the plan runs as '
+    'written>"}], "carry": ["<advice for the Generator or a later audit, '
+    'one line each>"]')
 
-    v8.1.4: this was `for _ in range(2): review; revise`, which BOUGHT a
-    Planner revision after the final review and then escalated without
-    ever looking at it. Toy run 3 (2026-07-30): the discarded revision
-    had fixed the exact defect the review flagged, and the escalation --
-    "plan failed contract review twice" -- described a plan that was no
-    longer on disk, since Evaluation.md reviewed one Plan.md while
-    another sat next to it. Two invariants now hold: the driver never
-    acts on or escalates with a plan nothing reviewed, and it never pays
-    for a revision nothing will review. Reviews = revisions + 1.
+
+def is_counted(cfg: dict) -> bool:
+    """An experiment whose result the goal counts: its contract says so,
+    or one of its criteria writes a file Goal.md's `reached` reads. A
+    panel reviews its contract and its first green; any other experiment
+    has the single Evaluator."""
+    if cfg.get("counted") is True:
+        return True
+    reads = {c.get("source") for c in goal_cfg().get("reached") or []
+             if isinstance(c, dict)}
+    return any(isinstance(c, dict) and c.get("source") in reads
+               for c in cfg.get("criteria") or [])
+
+
+def contract_blockers(vd: dict, prior: list) -> tuple:
+    """(the blockers standing after this verdict, advice). A blocker
+    names a check and a consequence; `open` keeps a prior one by its id.
+    Anything else the review said blocks nothing."""
+    new, advice = [], []
+    for b in (vd.get("blockers") or [])[:10]:
+        check = str(b.get("check", "")).upper() if isinstance(b, dict) else ""
+        claim = " ".join(str(b.get("claim", "")).split()) \
+            if isinstance(b, dict) else " ".join(str(b).split())
+        cons = " ".join(str(b.get("consequence", "")).split()) \
+            if isinstance(b, dict) else ""
+        if check in CONTRACT_CHECKS and claim and cons:
+            new.append({"check": check, "claim": claim[:400],
+                        "consequence": cons[:300]})
+        elif claim:
+            advice.append(f"{claim[:260]} (advice: it names no check "
+                          f"K1-K{len(CONTRACT_CHECKS)} with a consequence)")
+    still = {str(x).strip().upper() for x in vd.get("open") or []}
+    kept = [b for b in prior if b["id"] in still]
+    n = max((int(b["id"][1:]) for b in prior), default=0)
+    for b in new:
+        n += 1
+        b["id"] = f"B{n}"
+    if str(vd.get("verdict", "")).upper() != "OK" and not kept and not new:
+        advice.append("the review said REVISE and named no blocker: "
+                      + " ".join(str(vd.get("reason", "")).split())[:240])
+    return kept + new, advice
+
+
+def blocker_lines(blockers: list) -> str:
+    return "\n".join(f"  [{b['id']} {b['check']}] {b['claim']} -- if left: "
+                     f"{b['consequence']}" for b in blockers)
+
+
+def contract_review_prompt(revision: int, prior: list) -> str:
+    checks = "\n".join(f"  {k}: {t}" for k, t in CONTRACT_CHECKS.items())
+    if not revision:
+        return (
+            "Mode 1 -- contract review. Read Experiment.md (the "
+            "Strategist's contract under review: its `## From the "
+            "direction to this experiment` section and its `## Contract` "
+            "block), Plan.md, Goal.md, Findings.md, Design.md if there is "
+            "one, and the Architecture Overview. Audit per your "
+            "instructions. The review sends the plan back ONLY for a "
+            "failure of one of these checks:\n" + checks + "\nA blocker "
+            "names the check and what goes wrong if the plan runs as "
+            "written. Everything else you find is advice: put it in "
+            "`carry`, where the Generator and every later audit read it; "
+            "it does not send the plan back. Write Evaluation.md and "
+            'verdict.json {"verdict": "OK" | "REVISE", '
+            + BLOCKER_SHAPE + "}.")
+    return (
+        "Mode 1 -- contract review, round 2: the change only. Round 1 "
+        "sent the plan back for:\n" + blocker_lines(prior) + "\nThe "
+        f"Planner revised Plan.md; what round 1 read is in {CONTRACT_KEPT}/ "
+        f"(`diff -u {CONTRACT_KEPT}/Plan.md Plan.md`). Do two things only. "
+        "(1) For each blocker above, check whether it is fixed, and list "
+        "under `open` the ids that are NOT. (2) Read the CHANGED text by "
+        "the same checks:\n" + checks + "\nA new blocker is allowed only "
+        "where the text changed. Whatever else you notice in text that "
+        "did not change is `carry` advice. This is the last round: an "
+        "open blocker other than "
+        + "/".join(CONTRACT_ENDING) + " rides to the Generator as carry "
+        "and the experiment runs. Write Evaluation.md and verdict.json "
+        '{"verdict": "OK" | "REVISE", "open": ["B1"], '
+        + BLOCKER_SHAPE + "}.")
+
+
+def phase_contract_review(cfg: dict, st: dict) -> None:
+    """One full review, the Planner's revision, one review of the change.
+
+    v8.1.4: reviews = revisions + 1; the driver never acts on a plan
+    nothing reviewed and never pays for a revision nothing will review.
+    v8.1.16: a review is remembered with the plan it read
+    (`st["review"]`), so a restart does not buy it again.
+    preview.11: a deterministic refusal costs no round (twaiOcrV2
+    g2-e01, g2-e12 and the preview.9 experiment toy each lost an
+    experiment to two of them); the review blocks on CONTRACT_CHECKS
+    only; and after the last round an open blocker rides as carry
+    unless it is one of CONTRACT_ENDING. An experiment is no longer
+    ended by what a reviewer would have written differently.
     """
-    why = "Evaluation.md describes the Plan.md now on disk"
-    # v8.1.16: a review is REMEMBERED with the plan it reviewed. The
-    # round counter lived in this loop's local scope, so a driver
-    # restart mid-review forgot every round already bought and every
-    # verdict already written: an OK plan was re-reviewed, a REVISE'd
-    # plan was re-reviewed before being revised, and the revision cap
-    # restarted from zero (journal/from-aibench-retro-20260819.md rec 6,
-    # owed since; journal/from-aibench-retro-20260902.md problem 8).
-    # `st["review"]` carries the hash of the Plan.md a verdict was
-    # written for; on RESUME an unchanged plan gets its recorded verdict
-    # back instead of a paid session, and the round count resumes.
-    # Within one run every revision is still reviewed (reviews =
-    # revisions + 1, v8.1.4) -- the memory is for restarts only.
     memo = st.get("review") or {}
-    resumed = memo if memo.get("plan_hash") == plan_hash() \
-        and memo.get("verdict") in ("OK", "REVISE") else {}
+    resumed = memo if memo.get("plan_hash") == plan_hash() and (
+        memo.get("verdict") == "OK" or (memo.get("verdict") == "REVISE"
+                                        and "blockers" in memo)) else {}
     start = resumed.get("revision", 0)
+    blockers = list(memo.get("blockers") or []) if start else []
+    point = "contract" if is_counted(cfg) else ""
+    plan = ROOT / "Plan.md"
     for revision in range(start, MAX_REVISIONS + 1):
-        # v8.1.7: bounded by MONEY as well as by rounds. A hard breach
-        # escalates like every other one; the soft share stops paying
-        # for rounds and hands the plan to the human gate, which is free
-        # and is where the user could always have read it themselves.
+        # v8.1.7: bounded by money as well as by rounds.
         reload_budgets(cfg)
         hard = budget_exceeded(st, cfg)
         cap = cfg.get("budgets", {}).get("max_usd")
@@ -3922,103 +4030,95 @@ def phase_contract_review(cfg: dict, st: dict) -> None:
                 f"stopping with nothing built, after {revision} "
                 f"revision(s)"))
             sys.exit(1)
-        # `and revision`: the FIRST review is always bought. Skipping it
-        # would not bound a cost -- it would delete the safety gate and
-        # send an unreviewed plan to a human who is being asked to
-        # approve, not to audit.
+        # `and revision`: the FIRST review is always bought.
         if cap is not None and spent >= PREGATE_SHARE * cap and revision:
             st["contract"] = (
                 f"NOT completed -- stopped after {revision} revision(s) "
                 f"with ${spent:.2f} spent on this plan phase, of the "
                 f"${cap} cap "
                 f"({int(PREGATE_SHARE * 100)}% is the pre-gate share). "
-                f"Last round said: {why}")
+                f"Open: {blocker_lines(blockers or []) or 'nothing recorded'}")
             event("contract_review_halted", detail=st["contract"])
             st["phase"] = "gate"
             save(STATE, st)
             return
-        # v8.1.6: the deterministic gate runs FIRST and, when it fires,
-        # spends a Planner revision instead of an Evaluator review. The
-        # Evaluator reads a Boundary the way a human does and cannot see
-        # that four tickets' entries all admit one metrics file; this
-        # can, it costs nothing, and a plan it rejects is not worth
-        # paying to review (loop-protocol.md section 6).
-        plan = ROOT / "Plan.md"
-        problems = plan_problems(
-            cfg, plan.read_text() if plan.exists() else "")
-        if problems:
+        # v8.1.6: the deterministic gate runs first and costs no review;
+        # preview.11: nor a round.
+        fixes = 0
+        while True:
+            problems = plan_problems(
+                cfg, plan.read_text() if plan.exists() else "")
+            if not problems:
+                break
             why = ("deterministic plan gate (evidence ownership, Overview "
                    "size): " + "; ".join(problems))
             event("plan_rejected", detail=why)
-            fix = ("A deterministic gate rejected the plan before any "
-                   "review was paid for. Fix exactly these:\n"
-                   "- " + "\n- ".join(problems) + "\n\nChange nothing "
-                   "else unless the fix requires it.")
+            if fixes == MAX_GATE_FIXES:
+                event("escalate", detail=(
+                    f"the plan still fails the deterministic plan gate "
+                    f"after {fixes} fixes -- {why}"))
+                sys.exit(1)
+            fixes += 1
+            claude(st, "planner",
+                   "A deterministic gate rejected the plan before any "
+                   "review was paid for. Fix exactly these:\n- "
+                   + "\n- ".join(problems) + "\n\nChange nothing else "
+                   "unless the fix requires it.")
+        h = plan_hash()
+        if resumed and revision == start:
+            v = resumed["verdict"]
+            event("contract_review_reused",
+                  detail=f"Plan.md is unchanged since its last review "
+                         f"({v}, revision {start}) -- resuming "
+                         f"without buying it again")
         else:
-            h = plan_hash()
-            if resumed and revision == start:
-                v = resumed["verdict"]
-                event("contract_review_reused",
-                      detail=f"Plan.md is unchanged since its last review "
-                             f"({v}, revision {start}) -- resuming "
-                             f"without buying it again")
-            else:
-                # v8.1.19: the cap counts RE-REVIEWS -- rounds bought
-                # because the last one said REVISE -- not the first
-                # review of each plan phase, which is the replan's own
-                # necessary cost. Counting every round, a cap of 6 with
-                # max_replans 8 made the last replans unreachable, and
-                # DF M0 escalated "the contract, not the plan, keeps
-                # failing" after six FIRST reviews of environment-fact
-                # replans that disputed nothing in Goal.md
-                # (journal/retro-20261015-cross-project.md, B6). The
-                # escalation now lists what each paid round was.
-                if revision:
-                    st["review_rounds"] = st.get("review_rounds", 0) + 1
-                evaluator_verdict(
-                    st, "Mode 1 -- contract review. Read Experiment.md (the "
-                        "Strategist's contract under review: its `## From "
-                        "the direction to this experiment` section and its "
-                        "`## Contract` block), Plan.md, Goal.md, Findings.md "
-                        "and the Architecture Overview. Audit per your "
-                        "instructions; write Evaluation.md and "
-                        "verdict.json.", point="contract")
-                # v8.1: fail-CLOSED. A missing or corrupt verdict from a
-                # safety pre-gate used to default to "OK", which silently
-                # passed the gate whenever the Evaluator crashed or wrote
-                # bad JSON.
-                vd = load(VERDICT, {})
-                absorb_carry(st, vd, f"contract review r{revision}")
-                v = vd.get("verdict")
-                st["review"] = {"plan_hash": h, "revision": revision,
-                                "verdict": "OK" if v == "OK" else "REVISE"}
-                st.setdefault("review_log", []).append(
-                    f"replan #{st.get('replans', 0)} revision {revision}: "
-                    + ("OK" if v == "OK" else
-                       "REVISE" if v is not None else "no verdict (REVISE)")
-                    + ("" if revision else " -- first review, uncounted"))
-                save(STATE, st)
-            if v == "OK":
-                event("contract_ok",
-                      detail="plan matches the goal contract")
-                st["contract"] = (
-                    f"OK after {revision} revision(s), "
-                    f"${st.get('spent_usd', 0.0):.2f} spent pre-gate")
-                st["phase"] = "gate"
-                save(STATE, st)
-                return
+            # v8.1.19: the cap counts RE-REVIEWS, not the first review
+            # of each plan phase.
+            if revision:
+                st["review_rounds"] = st.get("review_rounds", 0) + 1
+            # an unreadable round 1 left nothing to review the change
+            # against: round 2 is then a full review
+            evaluator_verdict(st, contract_review_prompt(
+                revision if blockers else 0, blockers or []), point=point)
+            # v8.1: fail-CLOSED on a missing or corrupt verdict.
+            vd = load(VERDICT, {})
+            v = vd.get("verdict")
             if v is None:
                 event("contract_review_unreadable",
                       detail="no usable verdict.json -- treating as "
                              "REVISE")
-            why = "Evaluation.md describes the Plan.md now on disk"
-            fix = ("Contract review returned REVISE. Read Evaluation.md "
-                   "and revise Plan.md accordingly.")
+                blockers = None
+            else:
+                blockers, advice = contract_blockers(vd, blockers or [])
+                absorb_carry(st, {"carry": list(vd.get("carry") or [])
+                                  + advice,
+                                  "resolved": vd.get("resolved")},
+                             f"contract review r{revision}")
+                v = "REVISE" if blockers else "OK"
+            st["review"] = {"plan_hash": h, "revision": revision,
+                            "verdict": "OK" if v == "OK" else "REVISE"}
+            if blockers is not None:
+                st["review"]["blockers"] = blockers
+            st.setdefault("review_log", []).append(
+                f"replan #{st.get('replans', 0)} revision {revision}: "
+                + ("OK" if v == "OK" else
+                   "REVISE" if v is not None else "no verdict (REVISE)")
+                + (f" [{', '.join(b['id'] + ' ' + b['check'] for b in blockers)}]"
+                   if blockers else "")
+                + ("" if revision else " -- first review, uncounted"))
+            save(STATE, st)
+        if v == "OK":
+            event("contract_ok", detail="plan matches the goal contract")
+            st["contract"] = (
+                f"OK after {revision} revision(s), "
+                f"${st.get('spent_usd', 0.0):.2f} spent pre-gate")
+            st["phase"] = "gate"
+            save(STATE, st)
+            return
         if revision == MAX_REVISIONS:
             break                 # out of revisions: do not buy one more
-        # v8.1.19: the per-loop cap is checked HERE, before a revision is
-        # bought that the cap would then refuse to review (the v8.1.4
-        # invariant: never pay for a revision nothing will review).
+        # v8.1.19: the per-loop cap is checked before a revision is
+        # bought that the cap would then refuse to review.
         bought = st.get("review_rounds", 0)
         cap_rounds = cfg.get("budgets", {}).get(
             "max_review_rounds", MAX_REVIEW_ROUNDS)
@@ -4033,12 +4133,46 @@ def phase_contract_review(cfg: dict, st: dict) -> None:
                 f"REVISE lines disputed."))
             save(STATE, st)
             sys.exit(1)
-        event("contract_revise", detail=f"round {revision + 1}")
-        claude(st, "planner", fix)
-    event("escalate", detail=(
-        f"plan still failed contract review after {MAX_REVISIONS} "
-        f"revisions -- {why}"))
-    sys.exit(1)
+        kept = ROOT / CONTRACT_KEPT
+        kept.mkdir(parents=True, exist_ok=True)
+        for name in ("Plan.md", "Experiment.md"):
+            if (ROOT / name).exists():
+                shutil.copy(ROOT / name, kept / name)
+        event("contract_revise", detail=f"round {revision + 1}"
+              + (": " + blocker_lines(blockers).strip()[:600]
+                 if blockers else ""))
+        claude(st, "planner",
+               ("Contract review sent the plan back for exactly these. Fix "
+                "each in Plan.md and change nothing else unless a fix "
+                "requires it; Evaluation.md has the detail.\n"
+                + blocker_lines(blockers)) if blockers else
+               "Contract review returned no readable verdict. Read "
+               "Evaluation.md and revise Plan.md accordingly.")
+    if blockers is None:
+        event("escalate", detail=(
+            f"plan still failed contract review after {MAX_REVISIONS} "
+            f"revision(s) -- the last review wrote no readable verdict"))
+        sys.exit(1)
+    ending = [b for b in blockers if b["check"] in CONTRACT_ENDING]
+    if ending:
+        event("escalate", detail=(
+            f"plan still failed contract review after {MAX_REVISIONS} "
+            f"revision(s), on what a replan cannot put back:\n"
+            + blocker_lines(ending)))
+        sys.exit(1)
+    absorb_carry(st, {"carry": [
+        f"open review blocker {b['check']}: {b['claim']} -- if left: "
+        f"{b['consequence']}" for b in blockers]},
+        "contract review, unresolved")
+    event("contract_open",
+          detail=f"{len(blockers)} blocker(s) still open after the last "
+                 f"round ride as carry:\n" + blocker_lines(blockers))
+    st["contract"] = (
+        f"cleared with {len(blockers)} open blocker(s) carried "
+        f"({', '.join(b['id'] + ' ' + b['check'] for b in blockers)}), "
+        f"after {MAX_REVISIONS} revision(s)")
+    st["phase"] = "gate"
+    save(STATE, st)
 
 
 def plan_hash() -> str:
@@ -4422,6 +4556,15 @@ def panel_combine(point: str, members: list) -> tuple:
             v["advice"] = [f"{m['model']}: {a}" for m in valid
                            for a in (m["verdict"].get("advice") or [])] \
                 + unverified + advice
+        if point == "contract":                   # preview.11
+            # the verified blockers, for the driver to class; a prior
+            # blocker stays open when most members say it is
+            v["blockers"] = [c for _m, _w, good in blocking for c in good]
+            votes = [{str(x).strip().upper()
+                      for x in (m["verdict"].get("open") or [])}
+                     for m in valid]
+            v["open"] = sorted(i for i in set().union(*votes)
+                               if sum(i in s for s in votes) * 2 > len(valid))
         lines.append(f"- combined: {v['verdict']} ({len(blocking)} member(s) "
                      f"with verified evidence)")
         return v, "\n".join(lines), split
@@ -5121,7 +5264,8 @@ def phase_iterate(cfg: dict, st: dict) -> None:
                            + carry_text(st, audit=True)
                            + " Write Evaluation.md and verdict.json.",
                         tier="" if first_green else "audit",
-                        point="first_green" if first_green else "")
+                        point="first_green" if first_green
+                        and is_counted(cfg) else "")
                     # v8.1.13: name which of the two it was. Both dead
                     # sessions and a live session that wrote no verdict
                     # arrive here, and they need different human moves:

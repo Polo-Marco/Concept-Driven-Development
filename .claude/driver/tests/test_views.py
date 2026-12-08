@@ -213,3 +213,36 @@ class TestOwnerViewsInAGoal(GoalWorld):
         self.assertFalse((self.tmp / "journal" / "design.json").exists())
         self.assertIn("No Design.md here",
                       (self.tmp / "views" / "status.html").read_text())
+
+
+class TestCounted(GoalWorld):
+    """preview.11: a panel reviews the contract and the first green of a
+    counted experiment only."""
+
+    def test_counted_is_declared_or_read_off_the_goals_sources(self):
+        self.write_experiment(1)
+        cfg = loop.experiment_cfg()
+        self.assertFalse(loop.is_counted(cfg))
+        self.write_experiment(1, counted=True)
+        cfg = loop.experiment_cfg()
+        self.assertEqual(loop.contract_problems(cfg), [])
+        self.assertTrue(loop.is_counted(cfg))
+        self.write_experiment(1, criteria=[{
+            "metric": "acc", "op": ">", "value": 0,
+            "probe": "by construction: no run writes 0",
+            "source": "results/best.json"}])
+        self.assertTrue(loop.is_counted(loop.experiment_cfg()))
+
+    def test_an_uncounted_contract_goes_to_the_single_evaluator(self):
+        points = []
+        real = loop.evaluator_verdict
+
+        def spy(st, prompt, tier="", point=""):
+            points.append((prompt[:6], point))
+            return real(st, prompt, tier=tier, point=point)
+        self.addCleanup(setattr, loop, "evaluator_verdict", real)
+        loop.evaluator_verdict = spy
+        self.run_goal()
+        by_mode = dict(points)
+        self.assertEqual(by_mode["Mode 1"], "")
+        self.assertEqual(by_mode["Mode 6"], "conclusion")

@@ -2101,3 +2101,51 @@ closing audit, and nothing but the hook and the tests stands between
 the user's word and the tree.
 
 345 → 356 tests.
+
+### 8.4.0-preview.11 — a contract review that converges
+
+From the twaiOcrV2 retro of 2026-12-08 (problems 1, 2, 4; its
+recommendations 1 and 2), agreed with Mark the same day as "審查瘦身",
+and reproduced by the preview.9 experiment toy, whose first experiment
+ended with no ticket run after two plan-gate refusals had used both
+revisions. In goal 2, 18 of 35 contract rounds were REVISE and each
+round's blockers were new; four experiments ended at review ($134,
+6 h), one on a blocker its own round-2 fix had caused; "verified"
+meant the evidence reproduced, not that the defect mattered; and five
+plans the review passed still failed in execution, while a 30-minute
+dry run found three defects.
+
+1. **A blocker names a check and its consequence.** `CONTRACT_CHECKS`
+   K1–K5: a criterion that can read green without the work; a plan
+   that cannot run as written; irreversible or forbidden spend;
+   something settled contradicted (a decided Design row, a Goal
+   constraint, a Ruled out entry); an experiment that cannot answer
+   what it names. Everything else a review says is advice and goes to
+   `carry`. A REVISE that names no such blocker sends nothing back.
+   Mode 0 converged the same way (C1–C7, preview.4).
+2. **Two rounds, the second of the change.** `MAX_REVISIONS` 2 → 1.
+   Round 1's blockers get ids; the text it read is kept in
+   `logs/contract-review/`; round 2 says which ids are still `open`
+   and may raise a new blocker only where the text changed.
+3. **An experiment is no longer ended by a review**, except on what a
+   replan cannot put back (`CONTRACT_ENDING`, K3) or a review that
+   wrote no readable verdict. Any other open blocker rides to the
+   Generator and the audits as carry (`contract_open`), where
+   execution settles it.
+4. **A deterministic refusal costs no round**: `plan_problems()` is
+   fixed in its own loop, up to `MAX_GATE_FIXES` (3).
+5. **The panel reviews what counts.** `is_counted()`: the contract
+   says `"counted": true`, or a criterion writes a file the goal's
+   `reached` reads. Only then do the contract and the first green go
+   to the panel; the goal review, a declaration and the conclusion
+   always do. In goal 2 the panel's Opus member alone was 22 % of the
+   spend and its slowest member 17 % of the runtime, and a first-green
+   panel changed one outcome in twelve.
+
+Kept, though now redundant in part: `PREGATE_SHARE` and
+`max_review_rounds` (with one re-review per plan phase the second can
+only bind across replans), and the `CRITERIA CONCERN` / `OPEN
+ASSUMPTION` gate lines, which fired in neither twaiOcrV2 goal. They
+are on the deletion list for Mark, not removed here.
+
+356 → 365 tests.

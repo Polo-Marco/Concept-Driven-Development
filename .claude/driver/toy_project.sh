@@ -108,19 +108,35 @@ report its results to a file the driver can check. This serves the
 whole direction: it is the first and only thing the toy is for.
 
 ## Reached
-`tests_passed >= 3` and `cli_ok == 1` in `results/metrics.json`. That
-file is the goal's pointer: each experiment writes its own record under
+`tests_passed >= 3`, `tests_failed == 0` and `cli_ok == 1` in
+`results/metrics.json`. `cli_ok` is 1 only when the CLI, run on a file
+holding the sample below, prints exactly the expected lines. That file
+is the goal's pointer: each experiment writes its own record under
 `results/<experiment>/` and also refreshes `results/metrics.json`.
+
+Sample text: `The cat and the dog. The DOG, the cat!`
+Expected output, one word and its count per line: `the 4`, `cat 2`,
+`dog 2`, `and 1` (most frequent first, ties in alphabetical order).
+JSON output (the open row of Design.md) is not part of this goal.
+`tests_failed` is failures plus errors of ONE
+`python3 -m unittest discover -s tests` run on the final tree, and
+`tests_passed` is that run's tests minus those and skips.
 
 ## Impossible
 Not expected: the toy uses only the standard library. Stop at the
 budget.
 
 ## Constraints
-Standard library only; no network; nothing outside this directory.
+Standard library only; no network; nothing installed. Scratch under
+/tmp is allowed.
 
 ## Human effort
-Read the final evaluation and one file the audit picks.
+Read the final evaluation, then open `views/example.html` (about one
+minute). The rule: the page shows the sample text, each word's count
+and the CLI's printed lines, and the printed lines are the expected
+ones above. Worked example: `the 4` first, then `cat 2` before `dog 2`
+(a tie, alphabetical), then `and 1` passes; `dog 2` before `cat 2`
+fails.
 
 ## Environment
 probe: `python3 -V` -> Python 3.12 or later on this host.
@@ -133,10 +149,16 @@ probe: `python3 -V` -> Python 3.12 or later on this host.
   "reached": [
     {"metric": "tests_passed", "op": ">=", "value": 3,
      "source": "results/metrics.json"},
+    {"metric": "tests_failed", "op": "==", "value": 0,
+     "source": "results/metrics.json"},
     {"metric": "cli_ok", "op": "==", "value": 1,
      "source": "results/metrics.json"}
   ],
-  "human_effort": "read the final evaluation and one file the audit picks",
+  "forbid_text": ["pip install", "pip3 install", "uv pip", "uv add",
+                  "curl ", "wget "],
+  "human_effort": "read the final evaluation and open views/example.html, about one minute",
+  "human_display": ["the sample text", "each word's count",
+                    "the CLI's printed lines"],
   "models": {"strategist": "claude-sonnet-5-5", "planner": "claude-sonnet-5-5",
              "generator": "claude-sonnet-5-5", "evaluator": "claude-sonnet-5-5"},
   "effort": {"strategist": "medium", "planner": "medium",

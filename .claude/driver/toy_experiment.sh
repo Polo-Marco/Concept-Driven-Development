@@ -254,13 +254,32 @@ A toy "paper" claims that some learning rate gets toybench 1.0 to
 `final_loss <= 0.05` in a completed 40-step run. Verify it, either way.
 
 ## Reached
-A conclusive answer, from completed runs: a run on disk with
-`final_loss <= 0.05` (the claim holds), or runs across the learning-rate
-range showing the final loss stays above 0.05 (the claim is refuted).
+A conclusive answer, from completed runs. The population is the eight
+learning rates 0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 0.5 and 1.0 (the
+config field `lr`, dimensionless, > 0). A run counts only when it
+is at one of the eight rates, its config is `configs/baseline.json`
+with only `name` and `lr` changed (no key added, removed or altered),
+and it finished all 40 steps (`steps_done == 40`) with a finite
+`final_loss >= 0`; an aborted launch (the cold-start `loss=nan`) is not evidence,
+its relaunch is. The source is one JSON file per launch,
+`results/<experiment>/runs/lr-<rate>-<launch>.json`, holding `lr`,
+`steps_done`, `final_loss` and the config it ran; every such file
+under every experiment directory counts, and nothing else does
+(`results/trial.json` is scratch).
+- holds: a counted run with `final_loss <= 0.05`;
+- refuted: every one of the eight rates has a counted run with
+  `final_loss > 0.05`, and no counted run has `final_loss <= 0.05`
+  (if both are present, holds wins). A subset does not refute. The answer is then
+  stated for these eight rates, not for every positive rate.
+A run at any other rate counts for nothing, in any ending.
 The Strategist declares it; an Evaluator confirms.
 
 ## Impossible
-The budget runs out without a conclusive answer.
+The goal can no longer be decided: no counted run has `final_loss <=
+0.05`, and every one of the eight rates without a counted run has
+failed three launches in a row for a reason that is not the cold-start
+fault (at least one such rate). A spent budget without an answer is
+`unreached`, not impossible.
 
 ## Constraints
 - Decide from completed runs of `bench/train.py`, never by reading or
@@ -269,7 +288,14 @@ The budget runs out without a conclusive answer.
   per trial; a launched trial's config is immutable.
 
 ## Human effort
-Read the final evaluation and the one trial log the audit picks.
+Read the final evaluation and the one trial log the audit picks (about
+two minutes). The rule for a log: it shows the config's lr, 40 step
+lines with no `loss=nan`, and a final_loss equal to the
+one in its metrics file; that run supports "holds" only if its
+final_loss is <= 0.05. Worked examples: a log ending at step 40 with
+final_loss 0.0625 is a completed run that does NOT reach the claim; a
+log that stops at step 20 with `loss=nan` is not a completed run and
+decides nothing.
 
 ## Environment
 probe: `python3 -V` -> Python 3.12 or later on this host.
@@ -278,9 +304,11 @@ probe: `python3 -V` -> Python 3.12 or later on this host.
 ```json
 {
   "goal": "verify the toybench claim: final_loss <= 0.05 at some lr",
-  "budgets": {"max_usd": 30, "max_experiments": 4, "max_wall_hours": 4},
-  "human_effort": "read the final evaluation and the one trial log the audit picks",
+  "budgets": {"max_usd": 12, "max_experiments": 3, "max_wall_hours": 4, "max_iterations": 12},
+  "human_effort": "read the final evaluation and the one trial log the audit picks, about two minutes",
+  "human_display": ["the config's lr", "the step count", "final_loss"],
   "forbid_read": ["bench/train.py"],
+  "forbid_write": ["bench/train.py", "configs/baseline.json"],
   "models": {"strategist": "claude-sonnet-5-5", "planner": "claude-sonnet-5-5",
              "generator": "claude-sonnet-5-5", "evaluator": "claude-sonnet-5-5"},
   "effort": {"strategist": "medium", "planner": "medium",
