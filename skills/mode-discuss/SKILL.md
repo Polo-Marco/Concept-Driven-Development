@@ -26,7 +26,7 @@ Core Principles (`.claude/rules/principles.md`), and Phase Authority
 
 | File | Discuss |
 |---|---|
-| `Concept.md` | Read / Write (with user confirmation) |
+| `Concept.md`, `Design.md` | Read / Write (with user confirmation) |
 | `docs/*.md`, `docs/inbox.md` | Read / Write (with user confirmation) |
 | `docs/DEVIATIONS.md` | Read / Append |
 | `Findings.md` | **Read only** (an Open question goes in through `[loop]`) |
@@ -45,8 +45,12 @@ User types `[discuss] [topic]` — e.g.
 ## Protocol
 
 ### Step 1: Load Context
-Read, as relevant to the topic:
-1. `Concept.md` — the direction the discussion must serve.
+Run `python3 .claude/driver/loop.py view` and open the two pages with
+the user: `views/status.html` (the design and what of it is built) and
+`views/example.html` (one input going through the system). Then read,
+as relevant to the topic:
+1. `Concept.md` — the direction the discussion must serve — and
+   `Design.md`, the user's decided design.
 2. `Findings.md` — what is Known, Ruled out and Open: the ground under
    any change of direction.
 3. `Architecture.md` (Overview + sections the topic touches) — what
@@ -75,6 +79,10 @@ Read, as relevant to the topic:
   direction, a `docs/*.md`, or a `docs/DEVIATIONS.md` entry) and delete
   the promoted note from the inbox. A question to answer is a goal for
   `[loop]`, not a line in Concept. Leave un-triaged ideas in the inbox.
+- **A decision about HOW goes in `Design.md`**: change the row's Now
+  and set it `decided` (or add a row, or mark one `deferred`). The next
+  experiment builds what is decided and not built. Never put it in
+  `Goal.md` or `Findings.md`.
 - Keep edits surgical. Do not rewrite whole documents to insert one
   decision.
 

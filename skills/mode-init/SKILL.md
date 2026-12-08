@@ -91,6 +91,30 @@ python3 .claude/driver/loop.py findings add open "<the question>"
 A fact the user states with evidence goes in as Known with its
 evidence in the text; never one remembered without a source.
 
+### The design — when the user has decided HOW
+
+`Design.md` is the user's page for how the system works NOW: one row
+per component (a stage, a screen, a module), in their words. Leave it
+out while nothing is decided; write it as soon as the user says how
+something must work.
+
+```markdown
+# Design — <project>
+
+| Component | Now | Why | Status |
+|---|---|---|---|
+| <component> | <what it does now> | <a Findings id, or their reason> | open / decided / deferred |
+```
+
+`decided` binds every experiment; `open` is for an experiment to
+answer; `deferred` is not for the next goal. Nobody writes "built":
+the driver marks a decided row built when a close-out shows it, and
+drops the mark when the row's text changes. One page: 1,200 words, a
+CJK character counting one. On a migration, the HOW in `Concept.md`'s
+Principles and the owner's decisions recorded in `Findings.md` become
+rows, with the user. `python3 .claude/driver/loop.py view` then writes
+`views/status.html` from it.
+
 ## Step 4 — migrating an existing CDD project
 
 The core documents became ledgers: every loop added a section, nothing

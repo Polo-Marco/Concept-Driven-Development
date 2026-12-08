@@ -30,6 +30,8 @@ The Discuss and Retro Sessions never touch code (see below).
 Loop additions: `Goal.md`, `Findings.md`, `ledger.jsonl`,
 `loop-state.json`, `goal-state.json`, `events.jsonl` are **read-only
 to ALL sessions** (user- or driver-owned; hook-enforced).
+`Design.md` is the user's decided design: `[init]` and `[discuss]`
+write it with them, and no session of a loop does.
 `Experiment.md` and `strategy.json` are the **Strategist's** — the only
 files it may write, before the contract review freezes them.
 `verdict.json` is Evaluator-writable only. `.claude/**` and `.git/**` — the hook, the
@@ -48,7 +50,7 @@ None touches `src/`, `tests/`, `Plan.md`, or `Triage.md`.
 
 | File | Init | Discuss | Retro |
 |---|---|---|---|
-| `Concept.md` | Read / Write (with the user) | Read / Write (with user confirmation) | **Read only** |
+| `Concept.md`, `Design.md` | Read / Write (with the user) | Read / Write (with user confirmation) | **Read only** |
 | `docs/*.md`, `docs/inbox.md` | Read / Write (migration archive) | Read / Write (with user confirmation) | **Read only** |
 | `Findings.md` | Seed via `loop.py findings add` (with the user) | **Read only** | **Read only** |
 | `Architecture.md`, `README.md`, `**/CLAUDE.md` | Read / Write (migration, with the user) | **Read only** | **Read only** |

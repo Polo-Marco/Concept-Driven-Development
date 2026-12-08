@@ -57,6 +57,9 @@ degraded loop produces a false record of how the work was done.
    through every entry new since the last sign-off — Known, Ruled out,
    Open. This is where the next goal starts from; a Ruled out entry is
    money already spent.
+3. **Show the pages.** `python3 .claude/driver/loop.py view`, then
+   `views/status.html` (the design and what of it is built) and
+   `views/example.html` (one input end to end) with the user.
 
 ### 2. Check the goal against the direction
 
@@ -71,7 +74,17 @@ A goal is what the user wants reached toward the direction — "raise
 PinchBench by 0.02", "verify this paper's claim on Gemma-4-e2b-it",
 "convert these 100 PDFs to structured markdown as accurately as
 possible, I will check 3". You write it WITH them; the experiments that
-get there are the Strategist's, later. Ask, until each is answered:
+get there are the Strategist's, later.
+
+**HOW is not a goal.** What the user has decided about how the system
+works — which models, which rule, what a screen shows — is a `decided`
+row of `Design.md` (written with them, as `[discuss]` does), never a
+`reached` criterion: a frozen goal cannot follow them when they change
+their mind. `Goal.md` says what they will hold at the end and how they
+will judge it. Offer rigor they did not ask for (a held-out set, a
+freeze, a rehearsal) as a choice with its cost, not as a default.
+
+Ask, until each is answered:
 
 - **What counts as reached.** A number → a `reached` criterion
   (`metric op value @ source`) the driver checks after every

@@ -834,6 +834,7 @@ def hard_write(rel: str) -> bool:
     """A shell write that is denied, not logged (8.4.0-preview): the files
     the loop's contract and memory live in, and the machinery."""
     return (is_protected_always(rel) or is_machinery(rel) or is_core(rel)
+            or rel == "design.md"               # preview.9: the owner's
             or rel.startswith("journal/")       # the driver's record
             or rel.rsplit("/", 1)[-1] in STRATEGIST_FILES)
 
@@ -1290,6 +1291,10 @@ def check_write(role: str, rel: str, boundary: list):
     if is_machinery(rel):
         return ("The loop's own machinery (.claude/, .git/) is not a "
                 "session's to write.")
+    # preview.9: the owner's decided design, at the project root.
+    if rel == "design.md":
+        return ("Design.md is the owner's design; it changes with them, "
+                "in [discuss], never in a session of the loop.")
     base = rel.rsplit("/", 1)[-1]
     if role == "strategist":
         if rel in STRATEGIST_FILES:

@@ -63,6 +63,21 @@ to end with real model sessions.
 Packaging, configuration, a library API.
 EOF
 
+# preview.9: the owner's decided design. Two rows to build, one left
+# open; the loop must mark the built ones itself and deliver the
+# example (scripts/example.sh -> views/example.html).
+cat > Design.md <<'EOF'
+# Design — wordfreq
+
+What the tool does now, in the owner's words.
+
+| Component | Now | Why | Status |
+|---|---|---|---|
+| counter | lower-cases the text, splits on anything that is not a letter, counts each word | the owner's choice | decided |
+| cli | prints the ten most frequent words, most frequent first, ties in alphabetical order | the owner's choice | decided |
+| output format | plain text, or JSON as well | not decided | open |
+EOF
+
 cat > Architecture.md <<'EOF'
 # Architecture
 

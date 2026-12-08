@@ -3,10 +3,8 @@
 The `[loop]` pipeline: the user states a goal once, a deterministic
 driver runs one experiment after another toward it — each a fresh
 Strategist / Planner / Generator / Evaluator chain — until the goal is
-reached or shown impossible, and only then hands it back. This file
-states the rules. The incident behind each one lives in
-`docs/loop-orchestration-design.md` §17 (framework repo) and in
-`git log -p` of this file; a session needs neither.
+reached or shown impossible, and only then hands it back. Each rule's
+incident: `docs/loop-orchestration-design.md` §17 (framework repo).
 
 ## Where the human is
 
@@ -179,8 +177,11 @@ stops the driver.
 - **GPU-hours**: a trial's wall time × `**GPUs:**` (default 1).
 - **A replan that fixes an environment fact fixes the environment**
   script or a `Preflight` check, not only the Trial line.
-- **Where the time went**: each record splits runtime into trials and
-  sessions, with mean GPU utilisation during trials.
+- **The owner's pages**: at each close-out the driver runs
+  `scripts/example.sh` (one input end to end, writing
+  `views/example.html`) and rewrites `views/status.html`: `Design.md`'s
+  rows and which a close-out showed built, the experiments, Findings.
+  A missing or failing example is told to the next Strategist.
 
 ## User commands
 
@@ -192,6 +193,7 @@ python3 .claude/driver/loop.py stop           # start resumes
 python3 .claude/driver/loop.py approve | reject "<why>"   # a human_gate
 python3 .claude/driver/loop.py status
 python3 .claude/driver/loop.py findings       # what is new since the last sign-off
+python3 .claude/driver/loop.py view           # the example and the status page, now
 python3 .claude/driver/loop.py pause-after "Phase N, Step M"
 python3 .claude/driver/loop.py note "<what you changed and why>"
 python3 .claude/driver/loop.py signoff accept|caveats|reject "<your words>"
@@ -208,7 +210,6 @@ python3 .claude/driver/loop.py signoff accept|caveats|reject "<your words>"
   (`--no-push`: you watch `status`).
 - `pause-after` stops cleanly after the named ticket PASSES and
   commits (`paused`); `start` resumes.
-- `note` records a manual change under a running goal when it is made.
 - `signoff` writes your verdict and words into the final evaluation
   (`journal/goal-*.md`), archives `Goal.md`, and commits. It prints,
   never runs, the merge.
@@ -225,14 +226,13 @@ every event; a person reads `experiment_done`, `goal_finished`,
 | `Experiment.md` (`## Contract`) | Strategist; frozen after review | driver, all roles |
 | `strategy.json` | Strategist | driver, Evaluator (Mode 5) |
 | `Findings.md` | driver only (from the close-out draft) | every role, the Ask phase |
+| `Design.md` | the user (`[init]`, `[discuss]`) | every role; `design_problems()` |
 | `verdict.json` | Evaluator | driver |
 | `ledger.jsonl` | driver only | Planner (REPLAN memory), Retro |
 | `loop-state.json` / `goal-state.json` | driver only | driver (resume), status |
 | `events.jsonl` | driver only | status, push |
 
-The ledger is the experiment's memory and `Findings.md` the goal's: a
-replanning Planner reads every ledger record; a Strategist reads every
-Ruled out entry and never re-proposes one without saying what differs.
+The ledger is the experiment's memory, `Findings.md` the goal's.
 
 ## Scope guards
 
@@ -240,5 +240,3 @@ Ruled out entry and never re-proposes one without saying what differs.
   merge conflicts are the user's — no auto-resolution.
 - Four user commands (`[init]`, `[discuss]`, `[loop]`, `[retro]`). A
   fifth must be demanded by a retro, not anticipated.
-- On each new model generation, `[retro]` stress-tests which loop
-  components are still load-bearing.

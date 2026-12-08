@@ -1987,3 +1987,71 @@ Mark (2026-12-07): "1–6 照你的提案做". One commit, 86a1097:
    the bars that define done.
 
 326 → 329 tests.
+
+### 8.4.0-preview.9 — the owner's design, example and pages
+
+From twaiOcrV2's second goal (2026-12-05 to 12-08; retros of 12-07 and
+12-08, and the owner's own account on 12-08). Fifteen experiments and
+$615 in, no converted legal page had reached the owner. Their words:
+the first goal, an exploration, went well; when they needed to
+converge "整個專案就很難控制" — they wanted to walk the pipeline once,
+set the judges and recognisers, convert, and label. What the records
+show:
+
+- **The owner's decisions about HOW had no home.** They went into the
+  frozen `Goal.md` as criteria (72 `reached` lines, 37 KB) and into
+  `Findings.md` as dated entries (G2-D1 to D33 in three days), among
+  191 facts a Strategist weighs.
+- **Nothing showed the system as it stood.** The current design was
+  spread over Concept, Goal, Findings and a 20,000-word Architecture.
+  A page made by hand from the records on 12-08, and one design page
+  traced through every layer, were "是我要的"; three things read off
+  them in a minute had been buried (the overlay check as the largest
+  source of items sent to the person, 94 of 218; adjudicators mostly
+  wrong against the owner's answers when they picked; the anchor
+  recogniser the worst of three on text).
+- **The product reached the person last.** Goal 1's review page was
+  first used as the owner would use it at sign-off.
+
+Mark's decisions (2026-12-08, "1,2,3,4,5 同意"): an example every
+project keeps runnable is the backbone; a design file apart from
+Concept; three kinds of unit on one engine instead of phase modes; an
+interactive session as a new command; delivery in that order. This
+release is the first two.
+
+1. **`Design.md`**, the owner's: one page, a row per component with
+   `open` / `decided` / `deferred`. Read-only to every session of a
+   loop (hook), written with the user in `[init]` and `[discuss]`.
+   `design_problems()` refuses a malformed or oversized one at `start`
+   (1,200 words, a CJK character counting one — whitespace counting
+   reads a page of Chinese as a dozen words). A `decided` row binds the
+   Strategist, the Planner and the contract review.
+2. **"Built" is the driver's mark, not the owner's.** The close-out is
+   given the decided rows not yet built and names those the tree now
+   does, with evidence; the driver stores the row's text hash in
+   `journal/design.json`. An edited row is "not built yet" again
+   without anyone clearing anything — the row "Muse is no longer a
+   judge" would have shown as decided-not-built from 12:05 on 12-08.
+3. **`scripts/example.sh`**: one input end to end on data every role
+   may read, writing `views/example.html`. The driver runs it at every
+   close-out, after the `exp(loop):` commit, inside
+   `example_timeout_s` (600 s); a missing or failing one is told to the
+   next Strategist and shown in the digest. How to build it, and that
+   costly stages are replayed from stored output, is
+   `skills/example-view/SKILL.md`.
+4. **`views/status.html`**, the driver's (`views.py`, data in, HTML
+   out): where the goal stands, the design and what of it is built,
+   the example, the experiments, Findings. Rewritten at each close-out
+   and at the goal's end; `loop.py view` does both any time (the
+   example is not re-run while a driver holds the tree).
+5. The Ask is told that HOW is not a goal, and to offer rigor the user
+   did not ask for as a choice with its cost (the held-out freeze of
+   goal 2 was not the owner's wish).
+
+Not in this release, agreed and next: the interactive session; units
+of three kinds with ceremony by stakes and the owner's queue; the
+contract review that converges (retro 12-08 recs 1 and 2); size caps
+on contracts. Word caps held by cutting, not raising: every line added
+to a capped file removed one.
+
+329 → 345 tests.

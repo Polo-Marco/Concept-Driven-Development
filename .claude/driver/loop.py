@@ -70,6 +70,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
 
+import views                  # the owner's status page (preview.9)
+
 ROOT = Path(os.environ.get("CLAUDE_PROJECT_DIR", ".")).resolve()
 # 8.4.0-preview: two contracts, one per level, each a markdown file with
 # one `## Contract` json block (no goal.json). Goal.md is the human's and
@@ -281,7 +283,8 @@ OPS = {">=": operator.ge, ">": operator.gt, "<=": operator.le,
 # `loop.py init`, never shipped, never overwritten by an upgrade).
 # goal.json wins over it; it wins over the built-in defaults. Only keys
 # something reads are accepted.
-PROJECT_KEYS = ("timezone", "models", "effort", "budgets")
+PROJECT_KEYS = ("timezone", "models", "effort", "budgets",
+                "example_timeout_s")                    # preview.9
 
 
 def project_cfg() -> dict:
@@ -327,6 +330,9 @@ def project_cfg_problems() -> list:
     for k, v in (d.get("budgets") or {}).items():
         if not is_number(v):
             out.append(f"budgets.{k}: {v!r} is not a number")
+    if "example_timeout_s" in d and not (
+            is_number(d["example_timeout_s"]) and d["example_timeout_s"] > 0):
+        out.append("example_timeout_s must be a positive number of seconds")
     return out
 
 
@@ -760,7 +766,9 @@ DRIVER_IGNORED = ("/loop-state.json", "/loop-state.json.tmp",
                   # reads a symlink as a file, so `.venv/` -- the usual
                   # line -- does not match it and `git add -A` committed
                   # the link (journal/from-ifw-retro-20261201.md, L1c).
-                  "/.venv", "/venv")
+                  "/.venv", "/venv",
+                  # preview.9: the owner's pages are rebuilt, not history.
+                  "/views/")
 
 
 def ensure_gitignore() -> None:
@@ -2619,6 +2627,272 @@ def concept_oversize() -> str:
            f"docs/status.md (governance.md section 5).")
     event("core_doc_oversize", detail=msg)
     return "\n" + msg
+
+
+# ---------- the owner's design and views (8.4.0-preview.9) --------------
+#
+# twaiOcrV2's second goal (2026-12-05..08): the owner's decisions about
+# HOW had no home, so they went into a frozen Goal.md as 72 criteria and
+# into Findings.md as 29 dated entries; nothing showed the owner the
+# pipeline as it stood, and after 15 experiments no converted page had
+# reached them. Three things, all for the person:
+#   Design.md            the owner's file: what the system does NOW, one
+#                        row per component. Read-only to every session.
+#   scripts/example.sh   the project's: one input, end to end, on data
+#                        every role may read, writing views/example.html.
+#   views/status.html    the driver's: the design and what of it is
+#                        built, the example, the experiments, Findings.
+# The driver never writes Design.md. What is BUILT is its own mark
+# (journal/design.json), keyed by the row's text: an edited row is
+# "not built yet" again without anyone clearing anything.
+
+DESIGN_STATUSES = ("open", "decided", "deferred")
+DESIGN_CAP = 1200
+CJK = re.compile(r"[㐀-鿿豈-﫿]")
+EXAMPLE_CMD = "scripts/example.sh"
+EXAMPLE_VIEW = "views/example.html"
+STATUS_VIEW = "views/status.html"
+EXAMPLE_TIMEOUT = 600
+
+
+def design_size(text: str) -> int:
+    """Words, with every CJK character counting one: whitespace alone
+    reads a page of Chinese as a dozen words."""
+    return len(CJK.findall(text)) + words(CJK.sub(" ", text))
+
+
+def design_rows(text: str = None) -> list:
+    """The rows of Design.md's table -- the first whose header row starts
+    with `Component` -- as dicts keyed by the lowercased header."""
+    if text is None:
+        try:
+            text = (ROOT / "Design.md").read_text(errors="ignore")
+        except OSError:
+            return []
+    rows, cols = [], None
+    for line in text.splitlines():
+        s = line.strip()
+        if not s.startswith("|"):
+            if cols:
+                break
+            continue
+        cells = [c.strip() for c in s.strip("|").split("|")]
+        if cols is None:
+            if cells and cells[0].lower() == "component":
+                cols = [c.lower() for c in cells]
+        elif not all(set(c) <= set("-: ") for c in cells):
+            rows.append(dict(zip(cols, cells)))
+    return rows
+
+
+def design_problems() -> list:
+    """What is wrong with Design.md; [] for none or no file (a project
+    may not have one yet)."""
+    p = ROOT / "Design.md"
+    if not p.is_file():
+        return []
+    text = p.read_text(errors="ignore")
+    out, seen = [], set()
+    n = design_size(text)
+    if n > DESIGN_CAP:
+        out.append(f"it is {n:,} words (a CJK character counts one), over "
+                   f"its cap of {DESIGN_CAP:,}: one page, a row per "
+                   f"component; the reasons live in Findings.md")
+    rows = design_rows(text)
+    if not rows:
+        out.append("no table whose header row is `| Component | Now | Why "
+                   "| Status |`")
+    for r in rows:
+        name = r.get("component", "")
+        if not name or not r.get("now"):
+            out.append(f"a row lacks its Component or Now cell: {r}")
+        if r.get("status", "").lower() not in DESIGN_STATUSES:
+            out.append(f"row '{name}': status {r.get('status')!r} is not "
+                       f"one of {' | '.join(DESIGN_STATUSES)} (the driver "
+                       f"marks what is built)")
+        if name.lower() in seen:
+            out.append(f"two rows are named '{name}'")
+        seen.add(name.lower())
+    return out
+
+
+def design_marks() -> Path:
+    return ROOT / "journal" / "design.json"
+
+
+def design_hash(row: dict) -> str:
+    return hashlib.sha256(
+        " ".join(row.get("now", "").split()).encode()).hexdigest()[:16]
+
+
+def design_state() -> list:
+    """Design.md's rows, each with `built`: the close-out's mark while the
+    row is `decided` and still says what was built, else None."""
+    marks = load(design_marks(), {}) or {}
+    out = []
+    for r in design_rows():
+        r = dict(r, status=r.get("status", "").lower())
+        m = marks.get(r.get("component", "").lower())
+        r["built"] = m if (isinstance(m, dict) and r["status"] == "decided"
+                           and m.get("hash") == design_hash(r)) else None
+        out.append(r)
+    return out
+
+
+def design_pending() -> list:
+    return [r for r in design_state()
+            if r["status"] == "decided" and not r["built"]]
+
+
+def apply_design(marks, record: str) -> list:
+    """Record the rows a close-out showed built; returns their names. A
+    mark needs a `decided` row of that name and its evidence."""
+    if not isinstance(marks, list):
+        return []
+    rows = {r["component"].lower(): r for r in design_pending()}
+    store, done = load(design_marks(), {}) or {}, []
+    for m in marks:
+        if not isinstance(m, dict):
+            continue
+        name = str(m.get("component", "")).strip().lower()
+        ev = " ".join(str(m.get("evidence", "")).split())[:300]
+        if name in rows and ev:
+            store[name] = {"hash": design_hash(rows[name]), "evidence": ev,
+                           "record": record, "date": now()[:10]}
+            done.append(rows[name]["component"])
+    if done:
+        design_marks().parent.mkdir(parents=True, exist_ok=True)
+        save(design_marks(), store)
+    return done
+
+
+def design_prompt() -> str:
+    """What the close-out is asked about Design.md, or nothing."""
+    pend = design_pending()
+    if not pend:
+        return ""
+    return ("\nDesign.md rows decided and not built yet:\n"
+            + "\n".join(f"  - {r['component']}: {r['now'][:200]}"
+                        for r in pend)
+            + '\nFor each one this tree NOW does -- you ran or read the '
+              'evidence -- add to verdict.json "design": [{"component": '
+              '"<its name>", "evidence": "<the path or command that shows '
+              'it>"}]. Leave out a row you did not check.')
+
+
+def run_example() -> dict:
+    """Run the project's example and say how it went: {status: ok |
+    failed | missing, detail, at}. It is one input going through the
+    system end to end, and it must leave views/example.html."""
+    if not (ROOT / EXAMPLE_CMD).is_file():
+        return {"status": "missing", "at": now(),
+                "detail": f"no {EXAMPLE_CMD}: nothing shows the owner one "
+                          f"input going through the system"}
+    limit = project_cfg().get("example_timeout_s", EXAMPLE_TIMEOUT)
+    log = ROOT / "logs" / "example.log"
+    log.parent.mkdir(exist_ok=True)
+    t0 = time.time()
+    with open(log, "w") as fh:
+        proc = subprocess.Popen(["bash", EXAMPLE_CMD], cwd=ROOT, stdout=fh,
+                                stderr=subprocess.STDOUT,
+                                start_new_session=True)
+        try:
+            code = proc.wait(timeout=limit)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            code = None
+    view = ROOT / EXAMPLE_VIEW
+    if code is None:
+        why = f"ran past {limit:.0f} s and was killed"
+    elif code != 0:
+        why = f"exited {code}{_tail(log.read_text(errors='ignore'), 300)}"
+    elif not view.is_file() or view.stat().st_mtime < t0 - 1:
+        why = f"exited 0 and did not write {EXAMPLE_VIEW}"
+    else:
+        return {"status": "ok", "at": now(),
+                "detail": f"{EXAMPLE_CMD} ran in {time.time() - t0:.0f} s"}
+    return {"status": "failed", "at": now(),
+            "detail": f"{EXAMPLE_CMD} {why} (logs/example.log)"}
+
+
+def status_view_data(g: dict, gs: dict, example: dict) -> dict:
+    b = g.get("budgets") or {}
+    exps = gs.get("experiments", [])
+    waiting = ""
+    if gs.get("phase") == "awaiting_signoff":
+        waiting = (f"Waiting for you: read {gs.get('packet')}, then "
+                   f"loop.py signoff accept|caveats|reject \"<your words>\"")
+    elif gs.get("phase") == "redirected":
+        waiting = ("Waiting for you: the direction needs you -- "
+                   + str((gs.get("redirect") or {}).get("question", "?")))
+    f = findings_read()
+    dated = [(m.group(1) if (m := re.search(r"(\d{4}-\d{2}-\d{2})", rest))
+              else "", n, i, rest)
+             for n, (i, rest) in enumerate(
+                 x for k, _, _ in FINDINGS_SECTIONS if k != "history"
+                 for x in f[k])]
+    return {
+        "title": gs.get("goal") or g.get("goal") or ROOT.name,
+        "framework": framework_label(), "generated": now(),
+        "goal": {"waiting": waiting, "facts": [
+            ("phase", gs.get("phase", "?")),
+            ("spent / max_usd", f"${gs.get('spent_usd', 0.0):.2f} / "
+                                f"{b.get('max_usd', '-')}"),
+            ("experiments", f"{len(exps)} / "
+                            f"{b.get('max_experiments', '-')}")]}
+        if gs else {},
+        "design": design_state(), "design_problems": design_problems(),
+        "design_missing": not (ROOT / "Design.md").is_file(),
+        "example": dict(example, href="example.html",
+                        page=(ROOT / EXAMPLE_VIEW).is_file()),
+        "experiments": exps,
+        "findings": {
+            "counts": [(t, len(f[k])) for k, t, _ in FINDINGS_SECTIONS
+                       if k != "history"],
+            "recent": [(i, rest) for _, _, i, rest in
+                       sorted(dated, reverse=True)[:8]]}}
+
+
+def write_views(g: dict, gs: dict, run: bool = True) -> dict:
+    """Refresh what the owner looks at: run the example (unless `run` is
+    off) and rewrite the status page. Returns the example's state."""
+    if run:
+        ex = run_example()
+        event(f"example_{ex['status']}", detail=ex["detail"])
+    else:
+        ex = dict(gs.get("example") or {
+            "status": "skipped", "detail": "not run by this command"})
+    out = ROOT / STATUS_VIEW
+    out.parent.mkdir(exist_ok=True)
+    out.write_text(views.status_html(status_view_data(g, gs, ex)))
+    return ex
+
+
+def owner_lines(gs: dict) -> str:
+    """What the Strategist is told about the owner's design and example."""
+    out = []
+    if (ROOT / "Design.md").is_file():
+        pend = design_pending()
+        out.append(
+            "Design.md is the owner's decided design: a `decided` row binds "
+            "every experiment, an `open` row is what an experiment may "
+            "answer, a `deferred` row is not for this goal."
+            + (" Decided and not built yet: " + "; ".join(
+                f"{r['component']} ({r['now'][:120]})" for r in pend) + "."
+               if pend else ""))
+    ex = gs.get("example") or {}
+    status = ex.get("status") if (ROOT / EXAMPLE_CMD).is_file() else "missing"
+    if status in ("missing", "failed"):
+        out.append(
+            f"The owner's example is {status}"
+            + (f" ({ex['detail'][:200]})" if status == "failed" else "")
+            + f": the next experiment that builds or changes the system "
+              f"delivers `{EXAMPLE_CMD}` -- one input end to end on data "
+              f"every role may read, writing `{EXAMPLE_VIEW}` "
+              f"(skills/example-view/SKILL.md).")
+    return "\n\n" + "\n".join(out) if out else ""
 
 
 # ---------- gate 5: evidence that predates the loop --------------------
@@ -5698,7 +5972,9 @@ def seed_goal_files(src_root: Path, target: Path) -> None:
     # the worktree's wins only on a resume, where its budgets may have
     # been raised.
     fresh = not (target / "goal-state.json").exists()
-    for f in ("Goal.md", GOAL_REVIEW):          # 8.4.0-preview
+    # preview.9: Design.md too -- the user's, and often edited after the
+    # last commit.
+    for f in ("Goal.md", GOAL_REVIEW, "Design.md"):         # 8.4.0-preview
         src, dst = src_root / f, target / f
         if not src.exists():
             continue
@@ -5706,8 +5982,9 @@ def seed_goal_files(src_root: Path, target: Path) -> None:
             dst.write_text(src.read_text())
         elif dst.read_text() != src.read_text():
             print(f"note: {dst} differs from {src} and WINS -- the loop "
-                  f"reads the worktree's copy. Edit budgets there (they "
-                  f"hot-reload: no restart, no iteration spent).")
+                  f"reads the worktree's copy."
+                  + (" Edit budgets there (they hot-reload: no restart, "
+                     "no iteration spent)." if f == "Goal.md" else ""))
     # v8.1.16: the gitignored parts of a working environment. A fresh
     # worktree has no `.env` and no virtualenv, so three consecutive
     # aibench loops failed their own preflight on the first `start` --
@@ -6118,7 +6395,7 @@ def strategist_prompt(g: dict, gs: dict, objection: str) -> str:
         "your instructions -- OR strategy.json {\"decision\": \"reached\" | "
         "\"impossible\", \"evidence\": \"...\"} when the evidence on disk "
         "says the goal is met, or cannot be met within what is left. "
-        "Nothing else."
+        "Nothing else." + owner_lines(gs)
         + (f"\n\nYour last attempt was refused:\n{objection}"
            if objection else ""))
 
@@ -6395,10 +6672,11 @@ def close_out(g: dict, gs: dict, outcome: str, reason: str,
             f'"..."}}], "supersede": [{{"id": "...", "why": "..."}}], '
             f'"answer": {{"id": "{exp["answers"]}", "status": '
             f'"answered"|"partial"|"unanswered", "how": "..."}}}}}}.'
-            + filed)
+            + filed + design_prompt())
     v = load(VERDICT, {}) or {}
     applied = [f"+{fid}" for fid in routed] \
         + apply_findings(v.get("findings"), record)
+    built = apply_design(v.get("design"), record)           # preview.9
     keep_raw(raw, ["Evaluation.md"], {"Evaluation.md": "closeout.md"})
     n_words = words(FINDINGS.read_text()) if FINDINGS.exists() else 0
     if n_words > FINDINGS_WARN_WORDS:                       # preview.2
@@ -6414,7 +6692,8 @@ def close_out(g: dict, gs: dict, outcome: str, reason: str,
                 "findings": applied, "ended": now(),
                 "spent_usd": round(st.get("spent_usd", 0.0), 4),
                 "gpu_hours": round(st.get("gpu_hours", 0.0), 3),
-                "roles": st.get("roles", {})})              # preview.7
+                "roles": st.get("roles", {}),               # preview.7
+                "design_built": built})
     # preview.2: the copy made at the top missed the close-out's own
     # events (its Evaluator session, a Findings warning); refresh it.
     keep_raw(raw, ["events.jsonl"])
@@ -6425,8 +6704,14 @@ def close_out(g: dict, gs: dict, outcome: str, reason: str,
         f"exp(loop): experiment {exp['n']} {exp['title']} -- {outcome}\n\n"
         f"{summary}\nreason: {exp['reason']}\n"
         f"answers {exp['answers']}; Findings: {', '.join(applied) or 'unchanged'}\n"
+        + (f"Design rows built: {', '.join(built)}\n" if built else "") +
         f"record: {exp['record']}; spec and machine records in "
         f"{raw.relative_to(ROOT)}/\nremoved: {', '.join(removed) or 'none'}")
+    # preview.9: after the commit, so what the example leaves behind is
+    # never in this experiment's record; before the digest, which names
+    # the page.
+    gs["example"] = write_views(g, gs)
+    save(GSTATE, gs)
     b = g.get("budgets") or {}
     event("experiment_done",
           detail=f"experiment {exp['n']} ({exp['title']}): {outcome} -- "
@@ -6434,7 +6719,10 @@ def close_out(g: dict, gs: dict, outcome: str, reason: str,
                  f"{', '.join(applied) or 'unchanged'} | goal spend "
                  f"${gs['spent_usd']:.2f} of {b.get('max_usd')} | "
                  f"{len(gs['experiments'])} of {b.get('max_experiments')} "
-                 f"experiments", outcome=outcome, commit=sha)
+                 f"experiments | see {ROOT / STATUS_VIEW}"
+                 + ("" if gs["example"]["status"] == "ok" else
+                    f" (example {gs['example']['status']})"),
+          outcome=outcome, commit=sha)
 
 
 def findings_diff(before: str) -> tuple:
@@ -6631,6 +6919,7 @@ def finish_goal(g: dict, gs: dict, decision: str, reason: str) -> None:
     save(GSTATE, gs)
     git_commit(f"goal(loop): {decision} -- {g.get('goal', '')}\n\n"
                f"{reason[:1000]}\nfinal evaluation: {gs['packet']}")
+    write_views(g, gs, run=False)                           # preview.9
     event("goal_finished",
           detail=f"{decision}: {' '.join(reason.split())[:200]} -- read "
                  f"{gs['packet']}, then sign off: loop.py signoff "
@@ -7248,6 +7537,21 @@ def phase_signoff(args: list) -> None:
              if unanswered else ""))
 
 
+def phase_view() -> None:
+    """`loop.py view`: run the example and rewrite the status page, any
+    time. While a driver runs here only the page is rewritten: its Trial
+    may hold the GPU the example needs."""
+    busy = driver_running(ROOT)
+    ex = write_views(read_contract(GOAL_MD) or {}, load(GSTATE, {}) or {},
+                     run=not busy)
+    print(f"status page: {ROOT / STATUS_VIEW}")
+    print(f"example: {ex['status']} -- {ex['detail']}"
+          + (f"\n         {ROOT / EXAMPLE_VIEW}"
+             if (ROOT / EXAMPLE_VIEW).is_file() else "")
+          + ("\n(a driver is running here: the example was not re-run)"
+             if busy else ""))
+
+
 def phase_findings(args: list, source: str = "discussion") -> None:
     """`loop.py findings` prints what is new since the last sign-off (the
     front discussion opens with it); `loop.py findings add open "<text>"`
@@ -7293,12 +7597,14 @@ def main() -> None:
     global DIE_HEAD
     cmd = next((a for a in argv if not a.startswith("-")), "")
     if cmd in ("status", "stop", "note", "pause-after", "manifest", "init",
-               "signoff", "findings", "review-goal", "approve", "reject"):
+               "signoff", "findings", "review-goal", "approve", "reject",
+               "view"):
         DIE_HEAD = f"loop.py {cmd}: REFUSED"
     args = [a for a in argv if not a.startswith("-")]
 
     if args and args[0] in ("status", "stop", "note", "pause-after",
-                            "signoff", "findings", "approve", "reject"):
+                            "signoff", "findings", "approve", "reject",
+                            "view"):
         elsewhere = find_loop()
         if elsewhere != ROOT:
             print(f"(the goal is in {elsewhere})")
@@ -7343,6 +7649,9 @@ def main() -> None:
     if args and args[0] == "stop":                          # preview.4
         phase_stop()
         return
+    if args and args[0] == "view":                          # preview.9
+        phase_view()
+        return
     if args and args[0] == "signoff":
         phase_signoff(args)
         return
@@ -7378,6 +7687,9 @@ def main() -> None:
     bad = goal_problems(g)
     if bad:
         die("Goal.md's Contract is not usable:\n  - " + "\n  - ".join(bad))
+    bad = design_problems()                                 # preview.9
+    if bad:
+        die("Design.md is not usable:\n  - " + "\n  - ".join(bad))
     machinery()
     g["budgets"] = {**(project_cfg().get("budgets") or {}), **g["budgets"]}
 

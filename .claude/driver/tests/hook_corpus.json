@@ -457,6 +457,13 @@
   {"id": "git_location_variables/4", "role": "planner", "boundary": "", "tool": "Bash", "input": {"command": "GIT_DIR=\"$PWD/.git\" pytest"}, "expect": "deny"},
   {"id": "git_location_variables/5", "role": "evaluator", "boundary": "", "tool": "Bash", "input": {"command": "GIT_DIR=/tmp/ev/.git git log --oneline"}, "expect": "allow"},
   {"id": "git_location_variables/6", "role": "evaluator", "boundary": "", "tool": "Bash", "input": {"command": "echo \"never export GIT_DIR=/repo/.git\" && unset GIT_DIR"}, "expect": "allow"},
-  {"id": "git_location_variables/7", "role": "planner", "boundary": "", "tool": "Bash", "input": {"command": "cat > /tmp/n.md <<'EOF'\nGIT_DIR=/repo/.git\nEOF"}, "expect": "allow"}
+  {"id": "git_location_variables/7", "role": "planner", "boundary": "", "tool": "Bash", "input": {"command": "cat > /tmp/n.md <<'EOF'\nGIT_DIR=/repo/.git\nEOF"}, "expect": "allow"},
+  {"id": "design_is_the_owners/1", "role": "planner", "boundary": "", "tool": "Write", "input": {"file_path": "/repo/Design.md"}, "expect": "deny", "why": "8.4.0-preview.9: Design.md at the project root is the owner's decided design. No session of the loop writes it; a file of that name inside a ticket's Boundary is the project's own."},
+  {"id": "design_is_the_owners/2", "role": "generator", "boundary": "Design.md", "tool": "Edit", "input": {"file_path": "/repo/Design.md"}, "expect": "deny"},
+  {"id": "design_is_the_owners/3", "role": "strategist", "boundary": "", "tool": "Write", "input": {"file_path": "/repo/Design.md"}, "expect": "deny"},
+  {"id": "design_is_the_owners/4", "role": "evaluator", "boundary": "", "tool": "Bash", "input": {"command": "echo '| x | y | z | decided |' >> Design.md"}, "expect": "deny"},
+  {"id": "design_is_the_owners/5", "role": "", "boundary": "", "tool": "Write", "input": {"file_path": "/repo/Design.md"}, "expect": "allow"},
+  {"id": "design_is_the_owners/6", "role": "generator", "boundary": "src/app/", "tool": "Write", "input": {"file_path": "/repo/src/app/design.md"}, "expect": "allow"},
+  {"id": "design_is_the_owners/7", "role": "planner", "boundary": "", "tool": "Bash", "input": {"command": "cat Design.md | head -20"}, "expect": "allow"}
  ]
 }

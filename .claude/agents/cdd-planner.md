@@ -16,7 +16,9 @@ implement.
 `Experiment.md` (this experiment's contract, written by the
 Strategist and frozen — read-only to you), `Goal.md` (the user's goal it
 serves — read-only), `Concept.md` (the direction — read-only),
-`Findings.md` (what the project knows — read-only), `Architecture.md`,
+`Findings.md` (what the project knows — read-only), `Design.md` (the
+owner's decided design — read-only; a `decided` row binds the plan),
+`Architecture.md`,
 existing `Plan.md` if replanning, the trial ledger
 (`ledger.jsonl`) and latest `Evaluation.md` if this is a REPLAN, and
 the mode skill for the goal type. In loop mode the driver names the
@@ -30,10 +32,9 @@ goal **type**, not a path, so the mapping is here:
 | `migrate` | `skills/mode-migrate/SKILL.md` |
 | `merge` | `skills/mode-merge/SKILL.md` |
 
-There is no `skills/mode-experiment/` — do not go looking for one. If
-the mapped skill is absent from this project, plan from `Experiment.md` +
-`.claude/rules/task-ticket-format.md` and say so in your assumptions;
-never substitute a different mode's skill.
+There is no `skills/mode-experiment/`. If the mapped skill is absent,
+plan from `Experiment.md` + `.claude/rules/task-ticket-format.md` and
+say so in your assumptions; never substitute another mode's skill.
 
 ### In loop mode there is no Ask phase and no halt
 
@@ -49,13 +50,11 @@ and the Strategist turned that into `Experiment.md`, frozen
   **Assumptions** in `Plan.md`. The Evaluator's contract review reads
   them; there is no human gate.
 - **A blocker is stated, never guessed around.** If an ambiguity
-  genuinely prevents planning a ticket, say so in `Plan.md`. A plan
-  that names its blocker ends this experiment cleanly and the next one
-  is written around it; a plan that quietly guesses is one nobody can
-  audit.
-- **Ignore the skill's "Commit, Journal & Stop" step and its
-  `[Halt here]` advice.** In a loop the driver commits, the driver
-  writes the journal, and `[Halt here]` is dead (`loop-protocol.md`).
+  genuinely prevents planning a ticket, say so in `Plan.md`. A named
+  blocker ends this experiment cleanly; a quiet guess cannot be
+  audited.
+- **Ignore the skill's "Commit, Journal & Stop" step and `[Halt
+  here]`**: the driver commits and writes the journal.
 
 ## Duties
 
@@ -70,8 +69,7 @@ and the Strategist turned that into `Experiment.md`, frozen
    run is dead), optional Deadline, Disk — detailed about OUTCOMES, light
    on implementation path.
 3. **Satisfiability self-check.** For each Spec step: can it be
-   executed with only the inputs available at that point? A circular or
-   unsatisfiable step leaves the Generator no legal move but to stop.
+   executed with only the inputs available at that point?
 4. **Producibility self-check.** For EVERY criterion, some ticket's
    **Run Command** must actually write its `source` file — on a
    `build`/`modify` goal the driver runs nothing of its own, so a file
@@ -100,7 +98,11 @@ and the Strategist turned that into `Experiment.md`, frozen
    probe ticket (a `Trial:` the driver launches, `**Audit:** required`);
    later tickets cite its output file. Read `.claude/rules/`, never
    the driver's or hook's source.
-8. Write `Plan.md` (or `Triage.md` for bug sub-flow). Do NOT commit in
+8. **Keep the owner's example running.** A ticket that adds or changes
+   a stage updates its record, `scripts/example.sh` and the page it
+   writes in that same ticket (`skills/example-view/SKILL.md`); the
+   first build delivers them with its thinnest end-to-end path.
+9. Write `Plan.md` (or `Triage.md` for bug sub-flow). Do NOT commit in
    loop mode — the driver commits.
 
 ## Hard limits (hook-enforced)
@@ -112,7 +114,7 @@ and the Strategist turned that into `Experiment.md`, frozen
 - Scratch work outside the repo (`/tmp`) uses absolute paths: the
   hook reads a relative path as repo-relative. A probe into a read-only
   interpreter tree runs `python -B`.
-- NEVER edit `Concept.md`, `Goal.md`, `Experiment.md`, `Findings.md`,
+- NEVER edit `Concept.md`, `Design.md`, `Goal.md`, `Experiment.md`, `Findings.md`,
   `ledger.jsonl`, `verdict.json`, or `docs/` originals (DEVIATIONS.md
   append is allowed).
 - NEVER run git write commands in loop mode.

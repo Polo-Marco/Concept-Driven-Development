@@ -1,4 +1,4 @@
-# Concept-Driven Development (CDD) 8.4.0-preview.8
+# Concept-Driven Development (CDD) 8.4.0-preview.9
 
 A session-based AI development pipeline that runs itself. You set a
 **direction**, agree a **goal** toward it, and a deterministic driver
@@ -8,7 +8,7 @@ shown impossible. Then it hands you one page to judge. Every line of
 code traces back to a **Concept**; everything learned on the way is in
 **Findings**. Git is the checkpoint system and the changelog.
 
-> **Preview.** 8.4.0-preview.8 changes how a project is driven (a goal
+> **Preview.** 8.4.0-preview.9 changes how a project is driven (a goal
 > runs as a chain of experiments with no human gate between). It lives
 > on the `cdd-8.4-preview` branch; deployments stay on 8.3.x until it
 > is promoted.
@@ -43,10 +43,23 @@ no session can move its own goalposts.
 | File | What it is | Who writes it |
 |---|---|---|
 | `Concept.md` | The direction — vague and aspirational on purpose. "Raise the model on PinchBench." | You, in `[init]` / `[discuss]` |
+| `Design.md` | What the system does now, as you decided it: one page, a row per component (`open` / `decided` / `deferred`). A decided row binds every experiment; the driver marks which are built. | You, in `[init]` / `[discuss]` |
 | `Goal.md` | What you want reached now, and how you will know: "+0.02", "verify this claim either way", "100 PDFs converted, I check 3". Frozen. | You, with the Goal Setter |
 | `Experiment.md` | One experiment toward the goal: the unknown it answers, what each outcome would mean, its criteria. | The Strategist |
 | `Findings.md` | What the project knows now: Known, Ruled out, Open, History. | The driver, from each experiment's close-out |
 | `Architecture.md` | The shared system: a component enters when a second experiment reuses it. | The Planner |
+
+## What You Look At
+
+Two pages in `views/`, rebuilt at every experiment's close-out and by
+`python3 .claude/driver/loop.py view`:
+
+- **`views/status.html`** — where the goal stands, your design and
+  which rows are built, the experiments, what Findings holds.
+- **`views/example.html`** — one real input going through the system
+  end to end, written by the project's own `scripts/example.sh`: what
+  each stage did, where sources disagree, what reaches you. A user
+  interface is shown as its user would see it, a screenshot per step.
 
 ## How a Goal Runs
 
@@ -66,7 +79,8 @@ no session can move its own goalposts.
        per ticket: Generator → trial → output gate + criteria gate
                    → Evaluator → PASS · RETRY ≤3 · REPLAN · ESCALATE
          ↓
-       close-out: what it taught → Findings.md; a digest to your phone
+       close-out: what it taught → Findings.md; your pages; a digest
+         ↓        to your phone
          ↓
        next experiment … until Goal.md's `reached` reads green, a
        declaration is confirmed, or the goal's budget is spent
@@ -226,7 +240,7 @@ The framework repo is itself a CDD project: retros and feedback from
 real projects go into `journal/`, `[retro] all` surfaces patterns, and a
 Maintainer session applies accepted recommendations, bumps the version
 and tags a release. Deployed projects upgrade by diffing tags
-(`git diff v8.3.3..v8.4.0-preview.8 -- CLAUDE.md .claude/ skills/`) and
+(`git diff v8.3.3..v8.4.0-preview.9 -- CLAUDE.md .claude/ skills/`) and
 re-copying — never by patching template files in place. Git history is
 the changelog. Playbook: [`MAINTENANCE.md`](MAINTENANCE.md).
 

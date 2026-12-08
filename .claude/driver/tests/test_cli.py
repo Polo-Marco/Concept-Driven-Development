@@ -358,6 +358,19 @@ class TestSeed(DriverCase):
         self.assertIn("WINS", self.seed(primary, wt))
         self.assertEqual((wt / "Goal.md").read_text(), "raised to 18")
 
+    def test_the_design_the_user_last_edited(self):
+        primary, wt = self.dirs()
+        (primary / "Design.md").write_text("edited after the commit")
+        (wt / "Design.md").write_text("as committed")
+        self.seed(primary, wt)
+        self.assertEqual((wt / "Design.md").read_text(),
+                         "edited after the commit")
+        (wt / "goal-state.json").write_text("{}")      # a resume
+        (primary / "Design.md").write_text("edited in the wrong tree")
+        note = self.seed(primary, wt)
+        self.assertIn("WINS", note)
+        self.assertNotIn("budgets", note)
+
     def test_env_is_copied_and_the_venv_is_linked(self):
         primary, wt = self.dirs()
         (primary / ".env").write_text("KEY=secret\n")

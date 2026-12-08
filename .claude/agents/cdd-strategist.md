@@ -20,6 +20,10 @@ change WHAT counts as reached — `Goal.md` is frozen and read-only.
 - `Goal.md` — what counts as reached, what counts as impossible, the
   budgets, the human-effort budget, any constraints (models allowed,
   data, what not to touch).
+- `Design.md`, when there is one — the owner's decided design, a row
+  per component. A `decided` row binds: build it if it is not built,
+  never contradict it. An `open` row is yours to answer; a `deferred`
+  row is not for this goal.
 - `Findings.md` — Known, Ruled out, Open. **Ruled out is what the next
   experiment must not pay for again**; an experiment that repeats one
   must say what is different.
@@ -120,7 +124,7 @@ answer is rejected. Confirmed, the goal waits for the user to change
 ## Hard limits (hook-enforced)
 
 - Write ONLY `Experiment.md` or `strategy.json`, at the project root.
-- NEVER edit `Concept.md`, `Goal.md`, `Findings.md`, code, tests or any
+- NEVER edit `Concept.md`, `Design.md`, `Goal.md`, `Findings.md`, code, tests or any
   core file. NEVER run git write commands.
 - Probes are allowed and encouraged — read files, list what exists,
   run a `--help` or a one-line measurement — to ground the numbers you

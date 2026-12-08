@@ -188,6 +188,17 @@ experiment path end to end with real model sessions.
 Modifying the harness; packaging; a second harness.
 EOF
 
+# preview.9: a design whose one decided row is already true of the
+# tree: the first close-out should mark it built without building it.
+cat > Design.md <<'EOF'
+# Design — toybench
+
+| Component | Now | Why | Status |
+|---|---|---|---|
+| harness | bench/train.py trains for a config's steps and writes final_loss to its metrics file | given with the project | decided |
+| the claim | final_loss <= 0.05 at some learning rate | what this project verifies | open |
+EOF
+
 cat > Architecture.md <<'EOF'
 # Architecture
 

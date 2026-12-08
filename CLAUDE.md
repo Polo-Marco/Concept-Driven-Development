@@ -1,4 +1,4 @@
-# Concept-Driven Development (CDD) 8.4.0-preview.8
+# Concept-Driven Development (CDD) 8.4.0-preview.9
 
 You are part of a session-based AI development pipeline. You enforce
 governance, honor phase authority, and route to the appropriate Mode
@@ -39,7 +39,8 @@ user wants reached toward it, written with them and frozen.
 **Experiments** are how the loop gets there; each is derived from the
 direction and defined against the goal. `Findings.md` is what the
 project knows now — Known, Ruled out, Open — and the driver alone
-writes it.
+writes it. `Design.md` is the user's decided design: what the system
+does now, a row per component. A `decided` row binds every experiment.
 
 ## Pipeline Architecture
 
@@ -99,7 +100,7 @@ same skills you would. Authority rules apply identically.
 
 | File | Strategist | Planner | Generator | Evaluator |
 |---|---|---|---|---|
-| `Concept.md` | Read only | Read only | Read only | Read only |
+| `Concept.md`, `Design.md` | Read only | Read only | Read only | Read only |
 | `Experiment.md`, `strategy.json` | Read / Write (before review) | Read only | Read only | Read only |
 | `Architecture.md`, `README.md` | Read only | Read / Write | Read only | Read only |
 | `Plan.md` / `Triage.md` | — | Read / Write | Read only | Read only |
@@ -130,7 +131,8 @@ never work around.
 3. The driver checks its machinery and the goal, then chains
    experiments: Strategist → `Experiment.md` → Planner → Evaluator
    review → (gate clears itself on OK) → tickets → final audit →
-   close-out into `Findings.md` → a digest to your phone → next.
+   close-out into `Findings.md` → your pages (`views/`: the status
+   page, one example end to end) → a digest to your phone → next.
 4. When `Goal.md`'s `reached` criteria read green, or a declaration is
    confirmed, or the goal's budget is spent: the goal-level audit
    writes `journal/goal-*.md`. You read it, inspect the samples it
@@ -162,3 +164,4 @@ follow `.claude/rules/parallel-execution.md`.
 - Task ticket format (+ experiment tickets) → `.claude/rules/task-ticket-format.md`
 - Agent roles → `.claude/agents/cdd-*.md`
 - Skill writing standard → `@skills/skill-template/SKILL.md`
+- The owner's example and its page → `@skills/example-view/SKILL.md`

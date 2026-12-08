@@ -29,9 +29,8 @@ changelog, commit messages MUST be detailed.
   each experiment's close-out (outcome, what Findings gained);
   `goal(loop):` when the goal finishes and when the user signs off.
   Sessions never commit inside a loop.
-- Commit messages must be detailed and informative — they ARE the
-  project's changelog. Include what was built, which files changed,
-  and any notable decisions.
+- A message says what was built, which files changed, and any notable
+  decision.
 
 ### Commit Message Format
 ```
@@ -92,6 +91,9 @@ commands to `logs/latest.log` is governed by
 |---|---|---|
 | `Concept.md` | Persistent; the user's, changed in `[init]`/`[discuss]` | The direction: vague and aspirational on purpose. No status, no experiments |
 | `Findings.md` | Persistent; the driver writes it at each close-out | What the project knows now: Known / Ruled out / Open / History |
+| `Design.md` | Persistent; the user's, changed in `[init]`/`[discuss]` | The decided design, one page: a row per component (`open` / `decided` / `deferred`) |
+| `journal/design.json` | Persistent; driver-written | Which `decided` rows a close-out showed built |
+| `views/` | Rebuilt at each close-out, gitignored | The user's pages: `status.html` (driver), `example.html` (`scripts/example.sh`) |
 | `Architecture.md` | Persistent; the current SHARED system, rewritten not appended | System design source of truth. A component enters when a second experiment reuses it |
 | `README.md` | Persistent, evolving | User-facing: install, run, test, use the shared system |
 | `Plan.md` | **Ephemeral** — deleted after full loop | Task tickets |
@@ -134,17 +136,12 @@ per experiment: decisions, not every tool call.
   samples to inspect, the chain of experiments, spend. Its `## Sign-off`
   is the user's verdict in their own words (`loop.py signoff`); nothing
   closes a goal without it.
-- **In manual sessions each session appends its own record**: the
-  Planner what it planned and why; the Generator what it built, commit
-  SHAs, stops/retries; the Evaluator its verdict.
-- Keep records short and factual.
+- **In manual sessions each session appends its own record.**
 
-**Tier 2 — full raw trace (`journal/traces/*.jsonl`, Claude Code
-only)**, captured by the `SessionEnd` hook into the PRIMARY tree's
-`journal/traces/`. Gitignored; the agent never writes it.
+**Tier 2 — raw trace (`journal/traces/*.jsonl`, Claude Code only)**:
+the `SessionEnd` hook's, in the PRIMARY tree, gitignored.
 
 Suggested skeleton for a manual session's record: `## Request`,
-`## Planner`, `## Generator` (tickets, SHAs, stops), `## Evaluator`
-(verdict + top findings), `## Feedback (manual sessions)` (the user's
-words verbatim + date, or "none given"; any instruction not followed),
-`## Full trace` (the trace path, or "none" under Cursor).
+`## Planner`, `## Generator`, `## Evaluator`, `## Feedback (manual
+sessions)` (the user's words verbatim + date, or "none given"; any
+instruction not followed).
