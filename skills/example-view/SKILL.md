@@ -42,7 +42,8 @@ Everything else is the project's choice.
   themselves; no session does.
 - **Every stage leaves a record** of what it received, what it
   produced and what it decided, in a work directory that is gitignored
-  (`example/`, or the project's data root). The stage writes the
+  with an ANCHORED line (`/example/`, or the project's data root): a
+  bare `example/` also ignores `tests/fixtures/example/`. The stage writes the
   record; the page does not re-derive it.
 - **A stage that costs a model or a GPU is replayed, not re-run.** The
   script keeps the stage's stored output for the example input and
@@ -85,7 +86,7 @@ records: a template and the data, nothing typed by hand.
   (never on live output): it builds, and a record with a missing stage
   builds a page that says so.
 - `views/` is gitignored (the driver ensures it). The work directory
-  is gitignored by the ticket that creates it.
+  is gitignored, anchored, by the ticket that creates it.
 
 ## Rules
 
