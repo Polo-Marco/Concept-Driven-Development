@@ -371,6 +371,13 @@ class TestSeed(DriverCase):
         self.assertIn("WINS", note)
         self.assertNotIn("budgets", note)
 
+    def test_steps_queued_before_start_go_with_the_goal(self):
+        primary, wt = self.dirs()
+        (primary / "next.jsonl").write_text('{"text": "first this"}\n')
+        self.assertIn("queued next step", self.seed(primary, wt))
+        self.assertFalse((primary / "next.jsonl").exists())
+        self.assertIn("first this", (wt / "next.jsonl").read_text())
+
     def test_env_is_copied_and_the_venv_is_linked(self):
         primary, wt = self.dirs()
         (primary / ".env").write_text("KEY=secret\n")

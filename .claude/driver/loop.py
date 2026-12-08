@@ -6297,6 +6297,11 @@ def seed_goal_files(src_root: Path, target: Path) -> None:
                   f"reads the worktree's copy."
                   + (" Edit budgets there (they hot-reload: no restart, "
                      "no iteration spent)." if f == "Goal.md" else ""))
+    # preview.12: steps the owner queued before `start` go with the goal.
+    q = src_root / "next.jsonl"
+    if fresh and q.is_file() and not (target / "next.jsonl").exists():
+        shutil.move(str(q), str(target / "next.jsonl"))
+        print("moved your queued next step(s) into the worktree")
     # v8.1.16: the gitignored parts of a working environment. A fresh
     # worktree has no `.env` and no virtualenv, so three consecutive
     # aibench loops failed their own preflight on the first `start` --
