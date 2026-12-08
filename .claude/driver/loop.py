@@ -1323,7 +1323,9 @@ def contract_problems(cfg: dict) -> list:
     """
     problems = []
     crit = cfg.get("criteria")
-    if not isinstance(crit, list) or not crit:
+    if crit == [] and unit_kind(cfg) == "change":           # preview.13
+        pass        # done is its tickets and the closing audit of the diff
+    elif not isinstance(crit, list) or not crit:
         problems.append("criteria: must be a non-empty list -- a loop "
                         "without criteria can only guess when it is done")
     else:
@@ -1528,6 +1530,14 @@ def experiment_problems(text: str, cfg: dict, f: dict) -> list:
         if gone:
             out.append(f"builds_on: {', '.join(map(str, gone))} not in "
                        f"Findings.md (or moved to History)")
+    return out + criteria_shape_problems(cfg)
+
+
+def criteria_shape_problems(cfg: dict) -> list:
+    """Recorders alone cannot read red, and an experiment holds so many
+    bars. Shared by the Strategist's contract and (preview.13) the
+    Contract block a Planner writes for the owner's change or run."""
+    out = []
     # preview.8: recorders alone cannot read red. The 847 toys: a build's
     # `>= 0` let a broken suite read done (two REVISEs, then the end), a
     # sweep's let an empty summary read done.
@@ -2950,7 +2960,8 @@ def status_view_data(g: dict, gs: dict, example: dict) -> dict:
         "example": dict(example, href="example.html",
                         page=(ROOT / EXAMPLE_VIEW).is_file()),
         "experiments": exps,
-        "queue": [r["text"] for r in queue_read()],         # preview.12
+        "queue": [r["text"] + (f" ({queue_tag(r)[2:]})" if queue_tag(r)
+                               else "") for r in queue_read()],
         "findings": {
             "counts": [(t, len(f[k])) for k, t, _ in FINDINGS_SECTIONS
                        if k != "history"],
@@ -3199,6 +3210,12 @@ def queue_write(rows: list) -> None:
         queue_file().unlink(missing_ok=True)
 
 
+def queue_tag(r: dict) -> str:
+    """`, change, $5` for a queued step that is not a question."""
+    return (f", {r['kind']}" if r.get("kind") in OWNER_KINDS else "") + (
+        f", ${r['usd']:g}" if is_number(r.get("usd")) else "")
+
+
 def owner_step(step: dict) -> str:
     """What the Strategist is told when the owner set the next step."""
     return ("\n\nTHE OWNER HAS SET THE NEXT STEP. It is not yours to "
@@ -3208,6 +3225,248 @@ def owner_step(step: dict) -> str:
             "means, its criteria. Do not write strategy.json. If it cannot "
             "be done as said, write the nearest experiment that can, and "
             "say in the direction section what differs and why.")
+
+
+# ---------- units of three kinds (preview.13) ---------------------------
+#
+# twaiOcrV2's second goal: every piece of work was an experiment. The
+# owner had decided "a judge after recognition" and "convert every PDF
+# with the pipeline as it is", and each still bought a Strategist to
+# choose it, outcomes to pre-register and a review to read its contract
+# ($20-64 and 1.5-12 h a decision). A QUESTION is what the loop was
+# built for. A CHANGE is what the owner decided the system does; a RUN
+# is the system as it is, run on what they name. Neither asks anything,
+# so neither has a Strategist or a contract review: the driver writes
+# Experiment.md from the owner's words, Plan.md opens with the
+# `## Contract` block (the only contract the unit has), the
+# deterministic gate reads it, and the audit comes at the end. Only the
+# owner starts one (`loop.py next --change | --run`): no session chooses
+# to skip its own review.
+
+OWNER_KINDS = ("change", "run")
+UNIT_TYPE = {"change": "modify", "run": "experiment"}
+PLAN_KEYS = ("criteria", "preflight", "evaluation_cadence", "monitor",
+             "design")
+UNIT_DONE = {
+    "change": "It is the owner's decision, not a question: nothing is "
+              "pre-registered and no review reads the plan. It is done "
+              "when its tickets pass, one closing audit of the whole diff "
+              "passes, and the example still runs.",
+    "run": "It runs the system as it is on what the owner named: no "
+           "tracked file changes. It is done when its outputs are on "
+           "disk, the values it reports are there, and the closing audit "
+           "shows this tree produced them. Whether the outputs are GOOD "
+           "is the owner's to judge, on the samples the close-out names."}
+
+
+def unit_kind(cfg) -> str:
+    k = cfg.get("kind") if isinstance(cfg, dict) else None
+    return k if k in OWNER_KINDS else "question"
+
+
+def write_owner_unit(g: dict, gs: dict, step: dict) -> None:
+    """Experiment.md for the owner's change or run, written by the driver:
+    their words, the unit's kind, and a budget -- theirs (`--usd=`), or
+    what the goal has left. The Planner's Contract block fills the rest
+    in at the plan gate (compile_unit)."""
+    kind, text = step["kind"], " ".join(str(step["text"]).split())
+    left = round((g.get("budgets") or {}).get("max_usd", 0)
+                 - gs.get("spent_usd", 0.0), 2)
+    usd = step.get("usd")
+    title = f"{kind}: {text}"
+    title = title if len(title) <= 90 else title[:89] + "…"
+    contract = {"goal": title, "kind": kind, "type": UNIT_TYPE[kind],
+                "criteria": [],
+                "budgets": {"max_usd": min(usd, left) if is_number(usd)
+                            and usd > 0 else left, "max_replans": 1}}
+    EXPERIMENT.write_text(
+        f"# {title}\n\n{DIRECTION_HEADING}\n\nThe owner set this {kind} "
+        f"(`loop.py next --{kind}`), in their words:\n\n> {text}\n\n"
+        f"{UNIT_DONE[kind]}\n\n## Contract\n```json\n"
+        + json.dumps(contract, indent=2, ensure_ascii=False) + "\n```\n")
+
+
+def plan_contract(text: str, kind: str) -> tuple:
+    """(the fields Plan.md's `## Contract` block sets, what is wrong with
+    it). The block is the Planner's half of a change's or a run's
+    contract; the owner's words, the budgets and the models are not its
+    to set."""
+    m = CONTRACT_BLOCK.search(text)
+    if not m:
+        return {}, [f"Plan.md opens with a `## Contract` section holding "
+                    f"one ```json block: the only contract the owner's "
+                    f"{kind} has (keys: {', '.join(PLAN_KEYS)})"]
+    try:
+        d = json.loads(m.group(1))
+    except ValueError as exc:
+        return {}, [f"Plan.md's Contract block is not valid JSON ({exc})"]
+    if not isinstance(d, dict):
+        return {}, ["Plan.md's Contract block must be a JSON object"]
+    extra = sorted(set(d) - set(PLAN_KEYS))
+    if extra:
+        return {}, [f"Plan.md's Contract sets {', '.join(extra)}: the "
+                    f"owner's words, the budgets and the models are not "
+                    f"the plan's to set. Its keys are "
+                    f"{', '.join(PLAN_KEYS)}"]
+    return d, []
+
+
+def unit_problems(cfg: dict, text: str, fresh: bool) -> list:
+    """What the deterministic gate holds the owner's change or run to,
+    beyond plan_problems(). `cfg` already carries the plan's Contract."""
+    kind, out = unit_kind(cfg), []
+    out += contract_problems(cfg) + criteria_shape_problems(cfg)
+    if fresh:       # as evidence_gate(), which ran before there were any
+        taken = sorted({str(c.get("source")) for c in cfg.get("criteria") or []
+                        if isinstance(c, dict) and c.get("source")
+                        and (ROOT / str(c["source"])).exists()})
+        if taken:
+            out.append("criteria sources already exist: " + ", ".join(taken)
+                       + " -- name paths only this " + kind + " writes")
+    names = cfg.get("design")
+    if kind == "change":
+        rows = {r.get("component", "").lower(): r for r in design_rows()}
+        if not isinstance(names, list) or not all(
+                isinstance(x, str) and x.strip() for x in names):
+            out.append('Contract `design`: the Component of each Design.md '
+                       'row this change builds or alters, as a list ([] '
+                       'when it touches none)')
+        else:
+            for x in names:
+                r = rows.get(x.strip().lower())
+                if r is None:
+                    out.append(f"Contract `design` names '{x}', which is "
+                               f"no row of Design.md (its rows: "
+                               f"{', '.join(v.get('component', '') for v in rows.values()) or 'none'})"
+                               f". A new component is the owner's to add "
+                               f"there; say so in Plan.md and plan without "
+                               f"it")
+                elif r.get("status", "").lower() == "deferred":
+                    out.append(f"Contract `design` names '{x}', a row the "
+                               f"owner DEFERRED: a change does not build "
+                               f"it")
+    else:
+        if names is not None:
+            out.append("Contract `design` belongs to a change: a run "
+                       "builds nothing")
+        tix = list(tickets(text))
+        if not any(field(b, "Trial").strip() for _i, _t, b, _d in tix):
+            out.append("a run has a ticket with a `**Trial:**` the driver "
+                       "launches (experiment-ticket format): none here "
+                       "has one")
+        tracked = [f.lower() for f in sh("git ls-files").stdout.splitlines()]
+        for tid, _t, body, _d in tix:
+            for e in boundary_paths(body):
+                hit = next((f for f in tracked if covers(e, f)), None)
+                if hit and not boundary_is_none(body):
+                    out.append(
+                        f"{tid}: Boundary `{e}` reaches the tracked file "
+                        f"`{hit}`. A run changes no tracked file: name the "
+                        f"NEW paths it writes. If the system must change "
+                        f"first, say so in Plan.md -- that is a change "
+                        f"(`loop.py next --change`), not this run")
+                    break
+    return out
+
+
+def compile_unit(fields: dict) -> None:
+    """Experiment.md's Contract = what the driver wrote from the owner's
+    words + the fields the plan's Contract block sets. Idempotent: a
+    replan's block replaces the last one's fields."""
+    text = EXPERIMENT.read_text()
+    m = CONTRACT_BLOCK.search(text)
+    d = json.loads(m.group(1))
+    for k in PLAN_KEYS:
+        d.pop(k, None)
+    d.update(fields)
+    d.setdefault("criteria", [])
+    EXPERIMENT.write_text(
+        text[:m.start(1)] + json.dumps(d, indent=2, ensure_ascii=False)
+        + "\n" + text[m.end(1):])
+
+
+def gate_fixes(st: dict, check) -> None:
+    """The deterministic plan gate. `check()` returns what is wrong; the
+    Planner fixes exactly that, MAX_GATE_FIXES times, and none of it
+    costs a review round (preview.11). Then the experiment ends."""
+    fixes = 0
+    while True:
+        problems = check()
+        if not problems:
+            return
+        why = ("deterministic plan gate (evidence ownership, Overview "
+               "size): " + "; ".join(problems))
+        event("plan_rejected", detail=why)
+        if fixes == MAX_GATE_FIXES:
+            event("escalate", detail=(
+                f"the plan still fails the deterministic plan gate "
+                f"after {fixes} fixes -- {why}"))
+            sys.exit(1)
+        fixes += 1
+        claude(st, "planner",
+               "A deterministic gate rejected the plan before any "
+               "review was paid for. Fix exactly these:\n- "
+               + "\n- ".join(problems) + "\n\nChange nothing else "
+               "unless the fix requires it.")
+
+
+def phase_owner_gate(cfg: dict, st: dict) -> None:
+    """The plan gate of the owner's change or run: the deterministic gate
+    alone. It reads the plan's Contract block into the contract, holds
+    the plan to its kind, and buys no review."""
+    end_check()
+    reload_budgets(cfg)
+    hard = budget_exceeded(st, cfg)
+    if hard:
+        event("escalate", detail=f"budget exhausted before the plan gate: "
+                                 f"{hard} -- stopping with nothing built")
+        sys.exit(1)
+    kind, plan = unit_kind(cfg), ROOT / "Plan.md"
+    fresh = not st.get("replans")
+    got = {}
+
+    def check() -> list:
+        text = plan.read_text() if plan.exists() else ""
+        fields, problems = plan_contract(text, kind)
+        if problems:
+            return problems
+        trial = dict(cfg)
+        for k in PLAN_KEYS:
+            trial.pop(k, None)
+        trial.update(fields)
+        trial.setdefault("criteria", [])
+        if isinstance(trial.get("criteria"), list):
+            trial["criteria"] = [norm_criterion(c) for c in trial["criteria"]]
+        problems = unit_problems(trial, text, fresh)
+        if not problems:
+            problems = plan_problems(trial, text)
+        if not problems:
+            got.update(fields=fields, cfg=trial)
+        return problems
+
+    gate_fixes(st, check)
+    compile_unit(got["fields"])
+    for k in PLAN_KEYS:
+        cfg.pop(k, None)
+    cfg.update({k: got["cfg"][k] for k in PLAN_KEYS if k in got["cfg"]})
+    if cfg.get("preflight") and fresh:
+        preflight(cfg)
+    n = len([c for c in cfg["criteria"] if "reports" not in c])
+    st["contract"] = (f"no review -- the owner's {kind}: the deterministic "
+                      f"gate passed ({n} bar(s) from Plan.md's Contract)")
+    event("plan_gate_ok", detail=st["contract"])
+    st["phase"] = "gate"
+    save(STATE, st)
+
+
+def review_plan(cfg: dict, st: dict) -> None:
+    """What stands between a plan and its tickets: a contract review for
+    a question, the deterministic gate alone for the owner's change or
+    run."""
+    if unit_kind(cfg) == "question":
+        phase_contract_review(cfg, st)
+    else:
+        phase_owner_gate(cfg, st)
 
 
 def pause_requested() -> str:
@@ -3230,32 +3489,6 @@ def pause_requested() -> str:
 # live run (toy, 2026-10-25) matched the Evaluator's own prose heading
 # "**Open assumptions.** Read all 5 ..." and raised the event on a
 # review that had found none.
-GATE_CONCERN = re.compile(
-    r"^\s*[-*]?\s*\**(CRITERIA CONCERN|OPEN ASSUMPTION)\**:\**\s*(.*)")
-
-
-def gate_concerns() -> list:
-    """Lines in Evaluation.md only a human can settle.
-
-    8.1.21: 22 of 22 plan gates in one deployment were approved by a
-    delegated operator inside two minutes (median 36 s), including the
-    one whose accepted Assumption 6 the tower later called the root of
-    the loop's drift (journal/from-opd-pipe-retro-20261025.md, problem
-    11). The driver cannot make a human read; it can say WHICH gates
-    carry a question for one, as a distinct event the delegation rule
-    can key on.
-    """
-    p = ROOT / "Evaluation.md"
-    if not p.exists():
-        return []
-    out = []
-    for line in p.read_text(errors="ignore").splitlines():
-        m = GATE_CONCERN.match(line)
-        if m:
-            out.append(f"{m.group(1).upper()}: {m.group(2).strip()}"[:300])
-    return out[:20]
-
-
 CARRY_MAX = 20
 
 
@@ -3509,29 +3742,24 @@ def human_gate_holds(st: dict) -> bool:
     return True
 
 
-def auto_gate(st: dict, name: str) -> bool:
+def auto_gate(st: dict, name: str) -> None:
     """The plan and replan gates, with nobody at them (8.4.0-preview, D3).
 
     The human's effort goes to the front discussion and the final
-    evaluation, nowhere in between. A gate clears itself when the
-    contract review said OK and left no line only the goal's owner could
-    settle. Otherwise the experiment ENDS -- it does not wait: a CRITERIA
-    CONCERN or an OPEN ASSUMPTION is a defect in a contract the
-    Strategist wrote, and the close-out files it in Findings for the next
-    experiment.
+    evaluation, nowhere in between. What can stop a plan has stopped it
+    before this line: the deterministic gate after its fixes, the
+    contract review on a blocker no replan can put back (K3).
+    preview.13: the gate used to end the experiment on any review that
+    did not say OK, so preview.11's "an open blocker rides as carry and
+    the experiment runs" ended it HERE instead (never run live: every
+    toy review passed in round 1). It also ended it on a `CRITERIA
+    CONCERN:` / `OPEN ASSUMPTION:` line in Evaluation.md -- a second way
+    to block, outside K1-K5, that no round could clear; such a defect is
+    a blocker under its check now, or carry.
     """
-    concerns = gate_concerns()
-    review = str(st.get("contract", ""))
-    if concerns or not review.startswith("OK"):
-        why = ("; ".join(concerns) if concerns
-               else f"the contract review did not say OK ({review[:200]})")
-        event("escalate", detail=f"{name} gate: {why[:600]} -- this "
-                                 f"experiment ends; the close-out files it",
-              escalation="defect")
-        return False
     event("approved", gate=name,
-          detail=f"gate {name} cleared itself: contract review {review}")
-    return True
+          detail=f"gate {name} cleared itself: "
+                 f"{str(st.get('contract', ''))[:300]}")
 
 
 STALL_MIN = re.compile(r"stall_min\s*[:=]\s*(\d+)", re.I)
@@ -3946,6 +4174,44 @@ def run_trial(tid: str, body: str, st: dict, cfg: dict,
 
 # ---------- phases ------------------------------------------------------
 
+def owner_plan_prompt(kind: str, cfg: dict) -> str:
+    """What the Planner is told for the owner's change or run."""
+    common = (
+        f"This is the owner's {kind.upper()}, not an experiment: no "
+        f"Strategist wrote a contract and NO review will read your plan. "
+        f"Experiment.md holds their words; Goal.md its constraints and "
+        f"forbid lists; Design.md the decided design (a `decided` row "
+        f"binds you). Plan per your instructions ('The owner's change or "
+        f"run') and the mode skill for type '{cfg.get('type')}'. Plan.md "
+        f"OPENS with a `## Contract` section holding one ```json block -- "
+        f"the only contract this {kind} has; the deterministic gate reads "
+        f"it and refuses any key but these: ")
+    if kind == "change":
+        return common + (
+            '"design" (required: the Component of each Design.md row this '
+            'change builds or alters, [] for none), "criteria" (optional: '
+            'bars that read RED if the change did not work, each '
+            'metric/op/value/source/probe; values only reported go under '
+            'one {"reports": [...], "source": ...}), "preflight", '
+            '"evaluation_cadence". Plan exactly what the owner said, the '
+            'minimum that does it; when a stage changes, the example '
+            '(scripts/example.sh) and its page change in the same plan. If '
+            'it cannot be done as said, plan the nearest that can and say '
+            'what differs under `## Differs from what the owner said`.\n')
+    return common + (
+        '"criteria" (required: one bar that reads RED when nothing ran -- '
+        'what ran `>= 1`, "probe": "by construction: ..." -- and every '
+        'value the run reports under one {"reports": [...], "source": '
+        '...}; each source a NEW path only this run writes), "preflight", '
+        '"monitor", "evaluation_cadence". Plan the run as experiment '
+        'tickets: a `**Trial:**` the driver launches, its Monitor Profile '
+        'and Disk arithmetic, a one-item smoke before a long one. NO '
+        'ticket may reach a tracked file: a run writes new outputs and '
+        'changes nothing. If the system must change before it can run '
+        'what the owner named, say so in Plan.md under `## Needs a change '
+        'first` and plan only what can run as it is.\n')
+
+
 def phase_plan(cfg: dict, st: dict, replan_reason: str = "") -> None:
     # v8.1.15: a `loop.py replan "<reason>"` queued by the user arrives
     # via the state file -- main() passes nothing. Popped in memory
@@ -3968,21 +4234,19 @@ def phase_plan(cfg: dict, st: dict, replan_reason: str = "") -> None:
         sys.exit(1)
     ledger = LEDGER.read_text() if LEDGER.exists() else "(empty)"
     ev = (ROOT / "Evaluation.md")
-    prompt = (
+    kind = unit_kind(cfg)
+    head = (
         f"Read Experiment.md (this experiment's contract: what it answers, "
         f"what each outcome means, its criteria) and Goal.md (the goal it "
         f"serves), then plan per your instructions and the mode skill for "
-        f"type '{cfg.get('type', 'modify')}'.\n"
-        f"Trial ledger so far:\n{ledger}\n"
+        f"type '{cfg.get('type', 'modify')}'.\n") if kind == "question" \
+        else owner_plan_prompt(kind, cfg)
+    prompt = (
+        head + f"Trial ledger so far:\n{ledger}\n"
         + (f"\nThis is a REPLAN. Latest Evaluation.md:\n"
            f"{ev.read_text() if ev.exists() else '(none on disk)'}\n"
            f"Reason: {replan_reason}\n" if replan_reason
            else ""))
-    # preview.8: the pre-gate share is THIS plan phase's spend. A replan
-    # was measured on the whole experiment's, execution included, so one
-    # free deterministic rejection after half the budget had run ended
-    # the experiment (847 experiment toy, $5.93 of $8).
-    st["plan_phase_usd"] = st.get("spent_usd", 0.0)
     claude(st, "planner", prompt)
     plan = ROOT / "Plan.md"
     n = sum(1 for _ in tickets(plan.read_text())) if plan.exists() else 0
@@ -4007,31 +4271,6 @@ def phase_plan(cfg: dict, st: dict, replan_reason: str = "") -> None:
 
 MAX_REVISIONS = 1          # preview.11: one full review, one of the change
 MAX_GATE_FIXES = 3         # deterministic refusals, which cost no round
-
-# Share of max_usd the pre-gate phases (Planner + contract review) may
-# consume before the driver stops buying rounds and hands the plan to
-# the human gate. v8.1.7: MAX_REVISIONS bounded the review by ROUND
-# COUNT alone and budget_exceeded() was never consulted between rounds,
-# so a review could eat an arbitrary share of the budget before the one
-# gate where the user can still intervene cheaply. The 2026-07-31 toy
-# `build` loop took all three rounds -- six sessions, $5.48, 59% of the
-# run's total spend, with zero tickets dispatched -- and the same day's
-# real tmmluplus loop took two. Not a toy artifact: two of the last two
-# build loops spent their pre-gate budget on review rounds
-# (journal/retro-20260731-toy-816.md, problem 2).
-PREGATE_SHARE = 0.5
-
-# v8.1.17: rounds are ALSO capped per loop, across replans. MAX_REVISIONS
-# and PREGATE_SHARE bound one plan phase; a loop that replans six times
-# gets six fresh phases, and one deployment bought 16 review rounds
-# across 6 replans -- ~$150 of $218 before or between measurements --
-# without the user ever seeing a consolidated question, because four of
-# the replans were defects in the GOAL, which no plan can fix
-# (journal/from-agentrl-retro-20260918.md, problem 5 / rec 5). At the
-# cap the driver stops and says so. Overridable per loop via
-# `budgets.max_review_rounds` (hot-reloadable, like every cap).
-MAX_REVIEW_ROUNDS = 6
-
 
 # preview.11: what a contract review may send a plan back for. twaiOcrV2's
 # second goal: 18 of 35 rounds were REVISE, each round's blockers new;
@@ -4178,48 +4417,16 @@ def phase_contract_review(cfg: dict, st: dict) -> None:
         # v8.1.7: bounded by money as well as by rounds.
         reload_budgets(cfg)
         hard = budget_exceeded(st, cfg)
-        cap = cfg.get("budgets", {}).get("max_usd")
-        spent = st.get("spent_usd", 0.0) - st.get("plan_phase_usd", 0.0)
         if hard:
             event("escalate", detail=(
                 f"budget exhausted during contract review: {hard} -- "
                 f"stopping with nothing built, after {revision} "
                 f"revision(s)"))
             sys.exit(1)
-        # `and revision`: the FIRST review is always bought.
-        if cap is not None and spent >= PREGATE_SHARE * cap and revision:
-            st["contract"] = (
-                f"NOT completed -- stopped after {revision} revision(s) "
-                f"with ${spent:.2f} spent on this plan phase, of the "
-                f"${cap} cap "
-                f"({int(PREGATE_SHARE * 100)}% is the pre-gate share). "
-                f"Open: {blocker_lines(blockers or []) or 'nothing recorded'}")
-            event("contract_review_halted", detail=st["contract"])
-            st["phase"] = "gate"
-            save(STATE, st)
-            return
         # v8.1.6: the deterministic gate runs first and costs no review;
         # preview.11: nor a round.
-        fixes = 0
-        while True:
-            problems = plan_problems(
-                cfg, plan.read_text() if plan.exists() else "")
-            if not problems:
-                break
-            why = ("deterministic plan gate (evidence ownership, Overview "
-                   "size): " + "; ".join(problems))
-            event("plan_rejected", detail=why)
-            if fixes == MAX_GATE_FIXES:
-                event("escalate", detail=(
-                    f"the plan still fails the deterministic plan gate "
-                    f"after {fixes} fixes -- {why}"))
-                sys.exit(1)
-            fixes += 1
-            claude(st, "planner",
-                   "A deterministic gate rejected the plan before any "
-                   "review was paid for. Fix exactly these:\n- "
-                   + "\n- ".join(problems) + "\n\nChange nothing else "
-                   "unless the fix requires it.")
+        gate_fixes(st, lambda: plan_problems(
+            cfg, plan.read_text() if plan.exists() else ""))
         h = plan_hash()
         if resumed and revision == start:
             v = resumed["verdict"]
@@ -4273,22 +4480,6 @@ def phase_contract_review(cfg: dict, st: dict) -> None:
             return
         if revision == MAX_REVISIONS:
             break                 # out of revisions: do not buy one more
-        # v8.1.19: the per-loop cap is checked before a revision is
-        # bought that the cap would then refuse to review.
-        bought = st.get("review_rounds", 0)
-        cap_rounds = cfg.get("budgets", {}).get(
-            "max_review_rounds", MAX_REVIEW_ROUNDS)
-        if bought >= cap_rounds:
-            rounds = "\n  ".join(st.get("review_log", [])) or "-"
-            event("escalate", detail=(
-                f"contract review has been re-bought {bought} times after "
-                f"a REVISE in this loop, across {st.get('replans', 0)} "
-                f"replan(s) (budgets.max_review_rounds {cap_rounds}). "
-                f"Each paid round:\n  "
-                f"{rounds}\nThe experiment ends; its close-out files what the "
-                f"REVISE lines disputed."))
-            save(STATE, st)
-            sys.exit(1)
         kept = ROOT / CONTRACT_KEPT
         kept.mkdir(parents=True, exist_ok=True)
         for name in ("Plan.md", "Experiment.md"):
@@ -4851,19 +5042,6 @@ def panel_verdict(st: dict, prompt: str, point: str, members: list) -> None:
     v, panel_text, split = panel_combine(point, results)
     if point == "goal" and isinstance(v, dict) and "_verified" in v:
         st["goal_verified"] = v.pop("_verified")    # checked in snapshots
-    if kind == "block":
-        # A gate concern ends an experiment; on a panel it counts only
-        # when most members raised one, else it is advice like any
-        # other unbacked concern.
-        raised = [r for r in results
-                  if any(GATE_CONCERN.match(l)
-                         for l in r["evaluation"].splitlines())]
-        if raised and len(raised) * 2 <= len(results):
-            for r in raised:
-                r["evaluation"] = "\n".join(
-                    GATE_CONCERN.sub(lambda m: f"- {m.group(1).lower()} "
-                                     f"(advisory, minority): {m.group(2)}", l)
-                    for l in r["evaluation"].splitlines())
     body = [f"# Evaluation -- panel of {len(members)} ({point})", "",
             "## Panel", panel_text, ""]
     for r in results:
@@ -5385,9 +5563,13 @@ def phase_iterate(cfg: dict, st: dict) -> None:
                 # experiment: a 7-minute audit after each 2-minute
                 # ticket, setup and library code alike.
                 later = not milestone_ticket(cfg, plan_text, todo, tid, body)
-                if (cadence == "final-pass" or deferred or auto
-                        or (cadence == "milestone" and later)) \
-                        and len(todo) > 1 and not first_green:
+                # preview.13: a run's one audit is of provenance, at the
+                # end -- nothing is built on a ticket of it in between.
+                a_run = unit_kind(cfg) == "run"
+                if a_run or (
+                        (cadence == "final-pass" or deferred or auto
+                         or (cadence == "milestone" and later))
+                        and len(todo) > 1 and not first_green):
                     st.setdefault("unaudited", []).append(
                         {"ticket": tid, "base": sh("git rev-parse HEAD")
                          .stdout.strip()})
@@ -5396,7 +5578,9 @@ def phase_iterate(cfg: dict, st: dict) -> None:
                     # TDD ran, and a regression would have blocked here.
                     v = {"verdict": "PASS",
                          "reason": "deterministic gate clean; LLM audit "
-                                   + ("deferred to final pass (Audit: "
+                                   + ("deferred to the closing audit "
+                                      "(the owner's run)" if a_run else
+                                      "deferred to final pass (Audit: "
                                       "deferred)" if deferred else
                                       "deferred to final pass (Trial "
                                       "re-run, no code change)" if auto
@@ -5552,9 +5736,8 @@ def phase_iterate(cfg: dict, st: dict) -> None:
             st["phase"] = "plan"
             save(STATE, st)
             phase_plan(cfg, st, v.get("reason", ""))
-            phase_contract_review(cfg, st)
-            if not auto_gate(st, "replan"):
-                return
+            review_plan(cfg, st)
+            auto_gate(st, "replan")
             gate_cleared(cfg, st, f"replan #{st['replans']} approved")
             st["phase"] = "iterate"
             save(STATE, st)
@@ -5566,6 +5749,49 @@ def phase_iterate(cfg: dict, st: dict) -> None:
             return
 
 
+def final_prompt(cfg: dict, st: dict) -> str:
+    kind = unit_kind(cfg)
+    diff = (f"`git log {st['base'][:12]}..HEAD`, `git diff "
+            f"{st['base'][:12]}..HEAD`" if st.get("base")
+            else "`git log`, the commits since this unit's `plan(loop):`")
+    if kind == "change":
+        return (
+            "Mode 2 -- CLOSING audit of the owner's change. No review read "
+            "its plan: you are the first to hold the whole of it against "
+            "what the owner said. Their words are in Experiment.md; "
+            f"everything it changed is {diff}. Audit the DIFF by "
+            "executing: run the tests; run `bash scripts/example.sh` if "
+            "it exists and open views/example.html; exercise what changed "
+            "with real inputs. Look for: the owner's words not done, or "
+            "done differently with nothing in Plan.md saying so; a "
+            "`decided` row of Design.md the diff contradicts; a change "
+            "neither their words nor the plan accounts for; a test "
+            "deleted, skipped or weakened; behaviour the diff changed "
+            "with no test; a secret; the example or its page no longer "
+            "showing a stage the diff touched. PASS when the change is "
+            "what the owner asked for and it works.")
+    if kind == "run":
+        return (
+            "Mode 2 -- CLOSING audit of the owner's run. The criteria "
+            "gate already PASSED and no ticket of it was audited: audit "
+            "PROVENANCE. Did THIS tree produce every output the criteria "
+            "count -- the trial log against the records, the count "
+            "against the inputs the owner named, timestamps inside the "
+            f"trial? Did any tracked file change ({diff}: a run changes "
+            "none)? Was every input attempted, and each failure counted "
+            "rather than dropped? Any secret in results or logs? Execute "
+            "to verify. Whether the outputs are GOOD is the owner's to "
+            "judge: do not PASS or fail on quality, say what you saw.")
+    return ("Mode 2 -- FINAL evaluation of the whole loop. The "
+            "deterministic criteria gate already PASSED, so do not "
+            "re-check thresholds: audit PROVENANCE instead. Was each "
+            "metric actually produced by the harness it claims, or could "
+            "it have been hand-written? Do harness versions, sample "
+            "counts and configs corroborate it? Any secret leaked into "
+            "results or logs? Anything in the history the plan never "
+            "asked for? Execute to verify.")
+
+
 def phase_final(cfg: dict, st: dict) -> None:
     """Deterministic gate first, LLM provenance audit second.
 
@@ -5574,6 +5800,8 @@ def phase_final(cfg: dict, st: dict) -> None:
     """
     end_check()                                             # preview.12
     ok, crit = check_criteria(cfg)
+    if not crit and unit_kind(cfg) == "change":             # preview.13
+        ok = True       # no bar of its own: done is the audit below
     for r in crit:
         event("criterion", detail=criteria_line(r))
     if not ok:
@@ -5583,14 +5811,7 @@ def phase_final(cfg: dict, st: dict) -> None:
         return
 
     evaluator_verdict(
-        st, "Mode 2 -- FINAL evaluation of the whole loop. The "
-           "deterministic criteria gate already PASSED, so do not "
-           "re-check thresholds: audit PROVENANCE instead. Was each "
-           "metric actually produced by the harness it claims, or could "
-           "it have been hand-written? Do harness versions, sample "
-           "counts and configs corroborate it? Any secret leaked into "
-           "results or logs? Anything in the history the plan never "
-           "asked for? Execute to verify."
+        st, final_prompt(cfg, st)
            + carry_text(st, audit=True)
            + " Write Evaluation.md and verdict.json.")
     v = load(VERDICT, {})
@@ -5708,7 +5929,7 @@ def write_journal(cfg: dict, st: dict) -> Path:
                "first_green", "trial_killed", "commit_failed",
                "plan_rejected", "experiment_passed", "session_died",
                "hook_denials", "stop_adjudicated", "trial_failed",
-               "contract_review_halted", "monitor_overruled",
+               "monitor_overruled",
                "output_gate", "note", "approval_waiting", "wip_committed",
                # v8.1.19
                "criteria_amended", "criteria_amendment_refused",
@@ -5779,6 +6000,10 @@ def write_journal(cfg: dict, st: dict) -> Path:
            "## Request", cfg.get("goal", "(no goal)"), "",
            "## Outcome",
            f"- framework: {framework_label()}",            # v8.1.20
+           ] + ([f"- unit: the owner's {unit_kind(cfg)} -- no Strategist, "
+                 f"no contract review; the deterministic gate and the "
+                 f"closing audit"] if unit_kind(cfg) != "question" else []
+                ) + [
            f"- phase at exit: **{st.get('phase', '?')}**"
            + (f" (ticket {st['current_ticket']})"
               if st.get("current_ticket") else ""),
@@ -5797,7 +6022,7 @@ def write_journal(cfg: dict, st: dict) -> Path:
            ] + time_lines(st, hours, cal) + [
            f"- contract review: {len(st.get('review_log', []))} round(s)"
            f" bought, {st.get('review_rounds', 0)} of them re-reviews"
-           f" after a REVISE (cap {b.get('max_review_rounds', MAX_REVIEW_ROUNDS)})",
+           f" after a REVISE",
            f"- trial checks: {polls} poll(s) · {non_healthy} kill(s) "
            f"on stall or kill_on",
            f"- escalations: {sum(esc_kinds.values())}"
@@ -6537,10 +6762,13 @@ def phase_status(cfg: dict) -> None:
               f"{gs.get('gpu_hours', 0.0):.2f} GPU-h")
         for e in gs.get("experiments", []):
             print(f"          #{e['n']} {e['title'][:50]} -> {e['outcome']}"
-                  f" (answers {e['answers']})"
+                  f" ({unit_label(e)})"
                   + (" [yours]" if e.get("from_owner") else ""))
+            for x in e.get("inspect") or []:                # preview.13
+                print(f"             open first: {x['path']} -- "
+                      f"{x['why'][:80]}")
         for r in queue_read():                              # preview.12
-            print(f"          next (yours): {r['text'][:90]}")
+            print(f"          next (yours{queue_tag(r)}): {r['text'][:90]}")
         if gs.get("phase") == "awaiting_signoff":
             print(f">> WAITING FOR YOU: read {gs.get('packet')}, then "
                   f"loop.py signoff accept|caveats|reject \"<your words>\"")
@@ -6726,6 +6954,12 @@ def phase_strategize(g: dict, gs: dict, last_word: bool = False) -> str:
     no experiment is left, so only a declaration is taken, once."""
     objection = gs.pop("objection", "")
     step = None if last_word else next(iter(queue_read()), None)
+    if step and step.get("kind") in OWNER_KINDS:            # preview.13
+        STRATEGY.unlink(missing_ok=True)
+        write_owner_unit(g, gs, step)
+        queue_write([r for r in queue_read() if r != step])
+        gs["owner_step"] = step["text"]
+        return "experiment"
     for attempt in range(1, (1 if last_word else MAX_STRATEGIST_TRIES) + 1):
         for f in (EXPERIMENT, STRATEGY):
             f.unlink(missing_ok=True)
@@ -6834,6 +7068,14 @@ def phase_declaration(g: dict, gs: dict) -> bool:
     return ok
 
 
+def unit_label(exp: dict) -> str:
+    """`answers U3`, or what the owner's unit is, for a line of status."""
+    if exp.get("kind") in OWNER_KINDS:
+        return f"your {exp['kind']}"
+    return f"answers {exp.get('answers')}" + (
+        ", set by you" if exp.get("from_owner") else "")
+
+
 def begin_experiment(g: dict, gs: dict) -> dict:
     """Freeze the contract the review passed: register a new unknown,
     clamp the budgets to what the goal has left (D6), record why."""
@@ -6862,14 +7104,14 @@ def begin_experiment(g: dict, gs: dict) -> dict:
     why = why if len(why) <= 400 else why[:399].rsplit(" ", 1)[0] + " …"
     exp = {"n": n, "title": str(cfg.get("goal", f"experiment {n}")),
            "answers": ans, "why": why, "outcome": "running",
-           "started": now()}
+           "started": now(), "kind": unit_kind(cfg)}
     if gs.get("owner_step"):                                # preview.12
         exp["from_owner"] = gs.pop("owner_step")
     gs["experiments"].append(exp)
     gs["phase"] = "experiment"
     save(GSTATE, gs)
     event("experiment_start",
-          detail=f"experiment {n}: {exp['title']} (answers {ans})")
+          detail=f"experiment {n}: {exp['title']} ({unit_label(exp)})")
     if exp.get("from_owner"):
         event("owner_step", by="user",
               detail=f"experiment {n} is the owner's next step: "
@@ -6888,7 +7130,10 @@ def run_inner() -> dict:
         preflight(cfg, resume=STATE.exists())
         if not STATE.exists():
             evidence_gate(cfg)
+        fresh = not STATE.exists()
         st = load_state()
+        if fresh:               # preview.13: what the closing audit diffs
+            st["base"] = sh("git rev-parse HEAD").stdout.strip()
         criteria_at_resume(cfg, st)
         clock_start(st)
         event("loop_start" if st["iteration"] == 0 else "loop_resume",
@@ -6897,12 +7142,11 @@ def run_inner() -> dict:
             if st["phase"] == "plan":
                 phase_plan(cfg, st)
             if st["phase"] == "contract_review":
-                phase_contract_review(cfg, st)
+                review_plan(cfg, st)
             if st["phase"] == "gate":
                 if human_gate_holds(st):                    # preview.2
                     return st
-                if not auto_gate(st, "plan"):
-                    return st
+                auto_gate(st, "plan")
                 gate_cleared(cfg, st, "plan approved")
                 st["phase"] = "iterate"
                 save(STATE, st)
@@ -6971,6 +7215,49 @@ def classify(st: dict, ev_from: int) -> tuple:
     return "ended", "the experiment stopped without a recorded reason"
 
 
+INSPECT_MAX = 5
+
+
+def closeout_ask(exp: dict) -> str:
+    """The verdict a close-out writes: a question says what happened to
+    its unknown; the owner's change or run has none (preview.13), and a
+    run names what the owner should open first."""
+    shape = ('{"verdict": "CLOSED", "summary": "<one line>", "findings": '
+             '{"add": [{"section": "known"|"ruled_out"|"open", "text": '
+             '"..."}], "supersede": [{"id": "...", "why": "..."}]')
+    kind = exp.get("kind")
+    if kind not in OWNER_KINDS:
+        return (f"You MUST say what happened to {exp['answers']}, the "
+                f"unknown it was run to answer. Write Evaluation.md and "
+                f"verdict.json " + shape + f', "answer": {{"id": '
+                f'"{exp["answers"]}", "status": "answered"|"partial"|'
+                f'"unanswered", "how": "..."}}}}}}.')
+    ask = (f"It was the owner's {kind}, not a question: there is no "
+           f"unknown to answer and no outcome was pre-registered. File "
+           f"what it showed as facts, each with its file and number; an "
+           f"Open entry only for what the owner must decide next. ")
+    if kind == "run":
+        return (ask + f"Then name up to {INSPECT_MAX} outputs the owner "
+                "should open FIRST -- the ones most likely wrong (a "
+                "failure, the lowest agreement, the nearest a threshold), "
+                "not the best -- each with why. Write Evaluation.md and "
+                "verdict.json " + shape + '}, "inspect": [{"path": '
+                '"<an output on disk>", "why": "<what to look for>"}]}.')
+    return ask + "Write Evaluation.md and verdict.json " + shape + "}}."
+
+
+def inspect_list(items) -> list:
+    """The outputs a run's close-out named, kept when they are on disk."""
+    out = []
+    for x in items if isinstance(items, list) else []:
+        path = str(x.get("path", "")).strip() if isinstance(x, dict) else ""
+        src = inside_project(path) if path else None
+        if src is not None and src.exists():
+            out.append({"path": path, "why": " ".join(
+                str(x.get("why", "")).split())[:200]})
+    return out[:INSPECT_MAX]
+
+
 def close_out(g: dict, gs: dict, outcome: str, reason: str,
               st: dict) -> None:
     """End one experiment (D5, A2, A8): keep its record and its own spec,
@@ -6999,15 +7286,8 @@ def close_out(g: dict, gs: dict, outcome: str, reason: str,
             f"Read {raw.relative_to(ROOT)}/ (its Experiment.md, Plan.md, "
             f"Evaluation.md, ledger.jsonl, events.jsonl), the record "
             f"{rec.relative_to(ROOT)} and Findings.md. Draft what this "
-            f"experiment taught, and nothing it did not show. You MUST "
-            f"say what happened to {exp['answers']}, the unknown it was "
-            f"run to answer. Write Evaluation.md and verdict.json "
-            f'{{"verdict": "CLOSED", "summary": "<one line>", "findings": '
-            f'{{"add": [{{"section": "known"|"ruled_out"|"open", "text": '
-            f'"..."}}], "supersede": [{{"id": "...", "why": "..."}}], '
-            f'"answer": {{"id": "{exp["answers"]}", "status": '
-            f'"answered"|"partial"|"unanswered", "how": "..."}}}}}}.'
-            + filed + design_prompt())
+            f"experiment taught, and nothing it did not show. "
+            + closeout_ask(exp) + filed + design_prompt())
     v = load(VERDICT, {}) or {}
     applied = [f"+{fid}" for fid in routed] \
         + apply_findings(v.get("findings"), record)
@@ -7029,6 +7309,8 @@ def close_out(g: dict, gs: dict, outcome: str, reason: str,
                 "gpu_hours": round(st.get("gpu_hours", 0.0), 3),
                 "roles": st.get("roles", {}),               # preview.7
                 "design_built": built})
+    if exp.get("kind") == "run":                            # preview.13
+        exp["inspect"] = inspect_list(v.get("inspect"))
     # preview.2: the copy made at the top missed the close-out's own
     # events (its Evaluator session, a Findings warning); refresh it.
     keep_raw(raw, ["events.jsonl"])
@@ -7038,7 +7320,7 @@ def close_out(g: dict, gs: dict, outcome: str, reason: str,
     sha = git_commit(
         f"exp(loop): experiment {exp['n']} {exp['title']} -- {outcome}\n\n"
         f"{summary}\nreason: {exp['reason']}\n"
-        f"answers {exp['answers']}; Findings: {', '.join(applied) or 'unchanged'}\n"
+        f"{unit_label(exp)}; Findings: {', '.join(applied) or 'unchanged'}\n"
         + (f"Design rows built: {', '.join(built)}\n" if built else "") +
         f"record: {exp['record']}; spec and machine records in "
         f"{raw.relative_to(ROOT)}/\nremoved: {', '.join(removed) or 'none'}")
@@ -7056,7 +7338,10 @@ def close_out(g: dict, gs: dict, outcome: str, reason: str,
                  f"{len(gs['experiments'])} of {b.get('max_experiments')} "
                  f"experiments | see {ROOT / STATUS_VIEW}"
                  + ("" if gs["example"]["status"] == "ok" else
-                    f" (example {gs['example']['status']})"),
+                    f" (example {gs['example']['status']})")
+                 + (" | open first: " + ", ".join(
+                     x["path"] for x in exp["inspect"])
+                    if exp.get("inspect") else ""),
           outcome=outcome, commit=sha)
 
 
@@ -7149,7 +7434,7 @@ def write_goal_packet(g: dict, gs: dict, v: dict) -> Path:
     out += ["", "## The chain of experiments", "",
             "| # | experiment | answers | outcome | what it showed | spend |",
             "|---|---|---|---|---|---|"]
-    out += [f"| {e['n']} | {e['title']} | {e['answers']} | {e['outcome']} | "
+    out += [f"| {e['n']} | {e['title']} | {unit_label(e).replace('answers ', '')} | {e['outcome']} | "
             f"{(e.get('summary') or e.get('reason', '')).replace('|', '/')[:200]} | "
             f"${e.get('spent_usd', 0.0):.2f} |" for e in gs["experiments"]]
     out += [""] + [f"- why #{e['n']}: "
@@ -7906,9 +8191,27 @@ def phase_signoff(args: list) -> None:
 def phase_next(args: list, argv: list) -> None:
     """`loop.py next "<what>"`: the owner sets the next experiment. The
     Strategist writes its contract and chooses nothing; with an empty
-    queue it chooses as before. `next` alone lists, `--clear` empties."""
+    queue it chooses as before. `next` alone lists, `--clear` empties.
+    preview.13: `--change` (what the system should do) and `--run` (the
+    system as it is, on what they name) skip the Strategist and the
+    contract review; `--usd=N` caps one."""
     rows = queue_read()
     text = " ".join(args[1:]).strip()
+    kinds = [k for k in OWNER_KINDS if f"--{k}" in argv]
+    usd = next((a.split("=", 1)[1] for a in argv
+                if a.startswith("--usd=")), None)
+    if len(kinds) > 1:
+        die("--change or --run, not both: a run changes nothing")
+    if usd is not None:
+        try:
+            usd = float(usd)
+        except ValueError:
+            usd = -1
+        if usd <= 0 or not kinds:
+            die("--usd=<a number > 0> caps a --change or a --run; a "
+                "question's budget is the Strategist's to size")
+    if (kinds or usd) and not text:
+        die(f'say what: loop.py next --{kinds[0]} "<what you want>"')
     if "--clear" in argv:
         queue_write([])
         print(f"cleared {len(rows)} queued step(s)")
@@ -7917,14 +8220,19 @@ def phase_next(args: list, argv: list) -> None:
         if (load(GSTATE, {}) or {}).get("phase") == "awaiting_signoff":
             die("this goal is finished and waits for your sign-off; a next "
                 "step belongs to the next goal")
-        rows.append({"ts": now(), "text": text})
+        row = {"ts": now(), "text": text}
+        if kinds:
+            row["kind"] = kinds[0]
+        if usd:
+            row["usd"] = usd
+        rows.append(row)
         queue_write(rows)
-        event("next_queued", detail=text[:300], by="user")
+        event("next_queued", detail=text[:300] + queue_tag(row), by="user")
     print("the next experiment(s), in order, before the Strategist chooses "
           "again:" if rows else "nothing queued: the Strategist chooses "
                                 "the next experiment")
     for n, r in enumerate(rows, 1):
-        print(f"  {n}. {r['text']}")
+        print(f"  {n}. {r['text']}{queue_tag(r)}")
 
 
 def phase_view() -> None:

@@ -270,7 +270,7 @@ class TestTrialBilling(TrialCase):
         text = loop.write_journal(cfg, st).read_text()
         for line in ("- gpu-hours: 2.50 / 20",
                      "- contract review: 3 round(s) bought, 2 of them "
-                     "re-reviews after a REVISE (cap 6)",
+                     "re-reviews after a REVISE",
                      "- trial checks: 4 poll(s) · 1 kill(s) on stall or "
                      "kill_on", "## Trials",
                      "83 min wall, exit 0, Deadline 20 min", "## Sign-off"):

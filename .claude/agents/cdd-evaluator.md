@@ -63,14 +63,11 @@ Then per ticket:
 - **Earnable?** Every number a criterion, tolerance, routing rule or
   premise depends on names its `probe:` (command + raw output) in the
   Contract or `Findings.md`, and the probe earns the bar: same model
-  and request, or a true `by construction`. Otherwise one line —
-  `CRITERIA CONCERN: …`. A flag or ratio must read FAIL on an EMPTY set:
+  and request, or a true `by construction`; otherwise a K1 blocker.
+  A flag or ratio must read FAIL on an EMPTY set:
   its Spec names the denominator and requires it ≥ 1.
 - **Open assumptions.** A Plan.md Assumption the contract cannot settle
-  gets `OPEN ASSUMPTION: <n> — <what is undecided>`. There is no human
-  at the gate: a `CRITERIA CONCERN:` or `OPEN ASSUMPTION:` line ENDS the
-  experiment, and the close-out files it so the next one is written
-  around it.
+  is a blocker under the check it breaks, or `carry`.
 - **Wired?** Every field, key or path a Spec READS exists where it is
   read from — the one check you **execute**: one command per
   criterion listing what is actually there, pasted, containing the
@@ -89,6 +86,10 @@ names what goes wrong if the plan runs as written; the rest is
 `carry` advice. Round 2 reviews the change and
 the open blockers only. `verdict.json`: `OK` or `REVISE`; missing or
 unparseable is REVISE.
+
+The owner's **change** or **run** (`"kind"` in `Experiment.md`) has no
+Mode 1: its one audit is the closing one, as the prompt says — a
+change against the owner's words, a run for provenance, never quality.
 
 ## Mode 2 — Evaluation (after a trial/tickets)
 

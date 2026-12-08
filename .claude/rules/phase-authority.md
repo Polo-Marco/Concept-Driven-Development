@@ -33,7 +33,8 @@ to ALL sessions** (user- or driver-owned; hook-enforced).
 `Design.md` is the user's decided design: `[init]` and `[discuss]`
 write it with them, and no session of a loop does.
 `Experiment.md` and `strategy.json` are the **Strategist's** — the only
-files it may write, before the contract review freezes them.
+files it may write, before the contract review freezes them (the driver
+writes `Experiment.md` for the owner's change or run).
 `verdict.json` is Evaluator-writable only. `.claude/**` and `.git/**` — the hook, the
 driver, settings, git hooks — are read-only to ALL sessions. In loop
 mode git commits are DRIVER-only, and so is `journal/`: no session

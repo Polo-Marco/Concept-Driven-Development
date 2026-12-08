@@ -254,9 +254,21 @@ Relay `start`'s output, then stay available:
 - `pause-after "Phase N, Step M"` → stops cleanly after that ticket's
   commit; `start` resumes. Never kill the driver as a pause.
 - **The user knows what should come next** → `python3
-  .claude/driver/loop.py next "<the next experiment, in their words>"`.
-  The Strategist writes its contract and chooses nothing; with nothing
-  queued it chooses as before. Not `findings add`: that is for a fact.
+  .claude/driver/loop.py next "<in their words>"`, by what it is:
+  - a QUESTION (the answer is not known): plain `next`. The Strategist
+    writes its contract and chooses nothing.
+  - a CHANGE they have decided (a stage added, a rule set, a screen
+    changed): `next --change`. No Strategist and no contract review:
+    the Planner plans their words, the deterministic gate reads the
+    plan, one closing audit holds the diff against what they said.
+    Put the decision in `Design.md` first when it is design.
+  - a RUN of the system as it is, on what they name: `next --run`. It
+    changes no tracked file; its close-out names the outputs to open
+    first. Whether they are good is the user's to judge.
+  `--usd=N` caps a change or a run; without it, what the goal has
+  left. With nothing queued the Strategist chooses as before. Not
+  `findings add`: that is for a fact. A change small enough to watch
+  being made is `[pair]`, not this.
 - **The running experiment is no longer wanted** → `python3
   .claude/driver/loop.py end-experiment "<why>"`: it ends at the next
   safe point (a running trial within a minute) and is closed out.

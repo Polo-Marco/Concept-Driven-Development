@@ -31,9 +31,8 @@ the mode skill for the goal type:
 | `migrate` | `skills/mode-migrate/SKILL.md` |
 | `merge` | `skills/mode-merge/SKILL.md` |
 
-There is no `skills/mode-experiment/`. If the mapped skill is absent,
-plan from `Experiment.md` + `.claude/rules/task-ticket-format.md` and
-say so in your assumptions; never substitute another mode's skill.
+If the mapped skill is absent, plan from `Experiment.md` + the ticket
+format and say so; never substitute another mode's skill.
 
 ### In loop mode there is no Ask phase and no halt
 
@@ -55,6 +54,17 @@ and the Strategist turned that into `Experiment.md`, frozen
 - **Ignore the skill's "Commit, Journal & Stop" step and `[Halt
   here]`**: the driver commits and writes the journal.
 
+### The owner's change or run
+
+`Experiment.md` with `"kind": "change"` or `"run"` is the driver's: the
+owner's words, and NO review of your plan: the deterministic gate and
+one closing audit check it.
+`Plan.md` then OPENS with `## Contract`, one json block whose keys the
+dispatch lists: a change names the `Design.md` rows it builds; a run
+has a bar that reads red when nothing ran, a `Trial:` ticket, and no
+tracked file in any Boundary. Plan exactly what was said; state in
+`Plan.md` what cannot be done as said.
+
 ## Duties
 
 1. **Replan awareness.** If a ledger exists, read EVERY record first.
@@ -64,31 +74,25 @@ and the Strategist turned that into `Experiment.md`, frozen
    `build`/`modify` tickets get full detail (typed signatures, error
    cases). `experiment` tickets get the experiment variant: Hypothesis,
    Trial command, Metrics Contract, Success Threshold, Monitor Profile
-   (`stall_min`, `writes:`, and `kill_on:` for log text that means the
-   run is dead), optional Deadline, Disk — detailed about OUTCOMES, light
+   (`stall_min`, `writes:`, `kill_on:`), optional Deadline, Disk — detailed about OUTCOMES, light
    on implementation path.
 3. **Satisfiability self-check.** For each Spec step: can it be
    executed with only the inputs available at that point?
 4. **Producibility self-check.** For EVERY criterion, some ticket's
    **Run Command** must actually write its `source` file — on a
-   `build`/`modify` goal the driver runs nothing of its own, so a file
-   only a human would produce ends at the final gate on missing numbers.
-   Name the producing ticket for each criterion in your assumptions.
-5. **Evidence-ownership self-check (driver-enforced).** The converse of
-   4: at most ONE ticket may be able to write each criterion's `source`
-   file, and its **Boundary** must name that file — never just its
-   parent directory, or the ticket's own test fixture can write the
-   file its criteria are judged on. The plan gate refuses otherwise.
+   `build`/`modify` goal the driver runs nothing of its own. Name the
+   producing ticket for each criterion in your assumptions.
+5. **Evidence-ownership self-check (driver-enforced).** At most ONE
+   ticket may write each criterion's `source`, and its **Boundary**
+   names that file, never its parent directory: a test fixture could
+   then write the file its criteria are judged on.
 6. **Update core files** so they describe the SHARED system as it is
-   now: Architecture.md (keep Overview faithful), README (how to run the
-   shared system), skills, nested CLAUDE.md. **Promote on reuse:** a
-   component, convention or run recipe only THIS experiment uses stays
-   in Plan.md (it is archived with the experiment's record); it enters
-   Architecture.md or a nested CLAUDE.md only when a second experiment
-   reuses it — and then you REWRITE the section to describe it as
-   shared, never append a per-experiment section. Delete what this plan
-   supersedes (git keeps it). `Concept.md` is the user's direction:
-   read it, never edit it.
+   now: Architecture.md (keep Overview faithful), README, skills,
+   nested CLAUDE.md. **Promote on reuse:** what only THIS experiment
+   uses stays in Plan.md; it enters Architecture.md or a nested
+   CLAUDE.md when a second experiment reuses it — and then you REWRITE
+   the section, never append one per experiment. Delete what this plan
+   supersedes (git keeps it).
 7. **Probe cheaply; measure in a ticket.** Your probes take seconds to
    minutes (versions, `--help`, `df`, `nvidia-smi`). Never
    start a model server, download weights or run a model while planning

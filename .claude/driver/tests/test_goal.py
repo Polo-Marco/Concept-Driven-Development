@@ -407,33 +407,6 @@ class TestEndings(GoalWorld):
         self.assertEqual(gs["decision"], "impossible")
         self.assertEqual(len(gs["experiments"]), 1)
 
-    def test_a_criteria_concern_ends_the_experiment_and_is_filed(self):
-        self.goal["budgets"]["max_experiments"] = 1
-        loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
-
-        def concern(st, prompt):
-            (self.tmp / "Evaluation.md").write_text(
-                "CRITERIA CONCERN: acc bar has no probe\n")
-            loop.VERDICT.write_text(json.dumps({"verdict": "OK"}))
-            return "done"
-
-        def closeout(st, prompt):
-            loop.VERDICT.write_text(json.dumps(
-                {"verdict": "CLOSED", "summary": "ended on a concern",
-                 "findings": {"add": [{"section": "open", "text":
-                                       "probe acc before a bar"}],
-                              "answer": {"id": "U1", "status": "unanswered",
-                                         "how": "the contract was wrong"}}}))
-            return "done"
-        self.script["evaluator"] = [concern, closeout]
-        gs = self.run_goal()
-        self.assertEqual(gs["experiments"][0]["outcome"], "ended")
-        self.assertIn("CRITERIA CONCERN", gs["experiments"][0]["reason"])
-        self.assertNotIn("generator", [r for r, _ in self.prompts])
-        f = loop.findings_read()
-        self.assertIn("probe acc before a bar", " ".join(t for _, t in f["open"]))
-        self.assertIn("unanswered", dict(f["open"])["U1"])
-
     def test_a_machine_that_cannot_continue_alerts_and_resumes(self):
         def outage(st, prompt):
             loop.event("network_wait_exhausted", detail="DNS gone 120 min")
@@ -540,7 +513,7 @@ class TestFindings(DriverCase):
 
 class TestOutcome(DriverCase):
     """classify(): an experiment's outcome from what its run emitted;
-    auto_gate(): a gate clears itself only on an OK with no concern."""
+    auto_gate(): what could stop a plan stopped it before the gate."""
 
     def test_classify(self):
         for st, ev, want in (
@@ -564,12 +537,18 @@ class TestOutcome(DriverCase):
         self.assertEqual(loop.classify({"phase": "done"}, n)[0], "done")
 
     def test_auto_gate(self):
-        self.assertTrue(loop.auto_gate({"contract": "OK after 0"}, "plan"))
-        self.assertFalse(loop.auto_gate({"contract": "NOT completed"}, "plan"))
-        (self.tmp / "Evaluation.md").write_text("OPEN ASSUMPTION: 2 — x\n")
-        self.assertFalse(loop.auto_gate({"contract": "OK"}, "replan"))
-        esc = [e for e in self.events() if e["event"] == "escalate"]
-        self.assertEqual(esc[-1]["escalation"], "defect")
+        # preview.13: a `CRITERIA CONCERN:` line is no second way to
+        # block; a blocker names its check, or it is carry
+        (self.tmp / "Evaluation.md").write_text(
+            "CRITERIA CONCERN: acc bar has no probe\n"
+            "OPEN ASSUMPTION: 2 — x\n")
+        for review in ("OK after 0", "cleared with 1 open blocker(s) "
+                       "carried (B1 K2)", "no review -- the owner's change"):
+            loop.auto_gate({"contract": review}, "plan")
+        evs = self.events()
+        self.assertNotIn("escalate", [e["event"] for e in evs])
+        self.assertEqual([e["gate"] for e in evs
+                          if e["event"] == "approved"], ["plan"] * 3)
 
 
 class TestGoalMachinery(GoalWorld):
@@ -1015,20 +994,6 @@ class TestPanelRun(DriverCase):
         self.assertFalse(any(c.exists() for _m, c, _p in seen))
         log = (self.tmp / loop.PANEL_LOG).read_text().splitlines()
         self.assertTrue(json.loads(log[-1])["split"])
-
-    def test_a_minority_gate_concern_is_advice(self):
-        def ev(m):
-            return ("- CRITERIA CONCERN: the bar is weak\n"
-                    if m == self.PANEL[0] else "fine\n")
-        def fake(st, role, prompt, *a, panel_model="", cwd=None, **k):
-            (Path(cwd) / "verdict.json").write_text('{"verdict": "OK"}')
-            (Path(cwd) / "Evaluation.md").write_text(ev(panel_model))
-            return ""
-        loop.claude = fake
-        loop.evaluator_verdict({"spent_usd": 0.0}, "Mode 1", point="contract")
-        self.assertEqual(loop.gate_concerns(), [])
-        self.assertIn("advisory, minority",
-                      (self.tmp / "Evaluation.md").read_text())
 
     def test_no_panel_point_or_no_panel_is_the_single_evaluator(self):
         calls = []

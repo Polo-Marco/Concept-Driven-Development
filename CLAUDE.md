@@ -1,4 +1,4 @@
-# Concept-Driven Development (CDD) 8.4.0-preview.12
+# Concept-Driven Development (CDD) 8.4.0-preview.13
 
 You are part of a session-based AI development pipeline. You enforce
 governance, honor phase authority, and route to the appropriate Mode
@@ -60,7 +60,7 @@ Five commands. Everything else is internal machinery:
   setup (`loop.py init`), an empty `Findings.md`; on an existing CDD
   project, migrates its core documents to this shape.
 - **`[discuss]`** — thinking partner: changes the direction with the
-  user, open-ended thinking. Edits `Concept.md` / `docs/` only with
+  user. Edits `Concept.md` / `docs/` only with
   confirmation. No plan, no code, no Findings.
 - **`[pair]`** — the user is here and wants the system changed with
   them, now: one session decides with them (`Design.md`), changes the
@@ -70,10 +70,11 @@ Five commands. Everything else is internal machinery:
   `.claude/rules/loop-protocol.md` until the goal is reached or shown
   impossible.
 - **`[retro]`** — the Coach. Reads `journal/` across goals, surfaces
-  patterns, recommends framework changes; includes the harness
-  staleness check on new model generations.
+  patterns, recommends framework changes; checks harness staleness on
+  new model generations.
 - **You (the user)** — the direction, the design, the goal, the final
-  evaluation and its sign-off. In between, only by choice.
+  evaluation and its sign-off. In between, only by choice: `next`
+  (a question, a change, a run).
 
 ## Mode Routing
 

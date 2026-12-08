@@ -96,7 +96,8 @@ adjudication (Mode 3); the output gate, retry cap and no-op backstop;
 the driver's trial checks (stall clock, `kill_on:`); the Deadline
 arithmetic; the PreToolUse hook (denials: true positives vs false; the
 logged shell writes in `logs/bash-writes.log`: any that should have
-been denied?); the self-clearing gates (what a CRITERIA CONCERN ended);
+been denied?); the owner's units (changes and runs: what the closing audit found that
+a review would have);
 the Strategist (experiments chosen, how many answered their unknown,
 how many repeated a Ruled out entry); the declarations (confirmed vs
 rejected); the budgets (what tripped, what was raised). For each role: model, effort, sessions, spend, and the
@@ -123,8 +124,8 @@ layer:
 - A recurring skill mismatch → revise the relevant bespoke skill /
   nested `CLAUDE.md`.
 - A recurring planning gap → adjust the mode skill's Ask/Spec steps.
-- A personal-habit pattern → coach the user directly (e.g. "gates that
-  carried a CRITERIA CONCERN were approved without its disposition").
+- A personal-habit pattern → coach the user directly (e.g. "decisions
+  reached the loop as Findings entries, not as `next --change`").
 
 Respect Simplicity First: prefer one sharp rule change over a new
 subsystem.

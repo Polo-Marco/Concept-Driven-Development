@@ -110,10 +110,22 @@ def status_html(d: dict) -> str:
            f"end to end</a> " if ex.get("page") else "")
         + f'<span class="mut">{e(ex.get("detail", ""))}</span></p></section>')
 
+    def showed(x):          # preview.13: a run names what to open first
+        return e(x.get("summary") or x.get("reason") or "") + "".join(
+            f'<br><span class="mut">open first:</span> '
+            f'<a href="../{e(i.get("path"))}">{e(i.get("path"))}</a> '
+            f'<span class="mut">{e(i.get("why"))}</span>'
+            for i in x.get("inspect") or [])
+
+    def whose(x):
+        return ("yours" if x.get("kind") in ("change", "run")
+                or x.get("from_owner") else "")
+
     out.append("<section><h2>Experiments</h2>" + table(
         ["#", "Experiment", "Outcome", "What it showed"],
-        [[e(x.get("n")), e(x.get("title")), e(x.get("outcome")),
-          e(x.get("summary") or x.get("reason") or "")]
+        [[e(x.get("n")), e(x.get("title"))
+          + (" " + pill("off", whose(x)) if whose(x) else ""),
+          e(x.get("outcome")), showed(x)]
          for x in d.get("experiments") or []]) + "</section>")
 
     f = d.get("findings") or {}

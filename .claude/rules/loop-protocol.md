@@ -9,19 +9,16 @@ incident: `docs/loop-orchestration-design.md` §17 (framework repo).
 ## Where the human is
 
 At the **front** — `[init]` sets the direction (`Concept.md`), the
-`[loop]` Ask phase writes the goal with the user (`Goal.md`), and
-settles whatever only they can judge — and at the **end**, the final
+`[loop]` Ask phase writes the goal with the user (`Goal.md`) — and at the **end**, the final
 evaluation. In between only when the direction is wrong: a confirmed
 `redirect` stops the goal until the user changes `Goal.md`. They may
-also come in by choice: `next` sets the next experiment,
-`end-experiment` ends the running one, `stop` then `[pair]` changes
-the tree. No gate waits for a person — unless `Goal.md`
-asks for one (`"human_gate": "first-plan"`: the first experiment's plan
-waits for `approve` / `reject`), because a constraint protects
-something no close-out can undo. The other exception is a
-machine that cannot continue (a dead host, a lapsed login, a full disk,
-an outage past its wait): the driver alerts and stops; `start` resumes
-where it stopped.
+also come in by choice: `next` sets the next unit, `end-experiment`
+ends the running one, `stop` then `[pair]` changes the tree. No gate
+waits for a person — unless `Goal.md` asks for one (`"human_gate":
+"first-plan"`: the first plan waits for `approve` / `reject`). The
+other exception is a machine that cannot continue (a dead host, a
+lapsed login, a full disk, a long outage): the driver alerts
+and stops; `start` resumes.
 
 ## Control principles
 
@@ -97,9 +94,7 @@ Goal.md (frozen) + Findings.md
     pre-registered)  — or strategy.json "reached" | "impossible" |
     "redirect" → Evaluator CONFIRM ends (or, redirect, pauses) the goal
   → per experiment: Planner → Evaluator contract review (OK|REVISE)
-      → gate clears itself on OK with no CRITERIA CONCERN /
-        OPEN ASSUMPTION — otherwise the experiment ENDS
-      → `plan(loop):` commit
+      → the gate clears itself → `plan(loop):` commit
       → per ticket: Generator (bearings + smoke → TDD) → Trial
         → output gate + check_criteria() + regression guard
         → Evaluator → verdict.json
@@ -116,19 +111,24 @@ Goal.md (frozen) + Findings.md
 
 An experiment ends **done** (criteria met, audit PASS), **answered**
 (an outcome its contract pre-registered: `escalation_kind: result`),
-or **ended** (a defect, a refused gate, its budget). All three are
-closed out and the chain goes on. Only **machine** (infrastructure)
-stops the driver.
+or **ended** (a defect, its budget, the owner). All three are closed
+out and the chain goes on. Only **machine** stops the driver.
+
+**Three kinds of unit.** The above is a **question**. The owner's
+**change** (what the system should do) and **run** (the system as it
+is, on what they name) come only from `next --change | --run` and skip the
+Strategist and the contract review: the driver writes `Experiment.md`
+from their words, `Plan.md` opens with the `## Contract` block, the
+deterministic gate reads it, one closing audit follows. A run changes no tracked file; its close-out
+names what to open first.
 
 ## What the driver guarantees
 
-- **Contract review**: one full round, then one of the change, while
-  the plan phase spent under half of `max_usd`. It blocks only on a
-  check it names (K1–K5) with its consequence; the rest is carried. A
-  deterministic refusal costs no round. After round two an open K3
-  (irreversible or forbidden spend) ends the experiment; any other
-  blocker rides as carry. Re-reviews count toward
-  `budgets.max_review_rounds`.
+- **Contract review**: one full round, then one of the change. It
+  blocks only on a check it names (K1–K5) with its consequence; the
+  rest is carried. A deterministic refusal costs no round. After round
+  two an open K3 (irreversible or forbidden spend) ends the
+  experiment; any other blocker rides as carry.
 - **A retry carries WHY**: the last rejecting verdict.
 - **Output gate**: before any audit, every **Output:** path exists, a
   ticket with a Run Command left a log written during this dispatch, a
@@ -140,8 +140,8 @@ stops the driver.
   precedes a Trial ticket or says `Audit: required`; the others wait
   for that audit, which covers them (`per-iteration`: every ticket;
   `final-pass`: none between). A per-ticket audit is skipped for
-  `Audit: deferred` and for a Trial ticket whose Generator changed
-  nothing; it uses `models.evaluator_audit` when named. An audit leaves
+  `Audit: deferred`, a Trial ticket whose Generator changed nothing,
+  and a run; it uses `models.evaluator_audit` when named. An audit leaves
   no trace: files it changed besides `Evaluation.md`/`verdict.json` are
   restored.
 - **A panel of evaluators** (`models.panel` in `Goal.md` or
@@ -152,8 +152,7 @@ stops the driver.
   in its own snapshot of the tree, in parallel. The driver combines:
   a review or a first green is blocked only by a `blockers` entry whose
   evidence it reproduces (a quote in a file, a command whose output
-  contains `expect`); an unbacked concern is carried as advice, and a
-  gate concern counts only when most members raised one. A declaration
+  contains `expect`); an unbacked concern is carried as advice. A declaration
   goes by majority (a tie rejects). The conclusion shows every member's
   audit. One usable verdict decides alone, disclosed.
 - **Carry**: `carry` lines reach every later dispatch until a verdict
@@ -170,19 +169,18 @@ stops the driver.
   own clock — `stall` is `now − max(mtime(log), mtime(writes:))` against
   `stall_min` (none, no stall kill) — and on a `kill_on:` string of the
   Monitor Profile appearing in the log tail; a kill is a crash-class
-  RETRY. `Deadline:` is optional; it sizes the poll and warns once at
-  1.5×, never kills.
+  RETRY. `Deadline:` only sizes the poll and warns at 1.5×.
 - **Budgets**: an experiment's are clamped to what the goal has left;
   the goal's (`max_usd`, `max_experiments`, optional `max_gpu_hours`)
   end the chain — with money left, the Strategist first gets one last
-  word: a declaration only, reviewed like any other. The final
+  word, a declaration. The final
   evaluation may pass `max_usd` by 10%. Goal budgets hot-reload from
   `Goal.md`. `max_wall_hours` meters driver runtime, not the calendar.
 - **The owner's pages**: at each close-out the driver runs
   `scripts/example.sh` (one input end to end, writing
   `views/example.html`) and rewrites `views/status.html`: `Design.md`'s
-  rows and which a close-out showed built, the experiments, Findings.
-  A missing or failing example is told to the next Strategist.
+  rows and which are built, the experiments, Findings. A missing or
+  failing example is told to the next Strategist.
 
 ## User commands
 
@@ -196,7 +194,7 @@ python3 .claude/driver/loop.py status
 python3 .claude/driver/loop.py findings       # what is new since the last sign-off
 python3 .claude/driver/loop.py view           # the owner's pages, now
 python3 .claude/driver/loop.py pair start | pair end "<what was decided>"
-python3 .claude/driver/loop.py next "<the next experiment>"
+python3 .claude/driver/loop.py next [--change | --run] [--usd=N] "<what>"
 python3 .claude/driver/loop.py end-experiment "<why>"
 python3 .claude/driver/loop.py pause-after "Phase N, Step M"  # after it PASSES; start resumes
 python3 .claude/driver/loop.py note "<what you changed and why>"
@@ -214,8 +212,7 @@ python3 .claude/driver/loop.py signoff accept|caveats|reject "<your words>"
   (`--no-push`: you watch `status`).
 - `signoff` writes your words into the final evaluation, archives
   `Goal.md`, commits, and prints the merge.
-- `pair start` / `pair end`: `skills/mode-pair/SKILL.md`. No driver
-  starts meanwhile.
+- `pair start` / `pair end`: `skills/mode-pair/SKILL.md`.
 
 **Push:** `.claude/driver/notify.sh` (see the `.example`) receives
 every event; a person reads `experiment_done`, `goal_finished`,
@@ -226,18 +223,16 @@ every event; a person reads `experiment_done`, `goal_finished`,
 | File | Writer | Reader |
 |---|---|---|
 | `Goal.md` (`## Contract`) | the user, in the Ask phase; frozen | driver, all roles |
-| `Experiment.md` (`## Contract`) | Strategist; frozen after review | driver, all roles |
+| `Experiment.md` (`## Contract`) | Strategist (the driver, for a change or run); frozen after its gate | driver, all roles |
 | `strategy.json` | Strategist | driver, Evaluator (Mode 5) |
 | `Findings.md` | driver only (from the close-out draft) | every role, the Ask phase |
 | `Design.md` | the user (`[init]`, `[discuss]`) | every role; `design_problems()` |
 | `verdict.json` | Evaluator | driver |
 | `ledger.jsonl`, `*-state.json`, `events.jsonl` | driver only | Planner (REPLAN memory), resume, status, push |
 
-The ledger is the experiment's memory, `Findings.md` the goal's.
-
 ## Scope guards
 
-- One goal per worktree, its experiments run one at a time;
-  merge conflicts are the user's — no auto-resolution.
+- One goal per worktree, its experiments one at a time; merge
+  conflicts are the user's.
 - Five user commands (`[init]`, `[discuss]`, `[pair]`, `[loop]`,
   `[retro]`). A sixth must be demanded by a retro, not anticipated.

@@ -376,7 +376,13 @@ class TestContractReview(DriverCase):
         self.assertIn("open review blocker K2: Step 2 reads a file",
                       " | ".join(i["line"] for i in st["carry"]))
         self.assertIn("contract_open", [e["event"] for e in self.events()])
+        # preview.13: and the gate lets it through. It used to end the
+        # experiment on any review that had not said OK.
+        loop.auto_gate(st, "plan")
         self.assertNotIn("escalate", [e["event"] for e in self.events()])
+        self.assertIn("cleared with 1 open blocker",
+                      [e for e in self.events()
+                       if e["event"] == "approved"][0]["detail"])
 
     def test_what_a_replan_cannot_put_back_still_ends_it(self):
         st, _ = self.prompts(("SPEND", {"verdict": "REVISE",
@@ -435,24 +441,14 @@ class TestContractReview(DriverCase):
                       [e for e in self.events()
                        if e["event"] == "escalate"][0]["detail"])
 
-    # ---- money: half of max_usd before the gate ------------------------
+    # ---- money: the caps, and nothing else, stop a round ---------------
 
-    def test_rounds_stop_once_the_pregate_share_is_gone(self):
+    def test_round_two_is_bought_whatever_round_one_cost(self):
+        # preview.13: PREGATE_SHARE is gone. With two rounds at most, a
+        # share of the budget only decided WHICH plan ran unreviewed.
         calls, st = [], {}
-        loop.claude = self.reviewer(calls, ("REVISE",), usd=3.0)
+        loop.claude = self.reviewer(calls, ("REVISE", "OK"), usd=3.0)
         loop.phase_contract_review(self.write_goal(), st)   # cap $10
-        self.assertEqual(st["phase"], "gate")
-        self.assertEqual(calls, ["evaluator", "planner"])
-        self.assertIn("contract_review_halted",
-                      [e["event"] for e in self.events()])
-        self.assertIn("NOT completed", st["contract"])
-
-    def test_the_share_counts_this_plan_phase_only(self):
-        # preview.8: a replan after $6 of $10 went on execution still
-        # gets its revision reviewed (847 experiment toy)
-        calls, st = [], {"spent_usd": 6.0, "plan_phase_usd": 6.0}
-        loop.claude = self.reviewer(calls, ("REVISE", "OK"), usd=1.0)
-        loop.phase_contract_review(self.write_goal(), st)
         self.assertEqual(calls, ["evaluator", "planner", "evaluator"])
         self.assertIn("OK", st["contract"])
 
@@ -475,20 +471,7 @@ class TestContractReview(DriverCase):
                             "contract review" in e.get("detail", "")
                             for e in self.events()))
 
-    # ---- rounds: max_review_rounds across replans ----------------------
-
-    def test_the_cap_counts_across_replans_and_lists_the_rounds(self):
-        (self.tmp / "Plan.md").write_text(PLAN)
-        loop.claude = lambda *a, **k: ""            # no verdict -> REVISE
-        st = {"review_rounds": loop.MAX_REVIEW_ROUNDS, "replans": 1,
-              "review_log": ["replan #0 revision 1: REVISE"]}
-        with self.assertRaises(SystemExit):
-            loop.phase_contract_review(self.write_goal(type="build"), st)
-        esc = [e for e in self.events() if e["event"] == "escalate"]
-        self.assertIn("max_review_rounds", esc[0]["detail"])
-        self.assertIn("replan #0 revision 1: REVISE", esc[0]["detail"])
-        self.assertIn("first review, uncounted", esc[0]["detail"])
-        self.assertEqual(st["review_rounds"], loop.MAX_REVIEW_ROUNDS)
+    # ---- rounds: the record counts re-reviews ---------------------------
 
     def test_only_re_reviews_count(self):
         (self.tmp / "Plan.md").write_text(PLAN)
@@ -498,26 +481,6 @@ class TestContractReview(DriverCase):
             loop.phase_contract_review(self.write_goal(type="build"), st)
         self.assertEqual(st["review_rounds"], loop.MAX_REVISIONS)
         self.assertEqual(len(st["review_log"]), loop.MAX_REVISIONS + 1)
-
-    def test_a_first_review_at_the_cap_is_still_bought(self):
-        (self.tmp / "Plan.md").write_text(PLAN)
-        calls = []
-        loop.claude = lambda _st, role, *a, **k: (calls.append(role) or "")
-        st = {"review_rounds": loop.MAX_REVIEW_ROUNDS, "replans": 1}
-        with self.assertRaises(SystemExit):
-            loop.phase_contract_review(self.write_goal(type="build"), st)
-        self.assertEqual(set(calls), {"evaluator"})
-
-    def test_the_cap_is_a_budget(self):
-        (self.tmp / "Plan.md").write_text(PLAN)
-        loop.claude = lambda *a, **k: ""
-        cfg = self.write_goal(type="build",
-                              budgets={"max_usd": 10, "max_iterations": 8,
-                                       "max_review_rounds": 20})
-        st = {"review_rounds": 7}
-        with self.assertRaises(SystemExit):
-            loop.phase_contract_review(cfg, st)
-        self.assertEqual(st["review_rounds"], 8)      # 1 re-review
 
     # ---- resume: a review already bought is not bought again -----------
 

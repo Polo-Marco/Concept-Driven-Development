@@ -716,8 +716,7 @@ class TestStatus(DriverCase):
         self.assertIn("NO Plan.md", planned[-1]["detail"])
 
     def test_the_approval_event_names_its_gate(self):
-        self.assertTrue(loop.auto_gate({"contract": "OK after 0 "
-                                                    "revision(s)"}, "plan"))
+        loop.auto_gate({"contract": "OK after 0 revision(s)"}, "plan")
         approved = [e for e in self.events() if e["event"] == "approved"]
         self.assertEqual(len(approved), 1)
         self.assertIn("plan", approved[0].get("detail", ""))

@@ -2198,3 +2198,62 @@ owner's step that skips the Strategist and the contract), and the
 deletion list.
 
 365 → 382 tests.
+
+### 8.4.0-preview.13 — units of three kinds, and the deletion list
+
+Mark's five decisions of 2026-12-08 ("都照你建議"): a change and a run
+live inside a goal (budgets and forbid lists are there); only the
+owner starts one; a change has no contract review; a run's Trial
+ticket is still the Planner's; the labelling screen is the project's
+own component, not the framework's.
+
+1. **`loop.py next --change | --run [--usd=N] "<what>"`.** A queue row
+   carries its kind. For one, `phase_strategize()` buys no Strategist:
+   `write_owner_unit()` writes `Experiment.md` from the owner's words
+   (`"kind"`, type `modify` / `experiment`, no criteria, a budget of
+   `--usd` or what the goal has left, one replan).
+2. **The contract is in `Plan.md`.** The plan opens with a `## Contract`
+   json block (`PLAN_KEYS`: criteria, preflight, evaluation_cadence,
+   monitor, design); `budgets`, `models` and the owner's words are not
+   the plan's to set. `phase_owner_gate()` reads it, holds the plan to
+   its kind, and `compile_unit()` writes it into `Experiment.md`, which
+   the rest of the engine reads unchanged. No review is bought; a
+   refusal goes back to the Planner as any deterministic refusal does
+   (`gate_fixes()`, shared with the contract review).
+3. **What the gate holds a change to**: `design` names rows of
+   `Design.md` that exist and are not `deferred`; criteria are optional
+   (a change with none is done on its tickets and its closing audit),
+   and when present cannot all be recorders. Whether the diff
+   CONTRADICTS a decided row is not rule-bound: the closing audit
+   reads for it.
+4. **What the gate holds a run to**: a bar that reads red when nothing
+   ran; a ticket with a `Trial:`; no Boundary entry that reaches a
+   git-tracked file (the message says `next --change`); each source a
+   new path. Its tickets are not audited one by one — first green
+   included — because nothing is built on them.
+5. **The closing audit** (`final_prompt()`): a change's whole diff since
+   the unit began (`st["base"]`) against the owner's words, by
+   executing; a run's provenance, never its quality.
+6. **The close-out** asks an owner's unit for facts, not for an answer,
+   and a run for up to five outputs to open first (`inspect`: the ones
+   most likely wrong), kept when they are on disk and shown in
+   `status`, on the status page and in the digest.
+7. `status`, the page and the final evaluation's chain say whose a
+   unit was (`unit_label()`), which also closes the preview.12 gap: an
+   owner-set question was marked only in its "why".
+
+**The deletion list**, and a defect it uncovered:
+
+- `auto_gate()` ended an experiment on any review that had not said
+  OK. preview.11's "an open blocker rides as carry and the experiment
+  runs" therefore ended at the gate; its test stopped at
+  `phase_contract_review()` and no toy reached round two. The gate now
+  only records that it cleared.
+- `CRITERIA CONCERN:` / `OPEN ASSUMPTION:` lines are gone: a second way
+  to end an experiment outside K1–K5, which no round could clear. Such
+  a defect is a blocker under its check, or carry.
+- `PREGATE_SHARE` and `budgets.max_review_rounds` are gone: with two
+  rounds per plan phase they could only decide which plan ran with one
+  review instead of two.
+
+383 → 391 tests (six removed with what they tested, fourteen added).
