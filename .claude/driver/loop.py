@@ -2866,6 +2866,11 @@ def write_views(g: dict, gs: dict, run: bool = True) -> dict:
             "status": "skipped", "detail": "not run by this command"})
     out = ROOT / STATUS_VIEW
     out.parent.mkdir(exist_ok=True)
+    # `loop.py view` also runs where no driver has ensured .gitignore
+    # (the primary tree): the directory ignores itself.
+    ignore = out.parent / ".gitignore"
+    if not ignore.exists():
+        ignore.write_text("*\n")
     out.write_text(views.status_html(status_view_data(g, gs, ex)))
     return ex
 

@@ -143,6 +143,7 @@ class TestExample(DriverCase):
         page = (self.tmp / "views" / "status.html").read_text()
         self.assertIn("No Design.md here", page)
         self.assertIn('href="example.html"', page)
+        self.assertEqual((self.tmp / "views" / ".gitignore").read_text(), "*\n")
 
     def test_the_pages_are_not_history(self):
         self.assertIn("/views/", loop.DRIVER_IGNORED)
