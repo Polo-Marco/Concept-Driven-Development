@@ -390,6 +390,38 @@ class TestKill(TrialCase):
                                             monitor={"interval_min": 1})))
         self.assertTrue(self.gone(int(pid_file.read_text())))
 
+    def test_the_owner_ending_the_experiment_stops_its_trial(self):
+        # preview.12: `loop.py end-experiment` during a trial
+        pidfile = self.tmp / "trial.pid"
+        real_time, case = self._real_time, self
+
+        class Clock(FakeClock):
+            def sleep(self, _sec):
+                for _ in range(300):
+                    if pidfile.exists() and pidfile.read_text().strip():
+                        break
+                    real_time.sleep(0.01)
+                loop.APPROVALS.mkdir(exist_ok=True)
+                loop.end_flag().write_text("the roster changed\n")
+                self.t += self.step
+        loop.time = Clock(step=60)
+        try:
+            with self.assertRaises(SystemExit):
+                loop.run_trial("T", f"**Trial:** echo $$ > {pidfile}; "
+                               f"sleep 30\n**Monitor Profile:** none",
+                               {"iteration": 1},
+                               self.write_goal(monitor={"interval_min": 1}))
+            self.assertTrue(self.gone(int(pidfile.read_text())))
+            esc = [e for e in self.events() if e["event"] == "escalate"]
+            self.assertEqual(esc[-1]["detail"],
+                             "ended by the owner: the roster changed")
+        finally:
+            if pidfile.exists() and pidfile.read_text().strip():
+                try:
+                    os.killpg(int(pidfile.read_text()), 9)
+                except (ProcessLookupError, PermissionError):
+                    pass
+
     def test_an_exception_while_polling_still_kills_the_trial(self):
         pidfile = self.tmp / "trial.pid"
 

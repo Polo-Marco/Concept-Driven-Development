@@ -408,12 +408,55 @@ def contract_error(path: Path) -> str:
         f"{path.name}: the Contract block must be a JSON object"
 
 
+# preview.12: twaiOcrV2's g2-e14 contract had 112 criteria, 106 of them
+# `>= 0` -- values the experiment only reports. Each was a line every
+# reviewer read, a line of `status` and an event per check (8,534
+# `criterion` events in one goal). One criterion now carries them all:
+# `{"reports": ["a", "b"], "source": "<file>"}`, green when the file
+# holds every one as a number. Read as `values_not_reported == 0`, so
+# every function that takes a criterion takes this one.
+REPORTS = "values_not_reported"
+MAX_CRITERIA = 12        # bars per experiment; a reports criterion is free
+MAX_TICKETS = 8          # tickets still to run in one plan
+MAX_REACHED = 15         # bars in a goal's `reached`
+
+
+def norm_criterion(c):
+    if isinstance(c, dict) and "reports" in c and "metric" not in c:
+        return {"probe": "by construction: the count of listed values the "
+                         "file does not hold as a number", **c,
+                "metric": REPORTS, "op": "==", "value": 0}
+    return c
+
+
+def reports_problem(c: dict, where: str) -> list:
+    r = c.get("reports")
+    if "reports" not in c:
+        return []
+    if not (isinstance(r, list) and r and len(set(map(str, r))) == len(r)
+            and all(isinstance(x, str) and x.strip() for x in r)):
+        return [f"{where}: `reports` is a non-empty list of distinct "
+                f"value names"]
+    return []
+
+
+def size_limit(key: str, default: int):
+    """A size cap, which Goal.md's or cdd.json's budgets may set."""
+    v = {**(project_cfg().get("budgets") or {}),
+         **((read_contract(GOAL_MD) or {}).get("budgets") or {})}.get(key)
+    return v if is_number(v) and v > 0 else default
+
+
 def read_contract(path: Path):
     """The `## Contract` json object of Goal.md / Experiment.md, or None.
     Deterministic: the first ```json block under the heading, strict."""
     if contract_error(path):
         return None
-    return json.loads(CONTRACT_BLOCK.search(path.read_text()).group(1))
+    d = json.loads(CONTRACT_BLOCK.search(path.read_text()).group(1))
+    for k in ("criteria", "reached"):
+        if isinstance(d, dict) and isinstance(d.get(k), list):
+            d[k] = [norm_criterion(c) for c in d[k]]
+    return d
 
 
 def goal_cfg() -> dict:
@@ -771,7 +814,8 @@ DRIVER_IGNORED = ("/loop-state.json", "/loop-state.json.tmp",
                   "/.venv", "/venv",
                   # preview.9: the owner's pages are rebuilt, not history.
                   "/views/",
-                  "/pair-state.json")                  # preview.10
+                  "/pair-state.json",                  # preview.10
+                  "/next.jsonl")                       # preview.12
 
 
 def ensure_gitignore() -> None:
@@ -1254,9 +1298,10 @@ def probe_problems(c: dict, where: str) -> list:
             f"is a bar the loop stops on, and it has no `probe`. Quote "
             f"the command that was run and what it printed (`\"probe\": "
             f"\"<command> -> <output>\"`), or `by construction: <why>` "
-            f"for a number the Spec fixes. With neither, write it as a "
-            f"recorder (`>= 0`) and keep the bar in the report -- beside "
-            f"one criterion that reads red when nothing ran."]
+            f"for a number the Spec fixes. With neither, report it: name "
+            f"it under the `{{\"reports\": [...], \"source\": ...}}` "
+            f"criterion and keep the bar in the report -- beside one "
+            f"criterion that reads red when nothing ran."]
 
 
 def validate_goal(cfg: dict) -> None:
@@ -1298,6 +1343,7 @@ def contract_problems(cfg: dict) -> list:
                                 f"a path inside the project")
             if all(k in c for k in ("metric", "op", "value")):
                 problems += probe_problems(c, where)
+            problems += reports_problem(c, where)
     budgets = cfg.get("budgets")
     if not budgets or not isinstance(budgets, dict):
         problems.append("budgets: missing -- caps are circuit breakers, "
@@ -1406,6 +1452,8 @@ def goal_problems(g: dict) -> list:
                     or inside_project(c.get("source", "")) is None:
                 out.append(f"reached[{i}]: needs metric, op ({sorted(OPS)}), "
                            f"value and a source inside the project")
+            elif isinstance(c, dict):
+                out += reports_problem(c, f"reached[{i}]")
     for k in ("forbid_read", "forbid_text", "forbid_write"):  # preview.2
         v = g.get(k, [])
         if not isinstance(v, list) or not all(
@@ -1484,13 +1532,39 @@ def experiment_problems(text: str, cfg: dict, f: dict) -> list:
     # `>= 0` let a broken suite read done (two REVISEs, then the end), a
     # sweep's let an empty summary read done.
     crit = [c for c in cfg.get("criteria") or [] if isinstance(c, dict)]
-    if crit and all(is_recorder(c) for c in crit):
-        out.append("every criterion is a recorder (`>= 0`), so an empty "
+    if crit and all(is_recorder(c) or "reports" in c for c in crit):
+        out.append("every criterion only reports a value, so an empty "
                    "or broken run reads green: add one that reads red when "
                    "nothing ran (what ran `>= 1`, `\"probe\": \"by "
                    "construction: nothing ran writes 0\"`) -- or, for a "
                    "build or modify, the bar that defines done")
+    bars = [c for c in crit if "reports" not in c]
+    cap = size_limit("max_criteria", MAX_CRITERIA)
+    if len(bars) > cap:                                     # preview.12
+        out.append(
+            f"{len(bars)} criteria, and an experiment holds at most {cap:g}"
+            f": keep the bars it stops on, and name every value it only "
+            f"reports under ONE criterion, `{{\"reports\": [\"<name>\", "
+            f"...], \"source\": \"<file>\"}}` (green when the file holds "
+            f"each as a number) -- or this is two experiments")
     return out
+
+
+def goal_size_problems(g: dict) -> list:
+    """A goal's `reached` holds what the user will hold at the end and
+    how they judge it (preview.12): twaiOcrV2's had 72 lines, most of
+    them HOW the pipeline should work. Checked when a goal is reviewed
+    and first started, never on one already running."""
+    bars = [c for c in g.get("reached") or []
+            if isinstance(c, dict) and "reports" not in c]
+    cap = size_limit("max_reached", MAX_REACHED)
+    if len(bars) <= cap:
+        return []
+    return [f"`reached` has {len(bars)} bars, and a goal holds at most "
+            f"{cap:g}: what the system must DO is a `decided` row of "
+            f"Design.md, a value you only want reported goes under one "
+            f"`{{\"reports\": [...], \"source\": ...}}` criterion, and "
+            f"`reached` keeps what you will hold at the end"]
 
 
 # ---------- Findings.md: what the project knows (8.4.0-preview) ---------
@@ -1714,6 +1788,22 @@ def check_criteria(cfg: dict):
         data = load(src, None)
         if data is None:
             rec["why"] = "source file is not readable JSON"
+            results.append(rec)
+            continue
+        if "reports" in c:                                  # preview.12
+            nested = data.get("metrics") if isinstance(data, dict) else None
+
+            def held(k):
+                v = nested[k] if isinstance(nested, dict) and k in nested \
+                    else (data.get(k) if isinstance(data, dict) else None)
+                return is_number(v)
+            missing = [k for k in c["reports"] if not held(k)]
+            rec["actual"], rec["ok"] = len(missing), not missing
+            if missing:
+                rec["why"] = ("not in the file as a number: "
+                              + ", ".join(missing[:8])
+                              + (f" (+{len(missing) - 8})"
+                                 if len(missing) > 8 else ""))
             results.append(rec)
             continue
         actual = None
@@ -2488,6 +2578,14 @@ def plan_problems(cfg: dict, plan_text: str) -> list:
     session and belongs in no Boundary.
     """
     problems = []
+    todo = [i for i, _t, _b, done in tickets(plan_text) if not done]
+    cap = size_limit("max_tickets", MAX_TICKETS)
+    if len(todo) > cap:                                     # preview.12
+        problems.append(
+            f"{len(todo)} tickets are still to run, and a plan holds at "
+            f"most {cap:g}: merge the ones no audit separates, or say in "
+            f"Plan.md which part of the contract does not fit -- the "
+            f"experiment then ends and the Strategist splits it")
     for c, owners in zip(cfg.get("criteria", []),
                          criterion_owners(cfg, plan_text)):
         src = str(c.get("source", "")).strip().replace("\\", "/").lower()
@@ -2852,6 +2950,7 @@ def status_view_data(g: dict, gs: dict, example: dict) -> dict:
         "example": dict(example, href="example.html",
                         page=(ROOT / EXAMPLE_VIEW).is_file()),
         "experiments": exps,
+        "queue": [r["text"] for r in queue_read()],         # preview.12
         "findings": {
             "counts": [(t, len(f[k])) for k, t, _ in FINDINGS_SECTIONS
                        if k != "history"],
@@ -3055,6 +3154,60 @@ def budget_exceeded(st: dict, cfg: dict) -> str:
 
 def pause_flag() -> Path:
     return APPROVALS / "pause-after"
+
+
+# preview.12: the owner's two ways in while a goal runs. twaiOcrV2's
+# second goal: 29 decisions reached the Strategist as Findings entries it
+# weighed with 191 others, and the only way to end an experiment was to
+# cut its max_wall_hours to 1, which killed a healthy trial at 3 h 40.
+def end_flag() -> Path:
+    return APPROVALS / "end-experiment"
+
+
+def end_check() -> None:
+    """`loop.py end-experiment`: the owner ends the running experiment.
+    Called where nothing is half-written -- between sessions, between
+    tickets, at each trial poll; a running trial is stopped by the
+    caller's guard, with its grace. The close-out files what it had."""
+    try:
+        why = end_flag().read_text().strip()
+    except OSError:
+        return
+    event("escalate", detail=f"ended by the owner: {why}", by="user",
+          escalation="owner")
+    sys.exit(1)
+
+
+def queue_file() -> Path:
+    return ROOT / "next.jsonl"
+
+
+def queue_read() -> list:
+    try:
+        rows = [json.loads(l) for l in
+                queue_file().read_text().splitlines() if l.strip()]
+    except (OSError, ValueError):
+        return []
+    return [r for r in rows if isinstance(r, dict) and r.get("text")]
+
+
+def queue_write(rows: list) -> None:
+    if rows:
+        queue_file().write_text(
+            "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+    else:
+        queue_file().unlink(missing_ok=True)
+
+
+def owner_step(step: dict) -> str:
+    """What the Strategist is told when the owner set the next step."""
+    return ("\n\nTHE OWNER HAS SET THE NEXT STEP. It is not yours to "
+            f"choose another:\n  {step['text']}\nWrite Experiment.md for "
+            "exactly this step: the question it answers (\"new\" with a "
+            "\"question\" if no Open entry is it), what each outcome "
+            "means, its criteria. Do not write strategy.json. If it cannot "
+            "be done as said, write the nearest experiment that can, and "
+            "say in the direction section what differs and why.")
 
 
 def pause_requested() -> str:
@@ -3694,6 +3847,7 @@ def run_trial(tid: str, body: str, st: dict, cfg: dict,
         # that line was already judged normal for this run.
         while proc.poll() is None:
             time.sleep(min(interval, 60))
+            end_check()               # preview.12: the guard stops the trial
             if proc.poll() is None:       # not an exited trial's 0 %
                 sample()
             if time.time() - last_poll < interval:
@@ -3797,6 +3951,7 @@ def phase_plan(cfg: dict, st: dict, replan_reason: str = "") -> None:
     # via the state file -- main() passes nothing. Popped in memory
     # only; on a crash before this phase saves, the state on disk still
     # carries it and the resume re-pops it.
+    end_check()                                             # preview.12
     replan_reason = replan_reason or st.pop("replan_reason", "")
     # 8.2.2: the cap is read BEFORE the Planner is bought. It was first
     # read in the contract review, so replan cap+1 paid for a Planner
@@ -4019,6 +4174,7 @@ def phase_contract_review(cfg: dict, st: dict) -> None:
     point = "contract" if is_counted(cfg) else ""
     plan = ROOT / "Plan.md"
     for revision in range(start, MAX_REVISIONS + 1):
+        end_check()                                         # preview.12
         # v8.1.7: bounded by money as well as by rounds.
         reload_budgets(cfg)
         hard = budget_exceeded(st, cfg)
@@ -4977,6 +5133,7 @@ def red_log_n(st: dict, tid: str) -> int:
 
 def phase_iterate(cfg: dict, st: dict) -> None:
     while True:
+        end_check()                                         # preview.12
         reload_budgets(cfg)
         reason = budget_exceeded(st, cfg)
         if reason:
@@ -5415,6 +5572,7 @@ def phase_final(cfg: dict, st: dict) -> None:
     Order matters: if the numbers are not on disk there is nothing for
     an Evaluator to have an opinion about, and no reason to pay for one.
     """
+    end_check()                                             # preview.12
     ok, crit = check_criteria(cfg)
     for r in crit:
         event("criterion", detail=criteria_line(r))
@@ -5722,7 +5880,8 @@ def remove_ephemeral() -> list:
             q.unlink()
             removed.append(f)
     if APPROVALS.exists():
-        for f in list(APPROVALS.glob("*.approved")) + [pause_flag()]:
+        for f in list(APPROVALS.glob("*.approved")) + [pause_flag(),
+                                                       end_flag()]:
             if f.exists():
                 f.unlink()
         try:
@@ -6373,7 +6532,10 @@ def phase_status(cfg: dict) -> None:
               f"{gs.get('gpu_hours', 0.0):.2f} GPU-h")
         for e in gs.get("experiments", []):
             print(f"          #{e['n']} {e['title'][:50]} -> {e['outcome']}"
-                  f" (answers {e['answers']})")
+                  f" (answers {e['answers']})"
+                  + (" [yours]" if e.get("from_owner") else ""))
+        for r in queue_read():                              # preview.12
+            print(f"          next (yours): {r['text'][:90]}")
         if gs.get("phase") == "awaiting_signoff":
             print(f">> WAITING FOR YOU: read {gs.get('packet')}, then "
                   f"loop.py signoff accept|caveats|reject \"<your words>\"")
@@ -6558,10 +6720,12 @@ def phase_strategize(g: dict, gs: dict, last_word: bool = False) -> str:
     A refusal goes back to the Strategist with the reason. `last_word`:
     no experiment is left, so only a declaration is taken, once."""
     objection = gs.pop("objection", "")
+    step = None if last_word else next(iter(queue_read()), None)
     for attempt in range(1, (1 if last_word else MAX_STRATEGIST_TRIES) + 1):
         for f in (EXPERIMENT, STRATEGY):
             f.unlink(missing_ok=True)
         claude(gs, "strategist", strategist_prompt(g, gs, objection)
+               + (owner_step(step) if step else "")
                + ("\n\nNO experiment is left in the goal's budget. Write "
                   "ONLY strategy.json: declare what the evidence on disk "
                   "shows, or nothing if it shows neither." if last_word
@@ -6569,7 +6733,10 @@ def phase_strategize(g: dict, gs: dict, last_word: bool = False) -> str:
         if last_word and not STRATEGY.exists():
             EXPERIMENT.unlink(missing_ok=True)
             return ""
-        if STRATEGY.exists():
+        if STRATEGY.exists() and step:                      # preview.12
+            objection = ("The owner set the next step; a declaration waits "
+                         "until it has run. Write Experiment.md for it.")
+        elif STRATEGY.exists():
             d = load(STRATEGY, None)
             if isinstance(d, dict) and d.get("decision") in (
                     "reached", "impossible", "redirect") \
@@ -6598,6 +6765,10 @@ def phase_strategize(g: dict, gs: dict, last_word: bool = False) -> str:
                         "experiment's evidence): " + ", ".join(taken)
                         + " -- name paths only this experiment writes")
                 if not problems:
+                    if step:        # taken: it leaves the queue
+                        queue_write([r for r in queue_read()
+                                     if r != step])
+                        gs["owner_step"] = step["text"]
                     return "experiment"
                 objection = ("Experiment.md is not usable:\n  - "
                              + "\n  - ".join(problems))
@@ -6687,11 +6858,17 @@ def begin_experiment(g: dict, gs: dict) -> dict:
     exp = {"n": n, "title": str(cfg.get("goal", f"experiment {n}")),
            "answers": ans, "why": why, "outcome": "running",
            "started": now()}
+    if gs.get("owner_step"):                                # preview.12
+        exp["from_owner"] = gs.pop("owner_step")
     gs["experiments"].append(exp)
     gs["phase"] = "experiment"
     save(GSTATE, gs)
     event("experiment_start",
           detail=f"experiment {n}: {exp['title']} (answers {ans})")
+    if exp.get("from_owner"):
+        event("owner_step", by="user",
+              detail=f"experiment {n} is the owner's next step: "
+                     f"{exp['from_owner'][:300]}")
     return exp
 
 
@@ -7333,6 +7510,12 @@ KNOWN_HOOK_LIMITS = (
     "paths piped into a reader (`find … | xargs cat`)",
 )
 GOAL_QUESTIONS_MAX = 5
+# preview.12: two rounds are bought per goal -- the goal, then the change.
+# The preview.9 project toy took three with one reviewer, a new blocker
+# each; twaiOcrV2's goals took seven and five, and each blocker was
+# closed by adding a clause until `reached` held 72 lines. After round 2
+# what is open is the user's to fix or accept; nothing is reviewed again.
+GOAL_REVIEW_ROUNDS = 2
 GOAL_ENDINGS = ("reached", "impossible", "unreached", "spend", "spent",
                 "budget")
 GOAL_DIFF_MAX = 8000
@@ -7439,11 +7622,17 @@ def phase_review_goal(argv: list) -> None:
     g = read_contract(GOAL_MD)
     if g is None:
         die(contract_error(GOAL_MD))
-    bad = goal_problems(g)
+    bad = goal_problems(g) + goal_size_problems(g)
     if bad:
         die("Goal.md's Contract is not usable:\n  - " + "\n  - ".join(bad))
     rec_path = ROOT / GOAL_REVIEW
     rec = load(rec_path, {}) or {}
+    # a new goal, or a goal changed for a redirect, starts a new review
+    redirect = str(((load(GSTATE, {}) or {}).get("redirect") or {})
+                   .get("question", ""))
+    if rec and (rec.get("goal") != str(g.get("goal", ""))
+                or rec.get("redirect", "") != redirect or "--new" in argv):
+        rec = {}
     items = rec.get("items") or []
     if "--accept" in argv:
         rest = argv[argv.index("--accept") + 1:]
@@ -7484,6 +7673,22 @@ def phase_review_goal(argv: list) -> None:
               '[G<n>] "<why>"')
         return
     rnd = rec.get("round", 0) + 1 if prior else 1
+    if rnd > GOAL_REVIEW_ROUNDS:
+        # The edit is recorded and not reviewed: the deterministic checks
+        # above passed it, and what round 2 left open still needs the
+        # user's word.
+        rec.update(hash=goal_hash(), texts=texts,
+                   unreviewed_edits=rec.get("unreviewed_edits", 0) + 1)
+        save(rec_path, rec)
+        open_ = [it for it in items if it["status"] == "open"]
+        print(f"Two review rounds are bought per goal; this is the user's "
+              f"call now. Your edit is recorded, not reviewed again.")
+        for it in open_:
+            print(f"  {it['id']} [{it['check']}] {it['claim']}")
+        print(('Close each with your reason -- say so if your edit fixed '
+               'it: review-goal --accept G<n> "<why>"') if open_ else
+              "Nothing is open: the goal can start.")
+        return
     diff = ""
     if prior:
         import difflib
@@ -7535,6 +7740,7 @@ def phase_review_goal(argv: list) -> None:
     open_ = [it for it in items if it["status"] == "open"]
     questions = [str(q) for q in v.get("questions") or []][:GOAL_QUESTIONS_MAX]
     rec = {"hash": goal_hash(), "round": rnd, "texts": texts,
+           "goal": str(g.get("goal", "")), "redirect": redirect,
            "verdict": "REVISE" if open_ else "OK", "items": items,
            "questions": questions, "advice": advice,
            "at": now(), "usd": rs.get("spent_usd", 0.0)}
@@ -7543,7 +7749,9 @@ def phase_review_goal(argv: list) -> None:
           f"logs/goal-review.md)")
     if open_:
         print("Blocking -- fix Goal.md, or accept with your reason "
-              '(review-goal --accept G<n> "<why>"):')
+              '(review-goal --accept G<n> "<why>"):'
+              + ("" if rnd < GOAL_REVIEW_ROUNDS else
+                 " this was the last round, so each is yours to close."))
         # grouped by check: a panel's members raise the same issue each in
         # their own words (preview.4 live: 14 items, about 6 issues)
         for c in sorted({it["check"] for it in open_}):
@@ -7688,6 +7896,30 @@ def phase_signoff(args: list) -> None:
              "keeps your words as given:\n"
              + "\n".join(f"  {n}  {q[:200]}" for n, q in unanswered)
              if unanswered else ""))
+
+
+def phase_next(args: list, argv: list) -> None:
+    """`loop.py next "<what>"`: the owner sets the next experiment. The
+    Strategist writes its contract and chooses nothing; with an empty
+    queue it chooses as before. `next` alone lists, `--clear` empties."""
+    rows = queue_read()
+    text = " ".join(args[1:]).strip()
+    if "--clear" in argv:
+        queue_write([])
+        print(f"cleared {len(rows)} queued step(s)")
+        return
+    if text:
+        if (load(GSTATE, {}) or {}).get("phase") == "awaiting_signoff":
+            die("this goal is finished and waits for your sign-off; a next "
+                "step belongs to the next goal")
+        rows.append({"ts": now(), "text": text})
+        queue_write(rows)
+        event("next_queued", detail=text[:300], by="user")
+    print("the next experiment(s), in order, before the Strategist chooses "
+          "again:" if rows else "nothing queued: the Strategist chooses "
+                                "the next experiment")
+    for n, r in enumerate(rows, 1):
+        print(f"  {n}. {r['text']}")
 
 
 def phase_view() -> None:
@@ -7949,13 +8181,13 @@ def main() -> None:
     cmd = next((a for a in argv if not a.startswith("-")), "")
     if cmd in ("status", "stop", "note", "pause-after", "manifest", "init",
                "signoff", "findings", "review-goal", "approve", "reject",
-               "view", "pair"):
+               "view", "pair", "next", "end-experiment"):
         DIE_HEAD = f"loop.py {cmd}: REFUSED"
     args = [a for a in argv if not a.startswith("-")]
 
     if args and args[0] in ("status", "stop", "note", "pause-after",
                             "signoff", "findings", "approve", "reject",
-                            "view"):
+                            "view", "next", "end-experiment"):
         elsewhere = find_loop()
         if elsewhere != ROOT:
             print(f"(the goal is in {elsewhere})")
@@ -7982,6 +8214,26 @@ def main() -> None:
         event("pause_requested", detail=f"pause after {tid}", by="user")
         print(f"the driver will pause after {tid} PASSES and is committed; "
               f"`start` resumes.")
+        return
+    if args and args[0] == "next":                          # preview.12
+        phase_next(args, argv)
+        return
+    if args and args[0] == "end-experiment":                # preview.12
+        why = " ".join(args[1:]).strip()
+        if not why:
+            die('usage: loop.py end-experiment "<why>"')
+        if not STATE.exists():
+            die("no experiment is in flight here -- nothing to end")
+        APPROVALS.mkdir(exist_ok=True)
+        end_flag().write_text(why + "\n")
+        event("end_requested", detail=why, by="user")
+        print("the experiment ends at the next safe point: a running trial "
+              "is stopped within a minute (SIGTERM, then its grace), a "
+              "running session finishes first. Its close-out files what it "
+              "had"
+              + ("." if driver_running(ROOT) else
+                 "; no driver is running here, so that is when `loop.py "
+                 "start` resumes."))
         return
     if args and args[0] == "note":
         text = " ".join(args[1:]).strip()
@@ -8060,6 +8312,10 @@ def main() -> None:
             if why:
                 die(why)
         if not GSTATE.exists() and not unfinished_here():   # preview.2
+            big = goal_size_problems(g)                     # preview.12
+            if big:
+                die("Goal.md's Contract is not usable:\n  - "
+                    + "\n  - ".join(big))
             why = goal_review_problem()
             if why:
                 die(why)

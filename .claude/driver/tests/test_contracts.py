@@ -180,7 +180,7 @@ class TestProbe(DriverCase):
         msg = self.dies(loop.validate_goal, self.goal())
         self.assertIn("probe", msg)
         self.assertIn("parse_fail_rate", msg)
-        self.assertIn(">= 0", msg, "the message must offer the recorder")
+        self.assertIn('"reports"', msg, "the message must offer to report it")
         for crit in ({"probe": "  "}, {"probe": None}, {"probe": ["ran it"]},
                      # only the exact recorder form is exempt
                      {"op": ">", "value": 0}, {"op": ">=", "value": 0.5},
@@ -801,7 +801,7 @@ class TestGoalAndExperimentContracts(DriverCase):
         rec = {"metric": "n", "op": ">=", "value": 0, "source": "r.json"}
         bad = loop.experiment_problems(
             text, {"answers": "U1", "criteria": [rec, rec]}, f)
-        self.assertIn("every criterion is a recorder", " ".join(bad))
+        self.assertIn("every criterion only reports a value", " ".join(bad))
         ran = dict(rec, op=">=", value=1,
                    probe="by construction: nothing ran writes 0")
         self.assertEqual(loop.experiment_problems(

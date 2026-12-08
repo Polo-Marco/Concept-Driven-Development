@@ -869,14 +869,36 @@ class TestGoalReview(GoalWorld):
         r = self.rec()
         self.assertEqual({x["id"]: x["status"] for x in r["items"]},
                          {"G1": "open", "G2": "accepted", "G3": "open"})
+        # preview.12: two rounds are bought; a third edit is the user's
+        # call, recorded and not reviewed
         self.edit("edited again")
         out = self.review()
+        self.assertEqual(len(self.seen), 2)
+        self.assertIn("Two review rounds are bought per goal", out)
+        self.assertIn("G1 [C3]", out)
         r = self.rec()
+        self.assertEqual(r["unreviewed_edits"], 1)
+        self.assertEqual(r["hash"], loop.goal_hash())
         self.assertEqual({x["id"]: x["status"] for x in r["items"]},
-                         {"G1": "fixed", "G2": "accepted", "G3": "fixed"})
-        self.assertEqual(r["verdict"], "OK")
-        self.assertIn("Fixed since round 2: G1, G3", out)
+                         {"G1": "open", "G2": "accepted", "G3": "open"})
+        self.assertIn("blocking items", loop.goal_review_problem())
+        self.review("--accept", "G1,G3", "fixed by my edit")
         self.assertEqual(loop.goal_review_problem(), "")
+
+    def test_a_new_goal_starts_a_new_review(self):
+        self.script["evaluator"] = [
+            self.reviewer(blockers=[self.blocker("a")]),
+            self.reviewer(blockers=[self.blocker("a", reopens="G1")]),
+            self.reviewer()]
+        self.review()
+        self.edit("one")
+        self.assertIn("this was the last round", self.review())
+        self.goal["goal"] = "another goal altogether"
+        loop.GOAL_MD.write_text(md_contract("Goal", self.goal))
+        out = self.review()
+        self.assertEqual(len(self.seen), 3)
+        self.assertIn("goal review round 1: OK", out)
+        self.assertEqual(self.rec()["items"], [])
 
     def test_an_unchanged_goal_is_not_reviewed_again(self):
         self.script["evaluator"] = [self.reviewer(blockers=[

@@ -657,6 +657,7 @@ PROTECTED_ALWAYS = (
     # driver's state.
     "findings.md", "goal-state.json",
     "pair-state.json",          # preview.10: the driver opens and closes it
+    "next.jsonl",               # preview.12: the owner's queue
 )
 
 # 8.4.0-preview: the experiment contract. Only the Strategist writes it,

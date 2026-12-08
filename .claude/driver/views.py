@@ -77,7 +77,10 @@ def status_html(d: dict) -> str:
                       "</div>" for k, v in goal.get("facts", []))
             + "</div>"
             + (f'<p class="you">{e(goal["waiting"])}</p>'
-               if goal.get("waiting") else "") + "</section>")
+               if goal.get("waiting") else "")
+            + ("<p>Next, set by you: " + "; then ".join(
+                e(q) for q in d["queue"]) + "</p>" if d.get("queue") else "")
+            + "</section>")
 
     rows = []
     for r in d.get("design") or []:

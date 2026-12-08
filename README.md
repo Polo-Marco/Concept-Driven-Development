@@ -1,4 +1,4 @@
-# Concept-Driven Development (CDD) 8.4.0-preview.11
+# Concept-Driven Development (CDD) 8.4.0-preview.12
 
 A session-based AI development pipeline that runs itself. You set a
 **direction**, agree a **goal** toward it, and a deterministic driver
@@ -8,7 +8,7 @@ shown impossible. Then it hands you one page to judge. Every line of
 code traces back to a **Concept**; everything learned on the way is in
 **Findings**. Git is the checkpoint system and the changelog.
 
-> **Preview.** 8.4.0-preview.11 changes how a project is driven (a goal
+> **Preview.** 8.4.0-preview.12 changes how a project is driven (a goal
 > runs as a chain of experiments with no human gate between). It lives
 > on the `cdd-8.4-preview` branch; deployments stay on 8.3.x until it
 > is promoted.
@@ -200,7 +200,9 @@ You:     [read the page, inspect the 2 transcripts it chose]
 
 Driver commands: `review-goal` (`--accept G<n> "<why>"`), `start`,
 `stop`, `status`, `check`,
-`findings`, `pause-after "<ticket>"`, `note "<text>"`, `signoff`, and
+`findings`, `view`, `next "<the next experiment>"`, `end-experiment
+"<why>"`, `pair start` / `pair end`, `pause-after "<ticket>"`,
+`note "<text>"`, `signoff`, and
 `approve` / `reject "<why>"` for a goal that asked for a human gate on
 its first plan (`"human_gate": "first-plan"` — for constraints no
 close-out can undo). `Goal.md`'s `forbid_read` / `forbid_text` are
@@ -241,7 +243,7 @@ The framework repo is itself a CDD project: retros and feedback from
 real projects go into `journal/`, `[retro] all` surfaces patterns, and a
 Maintainer session applies accepted recommendations, bumps the version
 and tags a release. Deployed projects upgrade by diffing tags
-(`git diff v8.3.3..v8.4.0-preview.11 -- CLAUDE.md .claude/ skills/`) and
+(`git diff v8.3.3..v8.4.0-preview.12 -- CLAUDE.md .claude/ skills/`) and
 re-copying — never by patching template files in place. Git history is
 the changelog. Playbook: [`MAINTENANCE.md`](MAINTENANCE.md).
 

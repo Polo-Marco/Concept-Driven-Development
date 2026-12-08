@@ -221,10 +221,15 @@ fixed checks (C7: the human step can be done), each blocker with the wrong endin
 evidence the driver re-checks; it returns numbered items (`G1`…), advice
 that does not block, and at most five questions for the user. Ask the
 user the questions; for each item, revise `Goal.md` or let the user
-accept it in their words: `review-goal --accept G<n> "<why>"`. The next
-round reviews only the change and the open items, and an unchanged
-`Goal.md` is not reviewed again. `start` refuses a goal with an open
-item or whose current text was not reviewed.
+accept it in their words: `review-goal --accept G<n> "<why>"`. **Two
+rounds are bought: the goal, then the change.** After the second, what
+is open is the user's to close — fix it in `Goal.md` or accept it, each
+with `--accept` and their reason; a later edit is recorded, not
+reviewed again. Do not close a blocker by adding a clause the user did
+not ask for: a `reached` of more than 15 bars is refused, and a value
+they only want reported goes under one `{"reports": [...], "source":
+...}` criterion. `start` refuses a goal with an open item or whose
+current text was not reviewed.
 
 After confirmation `Goal.md` is frozen — the hook denies every loop
 session's edit, and you do not edit it either. The user may raise a
@@ -248,6 +253,14 @@ Relay `start`'s output, then stay available:
   what it started; `start` resumes where it stopped.
 - `pause-after "Phase N, Step M"` → stops cleanly after that ticket's
   commit; `start` resumes. Never kill the driver as a pause.
+- **The user knows what should come next** → `python3
+  .claude/driver/loop.py next "<the next experiment, in their words>"`.
+  The Strategist writes its contract and chooses nothing; with nothing
+  queued it chooses as before. Not `findings add`: that is for a fact.
+- **The running experiment is no longer wanted** → `python3
+  .claude/driver/loop.py end-experiment "<why>"`: it ends at the next
+  safe point (a running trial within a minute) and is closed out.
+  Never cut a budget to end one.
 - **Any manual change under a running goal gets a note the moment it is
   made**: `python3 .claude/driver/loop.py note "<what and why>"`.
 - **A `machine_stopped` alert** needs a person: say what the machine
@@ -277,8 +290,9 @@ source is the one stable pointer, and its provenance is audited.)
 **Never point a criterion at the answer.** A criterion is a gate: the
 experiment STOPS on it. *If this number came back just under the bar,
 would we want to stop — or record it and read it?* If *record*, it is
-`metric >= 0` (present and numeric; absent or NaN fails closed) and
-the reading goes in the direction section's outcomes. A quantity an
+named under the experiment's one `reports` criterion (in the file as a
+number, or it fails closed) and the reading goes in the direction
+section's outcomes. A quantity an
 experiment exists to MEASURE is never also its gate. A tripwire is a
 separate criterion far from the measurement.
 
@@ -301,8 +315,8 @@ without one) or in `Findings.md`. A number the Spec fixes says
   the run's actual concurrency, never another path's rate.
 - An **environment fact** pastes the raw command and output; a runtime
   preflight calls the LOAD function the experiment will call.
-- A number that cannot be probed in five minutes is not a bar: write
-  `>= 0` and pre-register what each band of the result means.
+- A number that cannot be probed in five minutes is not a bar: report
+  it and pre-register what each band of the result means.
 
 **Three questions per criterion before it enters the JSON:**
 

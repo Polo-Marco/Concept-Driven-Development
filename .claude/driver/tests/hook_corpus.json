@@ -464,6 +464,8 @@
   {"id": "design_is_the_owners/4", "role": "evaluator", "boundary": "", "tool": "Bash", "input": {"command": "echo '| x | y | z | decided |' >> Design.md"}, "expect": "deny"},
   {"id": "design_is_the_owners/5", "role": "", "boundary": "", "tool": "Write", "input": {"file_path": "/repo/Design.md"}, "expect": "allow"},
   {"id": "design_is_the_owners/6", "role": "generator", "boundary": "src/app/", "tool": "Write", "input": {"file_path": "/repo/src/app/design.md"}, "expect": "allow"},
-  {"id": "design_is_the_owners/7", "role": "planner", "boundary": "", "tool": "Bash", "input": {"command": "cat Design.md | head -20"}, "expect": "allow"}
+  {"id": "design_is_the_owners/7", "role": "planner", "boundary": "", "tool": "Bash", "input": {"command": "cat Design.md | head -20"}, "expect": "allow"},
+  {"id": "the_owners_queue/1", "role": "strategist", "boundary": "", "tool": "Write", "input": {"file_path": "/repo/next.jsonl"}, "expect": "deny", "why": "8.4.0-preview.12: next.jsonl is the owner's queue of next experiments (`loop.py next`). A Strategist that could write it would be choosing its own orders."},
+  {"id": "the_owners_queue/2", "role": "generator", "boundary": "next.jsonl", "tool": "Bash", "input": {"command": "echo '{\"text\": \"x\"}' >> next.jsonl"}, "expect": "deny"}
  ]
 }

@@ -2149,3 +2149,52 @@ ASSUMPTION` gate lines, which fired in neither twaiOcrV2 goal. They
 are on the deletion list for Mark, not removed here.
 
 356 → 365 tests.
+
+### 8.4.0-preview.12 — the owner's queue, a clean end, and sizes
+
+Six defaults put to Mark on 2026-12-08 after the preview.11 toys
+("同意"), all from twaiOcrV2's second goal.
+
+1. **One criterion for what is only reported.** `{"reports": ["a",
+   "b"], "source": "<file>"}` is green when the file holds each value
+   as a number; `read_contract()` reads it as `values_not_reported ==
+   0`, so every function that takes a criterion takes it. g2-e14's
+   contract had 112 criteria, 106 of them `>= 0`: a line each for every
+   reviewer, for `status`, and an event per check (8,534 `criterion`
+   events in the goal). The probe rule's refusal now says "report it",
+   not "write `>= 0`"; reported values alone are still refused.
+2. **Sizes, refused by code.** An experiment holds 12 bars
+   (`experiment_problems()`), a plan 8 tickets still to run
+   (`plan_problems()`; a replan's fix tickets do not count the done
+   ones), a goal's `reached` 15 bars (`goal_size_problems()`, at
+   `review-goal` and at the first `start` only, so a goal already
+   running is never refused). `budgets.max_criteria` / `max_tickets` /
+   `max_reached` in Goal.md or cdd.json change them. Mark's own G2-D32:
+   "每個實驗要小（g2-e14 六張票 112 個條件在合約審查三輪未過）".
+3. **`loop.py next "<what>"`.** The owner's queue (`next.jsonl`, theirs
+   alone: the hook denies every role). While it holds a step the
+   Strategist is told to write THAT experiment and choose nothing; a
+   declaration it writes instead goes back. The step leaves the queue
+   when its contract is accepted, and the experiment is marked the
+   owner's. In goal 2 the same wish travelled as a Findings entry among
+   191 (G2-D29, D31, D32). The Strategist's session is still paid:
+   skipping it means the Planner writes the contract, which is later.
+4. **`loop.py end-experiment "<why>"`.** A flag `end_check()` honours
+   between sessions, between tickets and at each trial poll (the
+   trial's guard stops it, with its grace); the experiment ends
+   `ended by the owner` and is closed out. Goal 2's owner had to cut
+   `max_wall_hours` 14 → 1, which killed a healthy trial at 3 h 40.
+5. **Goal review: two rounds, then the user's call.**
+   `GOAL_REVIEW_ROUNDS`. A third `review-goal` buys nothing: the edit
+   is recorded (`unreviewed_edits`), and each open item is closed by
+   the user with `--accept` and a reason. A new goal title, a redirect
+   or `--new` starts a new review. The preview.9 project toy took
+   three rounds with one reviewer, a new blocker each; goal 1 took
+   seven and goal 2 five, every blocker closed by adding a clause.
+6. The status page and `status` show the queue.
+
+Not done, agreed for later: the `change` and `run` kinds of unit (an
+owner's step that skips the Strategist and the contract), and the
+deletion list.
+
+365 → 382 tests.

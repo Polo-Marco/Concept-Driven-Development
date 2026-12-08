@@ -21,8 +21,7 @@ owner's decided design — read-only; a `decided` row binds the plan),
 `Architecture.md`,
 existing `Plan.md` if replanning, the trial ledger
 (`ledger.jsonl`) and latest `Evaluation.md` if this is a REPLAN, and
-the mode skill for the goal type. In loop mode the driver names the
-goal **type**, not a path, so the mapping is here:
+the mode skill for the goal type:
 
 | goal type | mode skill to load |
 |---|---|
@@ -79,8 +78,7 @@ and the Strategist turned that into `Experiment.md`, frozen
    4: at most ONE ticket may be able to write each criterion's `source`
    file, and its **Boundary** must name that file — never just its
    parent directory, or the ticket's own test fixture can write the
-   file its criteria are judged on. The driver checks this before it
-   pays for a contract review and sends the plan back if it fails.
+   file its criteria are judged on. The plan gate refuses otherwise.
 6. **Update core files** so they describe the SHARED system as it is
    now: Architecture.md (keep Overview faithful), README (how to run the
    shared system), skills, nested CLAUDE.md. **Promote on reuse:** a
@@ -102,8 +100,10 @@ and the Strategist turned that into `Experiment.md`, frozen
    a stage updates its record, `scripts/example.sh` and the page it
    writes in that same ticket (`skills/example-view/SKILL.md`); the
    first build delivers them with its thinnest end-to-end path.
-9. Write `Plan.md` (or `Triage.md` for bug sub-flow). Do NOT commit in
-   loop mode — the driver commits.
+9. Write `Plan.md` (or `Triage.md` for bug sub-flow): at most eight
+   tickets still to run (the plan gate refuses more) — merge what no
+   audit separates, or name what does not fit. Do NOT commit in loop
+   mode — the driver commits.
 
 ## Hard limits (hook-enforced)
 
