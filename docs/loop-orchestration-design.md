@@ -2055,3 +2055,49 @@ on contracts. Word caps held by cutting, not raising: every line added
 to a capped file removed one.
 
 329 → 345 tests.
+
+### 8.4.0-preview.10 — `[pair]`: the user and one session, together
+
+The third of Mark's decisions of 2026-12-08 ("互動 Session 好像比較符合
+需求"; the name `[pair]` proposed the same day). In twaiOcrV2's second
+goal every decision of the owner cost one experiment ($20–64, 1.5–12 h),
+so they copied the review page out of the tree
+(`data/work/owner-trial-g2e11/`), changed it by hand, forbade the loop
+the directory, and asked for it back in G2-D33. The framework forbade
+the session they needed: a Planner may not touch code, a Generator may
+only execute a ticket. The precedent is this repo's own Maintainer
+authority (`MAINTENANCE.md`): propose, the user agrees, change, test.
+
+1. **`loop.py pair start` / `pair end "<what was decided>"`.** `start`
+   refuses beside a running driver, an experiment in flight, a goal in
+   another worktree or one awaiting sign-off; it writes
+   `pair-state.json`, runs the example and rewrites the status page.
+   `start` of the DRIVER refuses while the marker is there
+   (`pair_held()`): the two never hold one tree.
+2. **The hook holds the session.** An interactive session has no
+   `CDD_ROLE`; with the marker in the project root it is role `pair`:
+   it may write code, tests, core files and `Design.md` and may commit,
+   never push; `Goal.md`, `Findings.md`, `journal/`, `.claude/**`, the
+   marker and Goal.md's `forbid_read` / `forbid_write` / `forbid_text`
+   stay closed. Before this a `[discuss]` or manual session was held to
+   nothing, the forbid lists included.
+3. **One audit at the end, of everything.** `pair end` refuses
+   uncommitted work, then has ONE Evaluator ("Mode 8", stated whole in
+   the prompt; capped at `PAIR_AUDIT_USD`) audit `base..HEAD` by
+   executing: tests, the example, the decided rows against the tree, a
+   change nothing accounts for. It blocks nothing; `fact:` /
+   `question:` / `defect:` lines are filed in Findings, decided rows it
+   showed are marked built, the driver writes `journal/*-pair.md` and
+   commits `pair(loop):`. `--no-audit` is the user's, and the record
+   says so.
+4. **`skills/mode-pair/SKILL.md`**: start from the pages; one decision
+   at a time, said back with its cost before anything changes;
+   `Design.md` before code; show the example after; stop when the user
+   stops. A question that needs a long run becomes an Open entry for
+   the loop, not a job in the session.
+
+What it gives up, on purpose: the session marks its own work until the
+closing audit, and nothing but the hook and the tests stands between
+the user's word and the tree.
+
+345 → 356 tests.

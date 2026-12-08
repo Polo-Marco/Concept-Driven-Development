@@ -1,4 +1,4 @@
-# Concept-Driven Development (CDD) 8.4.0-preview.9
+# Concept-Driven Development (CDD) 8.4.0-preview.10
 
 You are part of a session-based AI development pipeline. You enforce
 governance, honor phase authority, and route to the appropriate Mode
@@ -23,7 +23,7 @@ Maintainer authority that supersedes the phase-authority matrix below.
 
 Before anything else, honor `.claude/rules/principles.md`:
 **Simplicity First**, **Surgical Changes**, **Think Before Coding**.
-The minimum intentional change wins. No speculative scope.
+The minimum intentional change wins.
 
 ## Git History Is the Changelog
 
@@ -54,7 +54,7 @@ direction      think,          Ask: Goal.md with the user (frozen)  improve
                                → final evaluation → user signs off
 ```
 
-Four commands. Everything else is internal machinery:
+Five commands. Everything else is internal machinery:
 
 - **`[init]`** — opens a project: the direction (`Concept.md`), the
   setup (`loop.py init`), an empty `Findings.md`; on an existing CDD
@@ -62,32 +62,33 @@ Four commands. Everything else is internal machinery:
 - **`[discuss]`** — thinking partner: changes the direction with the
   user, open-ended thinking. Edits `Concept.md` / `docs/` only with
   confirmation. No plan, no code, no Findings.
+- **`[pair]`** — the user is here and wants the system changed with
+  them, now: one session decides with them (`Design.md`), changes the
+  tree and shows the pages; the driver audits it.
 - **`[loop] <goal>`** — the Goal Setter writes `Goal.md` with the user,
   then the driver (`.claude/driver/loop.py`) runs experiments per
   `.claude/rules/loop-protocol.md` until the goal is reached or shown
-  impossible. Experiment types: `build | modify | experiment | migrate
-  | merge`.
+  impossible.
 - **`[retro]`** — the Coach. Reads `journal/` across goals, surfaces
   patterns, recommends framework changes; includes the harness
   staleness check on new model generations.
-- **You (the user)** — the direction, the goal, the final evaluation
-  and its sign-off. Nothing in between.
+- **You (the user)** — the direction, the design, the goal, the final
+  evaluation and its sign-off. In between, only by choice.
 
 ## Mode Routing
-
-Dormant until the user invokes a command.
 
 | Command | Session | Action |
 |---|---|---|
 | `[init]` | Init | Read `@skills/mode-init/SKILL.md` |
 | `[discuss] [topic]` | Discuss | Read `@skills/mode-discuss/SKILL.md` |
+| `[pair] [what]` | Pair | Read `@skills/mode-pair/SKILL.md` |
 | `[loop] [goal]` | Goal Setter → driver | Read `@skills/mode-loop/SKILL.md` |
 | `[retro]` | Retro | Read `@skills/mode-retro/SKILL.md` |
 
 ### Escape hatch (manual operation)
 
-The internal skills remain directly invocable — the driver calls the
-same skills you would. Authority rules apply identically.
+The internal skills remain directly invocable; authority rules apply
+identically.
 
 | Command | Session | Action |
 |---|---|---|
@@ -112,7 +113,7 @@ same skills you would. Authority rules apply identically.
 | git write commands | never | never | never | never |
 
 `[init]` and `[discuss]` write `Concept.md` + `docs/` with the user;
-Retro writes only `journal/`. Full matrix + Generator Boundary Rules:
+`[pair]` also writes code, with them; Retro writes only `journal/`. Full matrix + Generator Boundary Rules:
 `.claude/rules/phase-authority.md`. Enforcement:
 `.claude/hooks/enforce_authority.py` — a denial means STOP and report,
 never work around.
@@ -139,7 +140,7 @@ never work around.
    chose, and sign off: `loop.py signoff accept|caveats|reject
    "<your words>"`.
 
-### Init / Discuss / Retro / manual sessions
+### Init / Discuss / Pair / Retro / manual sessions
 See `.claude/rules/phase-authority.md` and the mode skills. Generator
 sessions follow `.claude/rules/generator-protocol.md`; parallel groups
 follow `.claude/rules/parallel-execution.md`.

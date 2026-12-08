@@ -22,6 +22,8 @@ changelog, commit messages MUST be detailed.
 - **Evaluator Session:** does NOT commit. `Evaluation.md` is ephemeral.
 - **Retro Session:** does NOT commit code. May commit its `journal/`
   summary.
+- **Pair Session:** one `pair:` commit per decision; the driver closes
+  with `pair(loop):`.
 - **Loop mode:** the driver is the only committer. `plan(loop):` for
   everything the plan phase produced, committed the moment its gate
   clears; `feat(loop):` per passed ticket (verdict + evidence in the
@@ -42,7 +44,7 @@ feat: implement PDF extraction pipeline
 - Added tests: test_extractor.py (3 passing)
 ```
 
-One domain per commit. No unrelated changes bundled.
+One domain per commit.
 
 ## 2. Security & Secrets
 
@@ -103,7 +105,7 @@ commands to `logs/latest.log` is governed by
 | `Goal.md` | **Ephemeral** — frozen when the goal starts, archived at sign-off | The user's goal contract (`## Contract` block) |
 | `Experiment.md` / `strategy.json` | **Ephemeral** — the Strategist's; archived at each close-out | One experiment's contract / a declaration |
 | `ledger.jsonl` | **Ephemeral** — copied to `journal/raw/<record>/` at close-out, then deleted | Trial memory for REPLANs (driver-written) |
-| `loop-state.json` / `goal-state.json` / `events.jsonl` | Ephemeral, gitignored | Driver state (crash resume) + event feed |
+| `loop-state.json` / `goal-state.json` / `pair-state.json` / `events.jsonl` | Ephemeral, gitignored | Driver state (crash resume) + event feed |
 | `verdict.json` | **Ephemeral** | Machine verdict (Evaluator → driver) |
 | `journal/*.md` | Persistent | Per-experiment records; `journal/goal-*.md` the final evaluation + sign-off (for `[retro]`) |
 | `journal/traces/*.jsonl` | Persistent, gitignored; written into the PRIMARY tree | Full raw session transcripts (Tier 2, Claude Code hook) |

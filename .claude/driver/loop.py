@@ -448,6 +448,8 @@ def state_file(st: dict) -> Path:
         return Path(st["panel_file"])
     if st.get("kind") == "review":
         return ROOT / "logs" / "goal-review-state.json"
+    if st.get("kind") == "pair":                            # preview.10
+        return ROOT / PAIR
     return GSTATE if st.get("kind") == "goal" else STATE
 
 
@@ -768,7 +770,8 @@ DRIVER_IGNORED = ("/loop-state.json", "/loop-state.json.tmp",
                   # the link (journal/from-ifw-retro-20261201.md, L1c).
                   "/.venv", "/venv",
                   # preview.9: the owner's pages are rebuilt, not history.
-                  "/views/")
+                  "/views/",
+                  "/pair-state.json")                  # preview.10
 
 
 def ensure_gitignore() -> None:
@@ -1974,8 +1977,9 @@ def claude(st: dict, role: str, prompt: str, boundary: str = "",
         # session could pass it by any amount. The CLI checks at turn
         # boundaries; a session that hits it returns `error_max_budget_usd`
         # (see _dispatch_twice, and cli_contract.sh for the shape).
-        cap = (goal_cfg() if st.get("kind") == "goal"
-               else cfg).get("budgets", {}).get("max_usd")
+        cap = PAIR_AUDIT_USD if st.get("kind") == "pair" else (
+            goal_cfg() if st.get("kind") == "goal"
+            else cfg).get("budgets", {}).get("max_usd")
         if is_number(cap):
             left = max(0.01, cap * (1 + _FINAL_RESERVE[0])
                        - st.get("spent_usd", 0.0))
@@ -7557,6 +7561,204 @@ def phase_view() -> None:
              if busy else ""))
 
 
+# ---------- [pair]: the user and one session, together (preview.10) ------
+#
+# twaiOcrV2's second goal: once the owner knew what they wanted, the only
+# way to get it was one experiment per decision ($20-64, 1.5-12 h each),
+# so they copied the review page out of the tree and changed it by hand.
+# A pair session is the owner present by choice: they say what they want,
+# one session changes the tree with them, and the pages show the result.
+# The driver's part is small and deterministic: it opens the session (the
+# marker the hook reads), keeps the driver out of the tree meanwhile, and
+# closes it with ONE audit of everything the session committed -- the
+# session marked its own work, and nobody else looked.
+
+PAIR = "pair-state.json"
+PAIR_AUDIT_USD = 5.0
+PAIR_UNTRACKED_OK = ("Goal.md", GOAL_REVIEW)
+
+
+def pair_file() -> Path:
+    return ROOT / PAIR
+
+
+def pair_held() -> str:
+    """Why a driver may not run here: a pair session holds the tree."""
+    ps = load(pair_file(), None)
+    if not isinstance(ps, dict):
+        return ""
+    return (f"a pair session has held {ROOT} since {ps.get('started', '?')}:"
+            f" close it there first -- python3 .claude/driver/loop.py pair "
+            f"end \"<what was decided>\"")
+
+
+def pair_start() -> None:
+    held = driver_running(ROOT)
+    if held:
+        die(f"a driver is running here ({held}): `loop.py stop` first. A "
+            f"pair session and the driver never hold one tree together.")
+    elsewhere = find_loop()
+    if elsewhere != ROOT:
+        die(f"this project's goal is in {elsewhere}: open the session "
+            f"there, so what it commits joins the goal's branch.")
+    gs = load(GSTATE, {}) or {}
+    if STATE.exists():
+        st = load(STATE, {}) or {}
+        die(f"an experiment is in flight here (phase "
+            f"{st.get('phase', '?')}): let it close out first -- `loop.py "
+            f"start`, then `loop.py stop` once `status` shows it closed.")
+    if gs.get("phase") == "awaiting_signoff":
+        die("this goal is finished and waits for your sign-off: `loop.py "
+            "signoff accept|caveats|reject \"<your words>\"` first.")
+    ps = load(pair_file(), None)
+    if not isinstance(ps, dict):
+        ensure_gitignore()
+        # the session's base is after the driver's own line in
+        # .gitignore, or `pair end` would find the tree dirty with a
+        # change nobody in the session made
+        if sh("git status --porcelain -- .gitignore").stdout.strip():
+            sh("git add .gitignore && git commit -m " + shlex.quote(
+                "chore(pair): ignore the driver's own files")
+               + " -- .gitignore")
+        ps = {"kind": "pair", "started": now(), "spent_usd": 0.0,
+              "base": sh("git rev-parse HEAD").stdout.strip()}
+        save(pair_file(), ps)
+        event("pair_start", detail=f"at {ps['base'][:7]}", by="user")
+    ex = write_views(read_contract(GOAL_MD) or {}, gs)
+    pend = design_pending()
+    print(f"pair session open in {ROOT} since {ps['started']} (from "
+          f"{ps['base'][:7]})\n"
+          f"  status page   {ROOT / STATUS_VIEW}\n"
+          f"  example       {ex['status']} -- {ex['detail']}"
+          + (f"\n                {ROOT / EXAMPLE_VIEW}"
+             if (ROOT / EXAMPLE_VIEW).is_file() else "")
+          + "\n  decided, not built: "
+          + ("; ".join(r["component"] for r in pend) or "nothing")
+          + "\n  held by the hook: Goal.md's forbid lists; no write to "
+            "Goal.md, Findings.md, journal/ or .claude/; no git push\n"
+            "  close with    python3 .claude/driver/loop.py pair end "
+            "\"<what was decided>\"")
+
+
+def pair_audit_prompt(base: str, commits: list) -> str:
+    return (
+        "Mode 8 -- the audit of a pair session. The user and ONE session "
+        f"changed this tree together: {len(commits)} commit(s), "
+        f"`git log {base[:12]}..HEAD`, `git diff {base[:12]}..HEAD`. There "
+        "is no plan and there are no tickets: Design.md says what was "
+        "decided, the commit messages say what was done. Nobody but that "
+        "session has looked. Audit the DIFF as Mode 2 audits a ticket, by "
+        "executing: run the tests; run `bash scripts/example.sh` if it "
+        "exists and open views/example.html; exercise what changed with "
+        "real inputs. Look for: a change no Design.md row and no commit "
+        "message accounts for; a test deleted, skipped or weakened; "
+        "behaviour the diff changed with no test; a secret; the example "
+        "or its page no longer showing a stage the diff touched. Nothing "
+        "waits on you: the user reads your findings and decides. Write "
+        "Evaluation.md and verdict.json {\"verdict\": \"PASS\" | "
+        "\"FINDINGS\", \"summary\": \"<one line>\", \"findings\": "
+        "[\"defect: | fact: | question: | debt: one line each\"], "
+        "\"resolved\": [\"<id of an Open entry of Findings.md this diff "
+        "fixed or answered -- you checked>\"]}."
+        + design_prompt())
+
+
+def pair_end(words: str, audit: bool = True) -> None:
+    ps = load(pair_file(), None)
+    if not isinstance(ps, dict):
+        die("no pair session is open here (`loop.py pair start`).")
+    dirty = [l for l in sh("git status --porcelain").stdout.splitlines()
+             if l[3:].strip().strip('"') not in PAIR_UNTRACKED_OK]
+    if dirty:
+        die("uncommitted work in this tree -- commit it or discard it, "
+            "then end the session:\n  " + "\n  ".join(dirty[:20]))
+    base = ps["base"]
+    head = sh("git rev-parse HEAD").stdout.strip()
+    commits = sh(f"git log --oneline {base}..HEAD").stdout.splitlines()
+    stamp = re.sub(r"[^0-9]", "", ps["started"])[:14]
+    record = f"{stamp[:8]}-{stamp[8:14]}-pair"
+    v, built, filed = {}, [], []
+    if commits and audit:
+        evaluator_verdict(ps, pair_audit_prompt(base, commits))
+        v = load(VERDICT, {}) or {}
+        built = apply_design(v.get("design"), record)
+        f = findings_read()
+        for line in v.get("findings") or []:
+            kind, text = backlog_kind(str(line))
+            section = {"fact": "known", "question": "open",
+                       "defect": "open"}.get(kind)
+            if section and (fid := findings_add(f, section, text, record)):
+                filed.append(fid)
+        open_ids = {i for i, _ in f["open"]}
+        for fid in v.get("resolved") or []:
+            if str(fid) in open_ids and findings_move(
+                    f, str(fid), f"resolved in {record}"):
+                filed.append(f"-{fid}")
+        if filed:
+            findings_write(f)
+        keep_raw(ROOT / "journal" / "raw" / record, ["Evaluation.md"])
+        for name in ("Evaluation.md", "verdict.json"):
+            (ROOT / name).unlink(missing_ok=True)
+    verdict = (str(v.get("verdict") or "no verdict written") if commits
+               and audit else "not audited ("
+               + ("nothing was committed" if not commits
+                  else "--no-audit, the user's choice") + ")")
+    design = [l for l in sh(f"git diff {base}..HEAD -- Design.md")
+              .stdout.splitlines() if re.match(r"^[+-]\|", l)]
+    out = [f"# Session Journal — pair — {ps['started']}", "",
+           "_Driver-written at `loop.py pair end`. Only the `## Feedback` "
+           "block is the user's to edit._", "",
+           "## Request", words.strip() or "(none given)", "",
+           "## What changed",
+           f"- {len(commits)} commit(s), {base[:7]}..{head[:7]}"]
+    out += [f"  - {c}" for c in commits]
+    out += ["- Design.md: " + ("unchanged" if not design else "")]
+    out += [f"  - `{l}`" for l in design]
+    out += ["", "## Audit", f"- verdict: {verdict}"]
+    if v.get("summary"):
+        out.append("- " + " ".join(str(v["summary"]).split())[:400])
+    out += [f"  - {' '.join(str(x).split())[:400]}"
+            for x in v.get("findings") or []]
+    out += [f"- Design rows shown built: {', '.join(built) or 'none'}",
+            f"- filed in Findings.md: {', '.join(filed) or 'nothing'}",
+            f"- audit spend: ${ps.get('spent_usd', 0.0):.2f}", "",
+            "## Feedback", "(the user's words, or none given)", ""]
+    rec = ROOT / "journal" / f"{record}.md"
+    rec.parent.mkdir(exist_ok=True)
+    rec.write_text("\n".join(out))
+    pair_file().unlink()
+    sha = git_commit(
+        f"pair(loop): {' '.join(words.split())[:72] or 'session closed'}\n\n"
+        f"{len(commits)} commit(s) {base[:7]}..{head[:7]}; audit: {verdict}"
+        + (f" -- {' '.join(str(v.get('summary', '')).split())[:300]}"
+           if v.get("summary") else "")
+        + f"\nDesign rows built: {', '.join(built) or 'none'}; Findings: "
+          f"{', '.join(filed) or 'unchanged'}\nrecord: journal/{record}.md")
+    gs = load(GSTATE, {}) or {}
+    ex = write_views(read_contract(GOAL_MD) or {}, gs)
+    if gs:
+        gs["example"] = ex
+        save(GSTATE, gs)
+    event("pair_end", detail=f"{len(commits)} commit(s); audit {verdict}; "
+                             f"record journal/{record}.md", commit=sha)
+    print(f"pair session closed: {len(commits)} commit(s), audit {verdict}")
+    for x in v.get("findings") or []:
+        print(f"  - {' '.join(str(x).split())[:300]}")
+    print(f"  record        {rec}\n  status page   {ROOT / STATUS_VIEW}"
+          + ("\n  the goal resumes with `loop.py start`" if gs else ""))
+
+
+def phase_pair(args: list, argv: list) -> None:
+    sub = args[1] if len(args) > 1 else ""
+    if sub == "start":
+        pair_start()
+    elif sub == "end":
+        pair_end(" ".join(args[2:]), audit="--no-audit" not in argv)
+    else:
+        die('usage: loop.py pair start | loop.py pair end "<what was '
+            'decided>" [--no-audit]')
+
+
 def phase_findings(args: list, source: str = "discussion") -> None:
     """`loop.py findings` prints what is new since the last sign-off (the
     front discussion opens with it); `loop.py findings add open "<text>"`
@@ -7603,7 +7805,7 @@ def main() -> None:
     cmd = next((a for a in argv if not a.startswith("-")), "")
     if cmd in ("status", "stop", "note", "pause-after", "manifest", "init",
                "signoff", "findings", "review-goal", "approve", "reject",
-               "view"):
+               "view", "pair"):
         DIE_HEAD = f"loop.py {cmd}: REFUSED"
     args = [a for a in argv if not a.startswith("-")]
 
@@ -7657,6 +7859,9 @@ def main() -> None:
     if args and args[0] == "view":                          # preview.9
         phase_view()
         return
+    if args and args[0] == "pair":                          # preview.10
+        phase_pair(args, argv)
+        return
     if args and args[0] == "signoff":
         phase_signoff(args)
         return
@@ -7698,6 +7903,8 @@ def main() -> None:
     machinery()
     g["budgets"] = {**(project_cfg().get("budgets") or {}), **g["budgets"]}
 
+    if pair_held() and (not args or args[0] == "start"):     # preview.10
+        die(pair_held())
     if args and args[0] == "start":
         gs0 = load(GSTATE, None)
         if isinstance(gs0, dict) and gs0.get("phase") == "redirected":

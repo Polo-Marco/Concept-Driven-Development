@@ -69,6 +69,17 @@ None touches `src/`, `tests/`, `Plan.md`, or `Triage.md`.
 - **Retro** reads `journal/` to surface patterns; it may write a retro
   summary into `journal/` but changes nothing else.
 
+## Pair Session Authority
+
+`[pair]` is the user and ONE session changing the tree together
+(`skills/mode-pair/SKILL.md`). `loop.py pair start` opens it; from then
+on the hook holds the session: it may write code, tests, the core
+files and — each change confirmed by the user — `Design.md`, and it
+commits (`pair:`), never pushes. `Goal.md`, `Findings.md`, `journal/`,
+`.claude/**` and whatever `Goal.md` forbids stay closed to it.
+`loop.py pair end` has one Evaluator audit everything it committed. No
+driver runs in that tree meanwhile.
+
 ## Strategist Session Authority
 
 The Strategist (`.claude/agents/cdd-strategist.md`) runs between

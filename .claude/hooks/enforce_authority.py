@@ -656,12 +656,14 @@ PROTECTED_ALWAYS = (
     # Findings.md; no session edits it. goal-state.json is the outer
     # driver's state.
     "findings.md", "goal-state.json",
+    "pair-state.json",          # preview.10: the driver opens and closes it
 )
 
 # 8.4.0-preview: the experiment contract. Only the Strategist writes it,
 # before the review freezes it; every other role reads it.
 STRATEGIST_FILES = ("experiment.md", "strategy.json")
-KNOWN_ROLES = ("strategist", "planner", "generator", "evaluator")
+KNOWN_ROLES = ("strategist", "planner", "generator", "evaluator",
+               "pair")                                     # preview.10
 
 # Git subcommands that mutate state (only the driver commits).
 #
@@ -1292,9 +1294,15 @@ def check_write(role: str, rel: str, boundary: list):
         return ("The loop's own machinery (.claude/, .git/) is not a "
                 "session's to write.")
     # preview.9: the owner's decided design, at the project root.
+    if role == "pair":
+        # with the user: code, tests, core files and Design.md. The
+        # driver's record stays the driver's.
+        return ("journal/ is the driver's record; `loop.py pair end` "
+                "writes this session's." if rel.startswith("journal/")
+                else None)
     if rel == "design.md":
         return ("Design.md is the owner's design; it changes with them, "
-                "in [discuss], never in a session of the loop.")
+                "in [discuss] or [pair], never in a session of the loop.")
     base = rel.rsplit("/", 1)[-1]
     if role == "strategist":
         if rel in STRATEGIST_FILES:
@@ -1369,7 +1377,14 @@ def boundary_env() -> list:
 def main() -> None:
     role = os.environ.get("CDD_ROLE", "").strip().lower()
     if not role:               # interactive session: human supervises
-        sys.exit(0)
+        # preview.10: except a [pair] session, which changes code with
+        # the user watching the result, not the diff. `loop.py pair
+        # start` leaves the marker; the session may write and commit, and
+        # is held to what binds every session of the project.
+        if not os.path.isfile(os.path.join(os.environ.get(
+                "CLAUDE_PROJECT_DIR", os.getcwd()), "pair-state.json")):
+            sys.exit(0)
+        role = os.environ["CDD_ROLE"] = "pair"    # what a denial names
 
     # 8.2.3: input the hook cannot read is DENIED. Unparseable stdin
     # exited 0, and a tool_input of the wrong type raised and exited 1
@@ -1404,6 +1419,8 @@ def main() -> None:
         CALL_SUMMARY = f"{raw_name}: " + json.dumps(raw_args)[:20000]
         deny(f"{why}. The user set it in the goal; it binds every "
              f"session.", net="forbid", token=why)
+    if tool is None and role == "pair":
+        sys.exit(0)             # the user's own session, their own tools
     if tool is None:
         CALL_SUMMARY = f"{tin}: (unmapped tool) " + raw_in[:200]
         deny(f"Tool '{tin}' is not one the CDD hook knows; a loop role "
@@ -1475,7 +1492,10 @@ def main() -> None:
         # acts on -- see git_write_denied(). The heredoc truncation and
         # both scrubs above are applied inside it.
         sub = git_write_denied(cmd)
-        if sub:
+        if sub == "push" and role == "pair":
+            deny("A pair session commits; pushing is the user's.",
+                 net="git", token=sub)
+        if sub and role != "pair":
             deny("Git write commands are driver-only in loop mode.",
                  net="git", token=sub)
         var = git_env_denied(cmd)                          # preview.7

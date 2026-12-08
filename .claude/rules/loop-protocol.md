@@ -12,7 +12,8 @@ At the **front** — `[init]` sets the direction (`Concept.md`), the
 `[loop]` Ask phase writes the goal with the user (`Goal.md`), and
 settles whatever only they can judge — and at the **end**, the final
 evaluation. In between only when the direction is wrong: a confirmed
-`redirect` stops the goal until the user changes `Goal.md`. No gate waits for a person — unless `Goal.md`
+`redirect` stops the goal until the user changes `Goal.md`. They may
+also come in by choice: `stop` between experiments, then `[pair]`. No gate waits for a person — unless `Goal.md`
 asks for one (`"human_gate": "first-plan"`: the first experiment's plan
 waits for `approve` / `reject`), because a constraint protects
 something no close-out can undo. The other exception is a
@@ -193,7 +194,8 @@ python3 .claude/driver/loop.py stop           # start resumes
 python3 .claude/driver/loop.py approve | reject "<why>"   # a human_gate
 python3 .claude/driver/loop.py status
 python3 .claude/driver/loop.py findings       # what is new since the last sign-off
-python3 .claude/driver/loop.py view           # the example and the status page, now
+python3 .claude/driver/loop.py view           # the owner's pages, now
+python3 .claude/driver/loop.py pair start | pair end "<what was decided>"
 python3 .claude/driver/loop.py pause-after "Phase N, Step M"
 python3 .claude/driver/loop.py note "<what you changed and why>"
 python3 .claude/driver/loop.py signoff accept|caveats|reject "<your words>"
@@ -210,9 +212,10 @@ python3 .claude/driver/loop.py signoff accept|caveats|reject "<your words>"
   (`--no-push`: you watch `status`).
 - `pause-after` stops cleanly after the named ticket PASSES and
   commits (`paused`); `start` resumes.
-- `signoff` writes your verdict and words into the final evaluation
-  (`journal/goal-*.md`), archives `Goal.md`, and commits. It prints,
-  never runs, the merge.
+- `signoff` writes your words into the final evaluation, archives
+  `Goal.md`, commits, and prints the merge.
+- `pair start` / `pair end`: `skills/mode-pair/SKILL.md`. No driver
+  starts meanwhile.
 
 **Push:** `.claude/driver/notify.sh` (see the `.example`) receives
 every event; a person reads `experiment_done`, `goal_finished`,
@@ -238,5 +241,5 @@ The ledger is the experiment's memory, `Findings.md` the goal's.
 
 - One goal per worktree, its experiments run one at a time;
   merge conflicts are the user's — no auto-resolution.
-- Four user commands (`[init]`, `[discuss]`, `[loop]`, `[retro]`). A
-  fifth must be demanded by a retro, not anticipated.
+- Five user commands (`[init]`, `[discuss]`, `[pair]`, `[loop]`,
+  `[retro]`). A sixth must be demanded by a retro, not anticipated.

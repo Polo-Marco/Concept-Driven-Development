@@ -90,6 +90,7 @@ as relevant to the topic:
 - Summarize what was decided and what remains open.
 - If docs changed, optionally commit: `docs: [summary of decision]`.
 - Recommend the next step:
+  - Something the user wants changed now, while they watch → `[pair]`.
   - Something to build, change or measure → `[loop] <goal>` (its Ask
     phase writes the goal with the user).
   - Still undecided → stay in discussion; nothing is committed to build.
