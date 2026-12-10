@@ -990,3 +990,114 @@ class TestManifest(DriverCase):
         m = loop.load(loop.write_manifest(), {})
         self.assertIn(".claude/hooks/enforce_authority.py", m["files"])
         self.assertNotIn(".claude/scheduled_tasks.lock", m["files"])
+
+
+class TestHelpAndOptions(DriverCase):
+    """preview.14 (retro-20261210 9.4): `--help` is help, and an option
+    nobody reads is refused instead of dropped."""
+
+    def test_help_prints_the_commands_and_does_nothing(self):
+        for args in (("--help",), ("-h",), ("init", "--help"),
+                     ("pair", "end", "--help")):
+            out = self.run_cmd(*args)
+            self.assertIn("pair run [--stall-min=N] -- <command>", out)
+            self.assertIn("init [--yes]", out)
+        self.assertFalse((self.tmp / ".claude" / "cdd.json").exists())
+        self.assertEqual(self.events(), [])
+
+    def test_an_unknown_option_is_refused(self):
+        err = self.dies(self.run_cmd, "status", "--jsno")
+        self.assertIn("loop.py: REFUSED", err)
+        self.assertIn("unknown option --jsno", err)
+        self.assertIn("unknown option -x",
+                      self.dies(self.run_cmd, "note", "-x was changed"))
+        # every option some command reads is known
+        for flag in ("--here", "--no-push", "--yes", "--force", "--new",
+                     "--clear", "--json", "--no-audit", "--change", "--run",
+                     "--usd", "--accept", "--source", "--timezone",
+                     "--tools", "--stall-min", "--min", "--language",
+                     "--forbid-read", "--forbid-write", "--forbid-text"):
+            self.assertIn(flag, loop.FLAGS)
+
+
+class TestInitHoldsTheProject(TestInit):
+    """preview.14: `init` writes the driver's .gitignore lines, the
+    language the owner reads and what no agent may touch."""
+
+    def test_the_drivers_lines_are_in_gitignore_from_the_first_commit(self):
+        self.init("--yes")                            # not a repository
+        self.assertFalse((self.tmp / ".gitignore").exists())
+        loop.sh("git init -q .")
+        out = self.init("--yes")
+        lines = (self.tmp / ".gitignore").read_text().splitlines()
+        for want in ("/events.jsonl", "__pycache__/", "journal/traces/",
+                     "/pair-state.json"):
+            self.assertIn(want, lines)
+        self.assertIn(".gitignore", out)
+        self.assertNotIn(".gitignore", self.init("--yes"))   # once
+
+    def test_the_forbid_lists_and_the_language_are_set_by_flag(self):
+        out = self.init("--yes", "--forbid-read", "data, private",
+                        "--forbid-text", "curl ,api.openai.com",
+                        "--language", "Traditional Chinese (Taiwan)")
+        cfg = loop.project_cfg()
+        self.assertEqual(cfg["forbid_read"], ["data", "private"])
+        self.assertEqual(cfg["forbid_text"], ["curl ", "api.openai.com"])
+        self.assertEqual(cfg["language"], "Traditional Chinese (Taiwan)")
+        self.assertNotIn("forbid_write", cfg)
+        self.assertIn("held by the hook in every session", out)
+        self.assertEqual(loop.project_cfg_problems(), [])
+        self.assertEqual(hook_verdict(
+            None, "Read", {"file_path": str(self.tmp / "data" / "a")},
+            None, str(self.tmp)), "deny")
+        # a flag sets its whole key; "-" clears it; the rest is kept
+        self.init("--yes", "--forbid-read", "-", "--language", "-")
+        cfg = loop.project_cfg()
+        self.assertNotIn("forbid_read", cfg)
+        self.assertNotIn("language", cfg)
+        self.assertEqual(cfg["forbid_text"], ["curl ", "api.openai.com"])
+
+    def test_the_interview_asks_for_them(self):
+        self.answers({"language you read": ["Deutsch"],
+                      "forbid_read": ["data,private"],
+                      "forbid_write": ["-"]})
+        self.cdd({"forbid_write": ["bench"]})
+        self.init()
+        cfg = loop.project_cfg()
+        self.assertEqual((cfg["language"], cfg["forbid_read"]),
+                         ("Deutsch", ["data", "private"]))
+        self.assertNotIn("forbid_write", cfg)
+
+    def test_a_loop_role_does_not_run_init(self):
+        self.addCleanup(os.environ.pop, "CDD_ROLE", None)
+        os.environ["CDD_ROLE"] = "generator"
+        self.assertIn("`init` is the user's", self.dies(
+            self.init, "--yes", "--forbid-read", "-"))
+
+    def test_a_list_read_and_grep_never_reach_is_not_ready(self):
+        self.cdd({"forbid_read": ["data"]})
+        loop.SETTINGS.write_text(json.dumps({"hooks": {"PreToolUse": [{
+            "matcher": "Bash|Write|Edit", "hooks": [{
+                "command": "python3 .claude/hooks/enforce_authority.py",
+                "onFailure": "block"}]}]}}))
+        self.assertIn("Read, Grep never reach the hook",
+                      loop.forbid_read_gap())
+        with self.assertRaises(SystemExit):
+            self.init("--yes")
+        self.assertIn("never reach the hook", self.dies(loop.machinery))
+
+    def test_the_file_is_checked(self):
+        self.cdd({"forbid_read": "data", "forbid_text": [""],
+                  "language": ""})
+        bad = " ".join(loop.project_cfg_problems())
+        for want in ("forbid_read: a list", "forbid_text: a list",
+                     "language: a name"):
+            self.assertIn(want, bad)
+
+    def test_the_goal_review_is_told_the_projects_lists(self):
+        self.cdd({"forbid_read": ["data"]})
+        loop.GOAL_MD.write_text(md_contract(
+            "Goal", {"goal": "g", "forbid_read": ["bench", "data"]}))
+        self.assertEqual(loop.forbid_list("forbid_read"), ["data", "bench"])
+        p = loop.goal_review_prompt(1, [], "")
+        self.assertIn('count for C5: {"forbid_read": ["data"]}', p)

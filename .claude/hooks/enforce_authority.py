@@ -19,9 +19,10 @@ Under either, a tool the hook cannot map is DENIED for a loop role.
 Role is set by the loop driver via env var CDD_ROLE
 (strategist | planner | generator | evaluator). Generator dispatches also
 set CDD_BOUNDARY (comma-separated path prefixes, relative to repo
-root). Interactive sessions have no CDD_ROLE and are not restricted —
-the human is the supervisor there. This hook is defense-in-depth for
-AUTONOMOUS sessions, not a sandbox; keep the VM itself contained.
+root). Interactive sessions have no CDD_ROLE: the matrix does not apply
+to them — the human is the supervisor there — but the user's forbid
+lists do (preview.14, hold_interactive()). This hook is defense-in-depth
+for AUTONOMOUS sessions, not a sandbox; keep the VM itself contained.
 
 Motivated by journal/from-tcocrai-retro-20260713-2.md defect #2:
 "the framework's authority matrix is prose in a prompt."
@@ -207,21 +208,36 @@ CONTRACT = re.compile(r"^##[ \t]+Contract[ \t]*\n(?:(?!^##[ \t]).)*?"
 
 
 def goal_forbid(root: str, also_write: bool = False) -> tuple:
-    """(forbid_read, forbid_text[, forbid_write]) from Goal.md's
-    Contract, each [] when absent."""
+    """(forbid_read, forbid_text[, forbid_write]): the project's own
+    lists (`.claude/cdd.json`) and then Goal.md's Contract, each []
+    when absent.
+
+    preview.14 (journal/retro-20261210.md, problems 3 and 4): the lists
+    lived only in Goal.md, so nothing held them while a project was
+    opened, between two goals, or after a sign-off archived the file --
+    and what an agent may read is a fact about the project's data, not
+    about one goal.
+    """
     try:
         with open(os.path.join(root, "Goal.md")) as fh:
             m = CONTRACT.search(fh.read())
         d = json.loads(m.group(1)) if m else {}
     except (OSError, ValueError):
         d = {}
-    if not isinstance(d, dict):
-        d = {}
+    try:
+        with open(os.path.join(root, ".claude", "cdd.json")) as fh:
+            proj = json.load(fh)
+    except (OSError, ValueError):
+        proj = {}
+    both = [x if isinstance(x, dict) else {} for x in (proj, d)]
 
     def strs(k):
-        v = d.get(k)
-        return [x for x in v if isinstance(x, str) and x] \
-            if isinstance(v, list) else []
+        out = []
+        for src in both:
+            v = src.get(k)
+            out += [x for x in v if isinstance(x, str) and x
+                    and x not in out] if isinstance(v, list) else []
+        return out
     if also_write:
         return strs("forbid_read"), strs("forbid_text"), strs("forbid_write")
     return strs("forbid_read"), strs("forbid_text")
@@ -234,7 +250,7 @@ def forbid_write_problem(rel: str) -> str:
     root = os.environ.get("CLAUDE_PROJECT_DIR", os.getcwd())
     fw = goal_forbid(root, also_write=True)[2]
     hit = forbidden_path(rel, fw, root) if fw else ""
-    return f"Goal.md forbids writing `{hit}` (forbid_write)" if hit else ""
+    return f"The project forbids writing `{hit}` (forbid_write)" if hit else ""
 
 
 def strings_in(v) -> list:
@@ -488,7 +504,8 @@ def copy_reach(exe: str, args: list, fr: list, user_fr: list,
     return ""
 
 
-def forbid_problem(name: str, args, root: str, record: bool = False) -> str:
+def forbid_problem(name: str, args, root: str, record: bool = False,
+                   traces: bool = True) -> str:
     """Why Goal.md forbids this call, or "" (8.4.0-preview.2).
 
     The user's constraints bind every session, and with nobody between
@@ -513,14 +530,15 @@ def forbid_problem(name: str, args, root: str, record: bool = False) -> str:
     texts = strings_in(args)
     for t in ([] if record else ft):
         if any(t in x for x in texts):
-            return f"Goal.md forbids `{t}` (forbid_text)"
+            return f"The project forbids `{t}` (forbid_text)"
     if not fr:
         return ""
     user_fr = fr
     # preview.3: the session transcripts hold whatever an earlier session
     # read -- the toy's panel found the forbidden source in one. (Git
     # cannot show them: they are gitignored.)
-    fr = fr + ["journal/traces"]
+    # preview.14: not for the user's own session -- a `[retro]` reads them.
+    fr = fr + (["journal/traces"] if traces else [])
     if name in ("Grep", "grep_search") and isinstance(args, dict):
         # preview.3: a search reads a forbidden file only when the file is
         # under where it looks (no path: the whole tree) AND its glob
@@ -538,16 +556,16 @@ def forbid_problem(name: str, args, root: str, record: bool = False) -> str:
             if g and not glob_reaches(g, [f] + files_under(root, f)):
                 continue
             if not where:
-                return (f"Goal.md forbids reading `{f}` (forbid_read), and a "
+                return (f"The project forbids reading `{f}` (forbid_read), and a "
                         f"search with no path reads the whole tree: give a "
                         f"path or a glob that leaves it out")
-            return f"Goal.md forbids reading `{f}` (forbid_read)"
+            return f"The project forbids reading `{f}` (forbid_read)"
         return ""
     if name in CONTENT_READ_TOOLS:
         for x in texts:
             hit = forbidden_path(x, fr, root, dirs=True, copies=True)
             if hit:
-                return f"Goal.md forbids reading `{hit}` (forbid_read)"
+                return f"The project forbids reading `{hit}` (forbid_read)"
         return ""
     if name in ("Bash",) or name in SHELL_TOOLS:
         # `:(exclude)x` is `:!x` (its parentheses would split the segment)
@@ -563,7 +581,7 @@ def forbid_problem(name: str, args, root: str, record: bool = False) -> str:
             exe = os.path.basename(words[0])
             hit = copy_reach(exe, words[1:], fr, user_fr, root)  # preview.7
             if hit:
-                return (f"Goal.md forbids reading `{hit}` (forbid_read; "
+                return (f"The project forbids reading `{hit}` (forbid_read; "
                         f"`{exe}` copies or packs a directory holding it). "
                         f"Leave it out (`rsync -a --exclude={hit} . "
                         f"/tmp/x`, `tar --exclude`, `zip -x`, `:!{hit}`), "
@@ -572,7 +590,9 @@ def forbid_problem(name: str, args, root: str, record: bool = False) -> str:
                 # A summary is not a read (the T2' audit checked the
                 # harness was untouched with `git diff --stat -- bench`);
                 # `git log` shows content only with a patch flag.
-                opts = set(words[2:])
+                # preview.14: `--stat=200` is `--stat` (the one denial
+                # of the first pair audit, journal/retro-20261210.md 9.1)
+                opts = {w.split("=", 1)[0] for w in words[2:]}
                 if opts & GIT_SUMMARY or (words[1] == "log" and not any(
                         w in ("-p", "--patch", "-L") or w.startswith("-L")
                         for w in words[2:])):
@@ -608,7 +628,7 @@ def forbid_problem(name: str, args, root: str, record: bool = False) -> str:
                                                "unzip"),
                     copies=True)), "")
                 if hit:
-                    return (f"Goal.md forbids reading `{hit}` "
+                    return (f"The project forbids reading `{hit}` "
                             f"(forbid_read; `{exe}`)" + (
                                 ". A summary (--stat, --name-only, --quiet) "
                                 "is not a read, and `:!<path>` leaves it out"
@@ -1375,6 +1395,68 @@ def boundary_env() -> list:
             if e]
 
 
+def hold_interactive(root: str) -> None:
+    """The user's own session (`[init]`, the Ask phase, `[discuss]`,
+    `[retro]`, a pair session after its end): the authority matrix does
+    not apply -- the human supervises -- but what the user FORBADE does.
+
+    preview.14. The documents said the forbid lists bind every session;
+    this hook left before reading them whenever CDD_ROLE was unset, so
+    a private directory was open to every interactive session of the
+    project and the user had been told the hook held it
+    (journal/retro-20261210.md, problem 3). Never fails closed here: a
+    call this cannot parse is the user's own, and goes through.
+
+    `forbid_text` is not applied to the calls that WRITE the lists
+    (Goal.md, .claude/cdd.json, a `loop.py` command): the Goal Setter
+    could otherwise never edit the goal that holds the string.
+    """
+    global CALL_SUMMARY
+    if not any(goal_forbid(root, also_write=True)):
+        sys.exit(0)
+    try:
+        call = json.loads(sys.stdin.read())
+        raw_name = (call.get("toolCall") or {}).get("name", "") \
+            if VIA == "agy" and "toolCall" in call \
+            else call.get("tool_name", "")
+        raw_args = (call.get("toolCall") or {}).get("args") \
+            if VIA == "agy" and "toolCall" in call \
+            else call.get("tool_input")
+        tool, tin = as_claude_call(call)
+    except Exception:
+        sys.exit(0)
+    tin = tin if isinstance(tin, dict) else {}
+    cmd = tin.get("command") if tool == "Bash" else ""
+    cmd = cmd if isinstance(cmd, str) else ""
+    path = tin.get("file_path", tin.get("notebook_path", "")) \
+        if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit") else ""
+    path = path if isinstance(path, str) else ""
+    lists = os.path.basename(path) in ("Goal.md", "cdd.json") \
+        or bool(re.search(r"\bloop\.py\b", cmd))
+    CALL_SUMMARY = f"{raw_name}: " + json.dumps(raw_args)[:20000]
+    why = forbid_problem(raw_name, raw_args, root, record=lists,
+                         traces=False)
+    if why:
+        deny(f"{why}. The user set it (Goal.md, or .claude/cdd.json); "
+             f"it binds every session, this one included.",
+             net="forbid", token=why)
+    targets = [path] if path else []
+    if cmd:
+        m = HEREDOC.search(strip_comments(cmd))
+        body = strip_comments(cmd)
+        targets = bash_write_targets(body[:m.start()] if m else body)
+    for t in targets:
+        if is_scratch(t):
+            continue
+        rel = norm(t)
+        fw = "" if rel.startswith("..") else forbid_write_problem(rel)
+        if fw:
+            deny(f"{fw}. The user set it (Goal.md, or .claude/cdd.json); "
+                 f"it binds every session, this one included.",
+                 net="forbid", token=rel)
+    sys.exit(0)
+
+
 def main() -> None:
     role = os.environ.get("CDD_ROLE", "").strip().lower()
     if not role:               # interactive session: human supervises
@@ -1382,9 +1464,10 @@ def main() -> None:
         # the user watching the result, not the diff. `loop.py pair
         # start` leaves the marker; the session may write and commit, and
         # is held to what binds every session of the project.
-        if not os.path.isfile(os.path.join(os.environ.get(
-                "CLAUDE_PROJECT_DIR", os.getcwd()), "pair-state.json")):
-            sys.exit(0)
+        root = os.environ.get("CLAUDE_PROJECT_DIR", os.getcwd())
+        if not os.path.isfile(os.path.join(root, "pair-state.json")):
+            os.environ["CDD_ROLE"] = "interactive"
+            hold_interactive(root)                         # preview.14
         role = os.environ["CDD_ROLE"] = "pair"    # what a denial names
 
     # 8.2.3: input the hook cannot read is DENIED. Unparseable stdin
@@ -1418,8 +1501,8 @@ def main() -> None:
         # the rest -- preview.4 live, a 600-character cut hid which part
         # of a long audit command was denied)
         CALL_SUMMARY = f"{raw_name}: " + json.dumps(raw_args)[:20000]
-        deny(f"{why}. The user set it in the goal; it binds every "
-             f"session.", net="forbid", token=why)
+        deny(f"{why}. The user set it (Goal.md, or .claude/cdd.json); "
+             f"it binds every session.", net="forbid", token=why)
     if tool is None and role == "pair":
         sys.exit(0)             # the user's own session, their own tools
     if tool is None:

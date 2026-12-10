@@ -1,4 +1,4 @@
-# Concept-Driven Development (CDD) 8.4.0-preview.13
+# Concept-Driven Development (CDD) 8.4.0-preview.14
 
 A session-based AI development pipeline that runs itself. You set a
 **direction**, agree a **goal** toward it, and a deterministic driver
@@ -8,7 +8,7 @@ shown impossible. Then it hands you one page to judge. Every line of
 code traces back to a **Concept**; everything learned on the way is in
 **Findings**. Git is the checkpoint system and the changelog.
 
-> **Preview.** 8.4.0-preview.13 changes how a project is driven (a goal
+> **Preview.** 8.4.0-preview.14 changes how a project is driven (a goal
 > runs as a chain of experiments with no human gate between). It lives
 > on the `cdd-8.4-preview` branch; deployments stay on 8.3.x until it
 > is promoted.
@@ -35,7 +35,7 @@ no session can move its own goalposts.
 |---|---|---|
 | `[init]` | The Opener | Once per project: the direction (`Concept.md`), the setup, an empty `Findings.md` — or the migration of an existing project's core documents. |
 | `[discuss]` | The Thinking Partner | Think. Change the direction with you; no code. |
-| `[pair]` | The Pair | Change it with you, now. You say what you want; one session records the decision in `Design.md`, changes the tree and shows you the pages; the driver audits what it committed. |
+| `[pair]` | The Pair | Change or measure it with you, now. You say what you want; one session records the decision in `Design.md`, changes the tree and shows you the pages; a long run goes through the driver (`pair run`); the driver audits what the session committed. |
 | `[loop] <goal>` | The Goal Setter | Do. A goal written with you → experiments until reached or impossible → you sign off. |
 | `[retro]` | The Coach | Improve. Review journals; tune the framework and your habits. |
 
@@ -134,12 +134,24 @@ matrix, mechanically enforced — do not remove it) and
 the Ask phase proposes. Every key is optional, `Goal.md` overrides each
 one, and an upgrade never touches the file. `loop.py init` at a
 terminal asks for each key (Enter keeps the value shown, `-` clears
-one; `--yes` asks nothing), updates the file key by key, and checks
-every CLI the way `start` will, exiting 1 on a `NOT READY` line.
+one; `--yes` asks nothing), updates the file key by key, writes the
+driver's lines into `.gitignore`, and checks every CLI the way `start`
+will, exiting 1 on a `NOT READY` line.
+
+`language` is what you read: every role writes its prose in it
+(Findings, summaries, records), while field names, JSON keys and
+verdict words stay as the driver parses them. `forbid_read`,
+`forbid_write` and `forbid_text` are the project's own lists — what no
+agent may read, write or send, whatever the goal. The hook holds them
+in **every** session of the project, interactive ones included, from
+the moment `loop.py init --forbid-read data,private` writes them; a
+`Goal.md` adds to them and cannot remove from them.
 
 ```json
 {
   "timezone": "Europe/Berlin",
+  "language": "Traditional Chinese (Taiwan)",
+  "forbid_read": ["data", "private"],
   "models": {"evaluator": "claude-opus-5-5", "evaluator_audit": "claude-sonnet-5-5"},
   "effort": {"generator": "medium"},
   "budgets": {"max_wall_hours": 24, "max_iterations": 20}
@@ -201,12 +213,14 @@ You:     [read the page, inspect the 2 transcripts it chose]
 Driver commands: `review-goal` (`--accept G<n> "<why>"`), `start`,
 `stop`, `status`, `check`,
 `findings`, `view`, `next [--change | --run] "<what>"`, `end-experiment
-"<why>"`, `pair start` / `pair end`, `pause-after "<ticket>"`,
+"<why>"`, `pair start` / `pair run -- <command>` / `pair wait` /
+`pair kill` / `pair end`, `pause-after "<ticket>"`,
 `note "<text>"`, `signoff`, and
 `approve` / `reject "<why>"` for a goal that asked for a human gate on
 its first plan (`"human_gate": "first-plan"` — for constraints no
-close-out can undo). `Goal.md`'s `forbid_read` / `forbid_text` are
-enforced by the hook for every role, as is `forbid_write`.
+close-out can undo). `loop.py --help` lists every command and option.
+The forbid lists (`Goal.md`'s and `.claude/cdd.json`'s) are enforced
+by the hook for every session.
 **Upgrading from 8.3.x:** `.claude/settings.json` is yours and is not
 overwritten, so add `Read|Grep|NotebookRead` to its PreToolUse matcher
 yourself; the driver refuses a goal with `forbid_read` until you do. Copy
@@ -243,7 +257,7 @@ The framework repo is itself a CDD project: retros and feedback from
 real projects go into `journal/`, `[retro] all` surfaces patterns, and a
 Maintainer session applies accepted recommendations, bumps the version
 and tags a release. Deployed projects upgrade by diffing tags
-(`git diff v8.3.3..v8.4.0-preview.13 -- CLAUDE.md .claude/ skills/`) and
+(`git diff v8.3.3..v8.4.0-preview.14 -- CLAUDE.md .claude/ skills/`) and
 re-copying — never by patching template files in place. Git history is
 the changelog. Playbook: [`MAINTENANCE.md`](MAINTENANCE.md).
 

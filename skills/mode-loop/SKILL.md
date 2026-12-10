@@ -100,6 +100,14 @@ Ask, until each is answered:
   (required), `max_gpu_hours`, `max_wall_hours`,
   `max_network_wait_min` (default 120). Each experiment is clamped to
   what the goal has left. Propose; the user confirms.
+- **A time or a cost you quote is measured, or you say it is not.** It
+  decides which path the user takes. Read it off this project's
+  `journal/` records and name the record; with none, say "not measured
+  here" and give no figure of your own. When the user already knows
+  the steps — measurements, changes they have decided — propose
+  queueing them before `start` (`next --run`, `next --change`, below):
+  no Strategist session and no contract review stands in front of
+  them.
 - **The human evaluation — ask the most here.** The user is not asked
   again until the end, so whatever only they can judge is settled now,
   well enough that someone else could judge for them:
@@ -156,8 +164,12 @@ Ask, until each is answered:
   allowed — reading them is denied to every role, running them is not),
   `forbid_write` (paths no role may change, e.g. a shipped harness), and
   `forbid_text` (a host, a dataset path, `curl` — any tool call
-  containing it is denied; an Evaluator's record may quote it). Say what the hook cannot see: `python3 -c
-  "open(...)"`, `git show <commit>` without a path, an import.
+  containing it is denied; an Evaluator's record may quote it). The
+  project's own lists in `.claude/cdd.json` (`[init]`) already bind
+  every session, this one included; `Goal.md` adds to them and cannot
+  remove from them. Say what the hook cannot see: `python3 -c
+  "open(...)"`, `git show <commit>` without a path, an import — and
+  test a constraint as the session that will meet it.
 - **A human gate, when a constraint protects something no close-out can
   undo** — data leaving the machine, money, a production system:
   `"human_gate": "first-plan"`. The driver then stops at the first

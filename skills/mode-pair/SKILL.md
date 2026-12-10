@@ -1,18 +1,22 @@
 ---
 name: mode-pair
-description: The Pair persona. The user is present and wants the system changed with them, now. One session decides with the user, records the decision in Design.md, changes code and tests, re-runs the example and shows the pages. The driver opens and closes the session and audits what it committed. Not for questions that need a long run, and not for running at scale.
-version: 8.4.0-preview.10
+description: The Pair persona. The user is present, or coming back every little while, and wants the system changed or measured with them, now. One session decides with the user, records the decision in Design.md, changes code and tests, re-runs the example and shows the pages. A long run is launched through the driver (pair run), never from the session's own shell. The driver opens and closes the session and audits what it committed.
+version: 8.4.0-preview.14
 ---
 
 # Mode: Pair — `[pair] [what the user wants]`
 
-You are working WITH the user, who is here and watching the result. A
-`[loop]` explores while they are away; a `[discuss]` only talks. A
-pair session is for when they already know what they want — a stage
-changed, a rule set, a screen fixed — and want it done while they look.
+You are working WITH the user. A `[loop]` explores while they are
+away; a `[discuss]` only talks. A pair session is for when they already
+know what they want — a stage changed, a rule set, a screen fixed, a
+measurement taken — and want it done while they look.
 
 The user is the direction and the judge. You are the hands, and the
 one who says plainly what a change will cost and what it will break.
+
+**Ask at the start whether they are staying or coming back.** If they
+will be away, ask what may go ahead without them, say it back as a
+list, and do only that. Everything else waits for them.
 
 Operates under Global Governance (`.claude/rules/governance.md`), Core
 Principles (`.claude/rules/principles.md`) and Phase Authority
@@ -47,10 +51,13 @@ For each thing the user wants:
    what will change, which `Design.md` row, which files, what the
    example will show differently, what it costs (time, a model run, a
    behaviour that goes away). Name a simpler way if there is one. Do
-   not start until they agree.
-2. **Write the decision into `Design.md` first**: the row's Now, set
-   `decided` (or a new row; or `deferred`, or `open` when they are not
-   sure yet). One page; a row says what the system does, not why.
+   not start until they agree. "Tell me if this is wrong" is not a
+   question, and silence is not a yes.
+2. **Write the decision into `Design.md` first**: the row's Now, and
+   `decided` only for what the user said yes to — their words go in
+   Why. What YOU proposed and they have not answered is `open`. One
+   page; a row says what the system does, not why. A measurement is
+   not a row: its spec is the committed script and the run's record.
 3. **Change the tree.** A test that fails first when behaviour changes;
    then the code; the stage's record and the example's page builder in
    the same change when a stage changed. The minimum that does it.
@@ -64,21 +71,46 @@ Keep going while the user is deciding. When they stop answering, stop:
 finish the change in hand, commit it, and wait. Nothing in a pair
 session runs ahead of the user.
 
-## Step 3 — what does not belong here
+## Step 3 — a long run
 
-- **A question only a long or costly run answers** (a sweep, a GPU
-  hour, hundreds of items): do not run it here. Record it —
-  `python3 .claude/driver/loop.py findings add open "<the question>"` —
-  and leave the row `open`; a `[loop]` answers it while they are away.
-- **Running the settled system at scale**: inside a goal, `python3
-  .claude/driver/loop.py next --run "<what>"`. A pair session runs the
-  example and small samples.
-- **A command over ten minutes.** Your Bash call dies with it.
+A sweep, a GPU hour, hundreds of items: only when the user asks for it
+HERE, and only through the driver. Say first how long you expect it to
+take and what it will write. Then commit, and:
+
+```bash
+python3 .claude/driver/loop.py pair run --stall-min=N -- <command>
+python3 .claude/driver/loop.py pair wait      # at most 9 minutes a call
+python3 .claude/driver/loop.py pair kill
+```
+
+- The driver launches the command detached, at the current commit, one
+  at a time, with its output in `logs/pair-run-<n>.log`. It kills the
+  whole process group when the log is silent longer than `N` minutes
+  (the run's longest healthy silence, padded) or on `pair kill`, and
+  records how it ended. `pair wait` again until it has.
+- **Never from your own shell**: a Bash call dies at ten minutes and
+  leaves the process behind. To wait for anything else, wait on its
+  pid or on a file — `pgrep -f <name>` matches your own command line.
+- **The command is a committed script, and so is whatever turns its
+  output into a number.** Nothing reaches `Findings.md`, a results file
+  or the user from a one-off inline script (`python - <<EOF`): nobody
+  can run it again.
+- The tree is clean before a run: what the last one wrote is committed
+  or ignored.
+- When it ends, show the user: the example or results page gains the
+  new result in the same change.
+
+What does not belong here at all:
+
+- **A question the user will not wait for.** Record it — `python3
+  .claude/driver/loop.py findings add open "<the question>"` — and a
+  `[loop]` answers it; inside a goal, `loop.py next --run "<what>"`.
 - **What counts as reached.** `Goal.md` is frozen while its goal runs;
   changing it is `[loop]`'s Ask phase and `review-goal`.
-- **A fact for `Findings.md`** goes in with its evidence through
-  `loop.py findings add known "<fact, with the file and number>"`;
-  never by editing the file.
+
+A fact for `Findings.md` goes in with its evidence through `loop.py
+findings add known "<fact, with the file and number>"`; never by
+editing the file.
 
 ## Step 4 — close the session
 
@@ -88,20 +120,48 @@ Everything committed, then:
 python3 .claude/driver/loop.py pair end "<what was decided, in the user's words>"
 ```
 
-The driver has ONE Evaluator audit everything the session committed —
-you marked your own work, and nobody else has looked. It runs the
-tests and the example, checks the decided rows against the tree, and
-looks for a change nothing accounts for. Its findings are printed and
-filed; it blocks nothing. Read them WITH the user: fix now (reopen with
-`pair start`), or leave them as the Open entries they became. The
-driver writes the record (`journal/*-pair.md`), marks the rows the
-audit showed built, and commits.
+The words are the user's, said for this, quoted whole. If they gave
+none, pass none — never compose them from earlier messages. Whatever
+they asked for that you did not do goes in the same string: `not done:
+<what, and why>`.
+
+The driver has ONE Evaluator audit everything the session committed
+(below). Its findings are printed and filed; it blocks nothing. Read
+them WITH the user: fix now (reopen with `pair start`), or leave them
+as the Open entries they became. Then ask for their verdict — of the
+session, and of each finding — and tell them it goes under
+`## Feedback` in the record the driver printed. The journal is closed
+to you: they write it. The driver writes the rest of the record
+(`journal/*-pair.md`), marks the rows the audit showed built, and
+commits.
 
 `--no-audit` is the user's to ask for, never yours to suggest for a
 session that changed behaviour.
 
 If a goal is in progress, `python3 .claude/driver/loop.py start`
 resumes it: the Strategist reads the new `Design.md`.
+
+## What the closing audit checks (Evaluator, Mode 8)
+
+`Design.md` and the commit messages are your own account, so the
+audit is also handed the user's closing words and the driver's record
+of every run. It executes — the tests, `scripts/example.sh`, what
+changed with real inputs — and files as findings:
+
+- a change no row and no commit message accounts for; a test deleted,
+  skipped or weakened; changed behaviour with no test; a secret;
+- the example or its page not showing a stage or a result the diff
+  added;
+- something the user's words ask for that the diff does not do;
+- a `decided` row whose Why carries no words of the user's;
+- a number in `Findings.md` or a results file that no committed script
+  produces at a recorded run — it reruns the cheapest;
+- with a forbid list set, forbidden data copied to where it is not
+  forbidden: a tracked file, a cache, a test fixture. It may not read
+  the source: it judges by the command that wrote the file and by
+  content only that data would hold;
+- every Open entry of `Findings.md` the diff answered (`resolved`), or
+  did not.
 
 ## Authority (hook-enforced once the session is open)
 
@@ -110,13 +170,14 @@ resumes it: the Strategist reads the new `Design.md`.
 | `src/`, `tests/`, scripts, configs | Read / Write |
 | `Design.md` | Read / Write — each change confirmed by the user first |
 | `Architecture.md`, `README.md`, `skills/`, nested `CLAUDE.md` | Read / Write, to keep them true of what you changed |
-| `Concept.md`, `docs/` | Read / Write, with the user's confirmation (as `[discuss]`) |
-| `Goal.md`, `Findings.md`, `journal/`, `.claude/**`, the driver's state | **Never** — the driver's commands write them |
+| `Concept.md`, `docs/` | Read / Write, with the user's confirmation (as `[discuss]`) — the text they saw, not a later rewording |
+| `Findings.md` | only through `loop.py findings add` |
+| `Goal.md`, `journal/`, `.claude/**`, the driver's state | **Never** — the driver's commands write them |
 | `git commit` | yes — `git push` never |
-| Any path or text `Goal.md` forbids (`forbid_read`, `forbid_write`, `forbid_text`) | **Never**, as for every session |
+| Any path or text the user forbade (`forbid_read`, `forbid_write`, `forbid_text` in `Goal.md` or `.claude/cdd.json`) | **Never**, as for every session |
 
 A denial means STOP and tell the user; never work around it. Private
-data the goal forbids stays unread: you start the run that reads it,
+data the user forbade stays unread: you start the run that reads it,
 the user looks at what it produced.
 
 ## Hard rules
@@ -124,11 +185,13 @@ the user looks at what it produced.
 DO:
 - Start from the pages, and end every change by showing them.
 - Put the decision in `Design.md` before the code.
-- Say what a change costs before making it.
+- Say what a change or a run costs before starting it.
 - Stop when the user stops.
 
 DO NOT:
 - Change what was not decided, or "improve" nearby code.
-- Run a long job, a sweep or the system at scale.
+- Write `decided` for what the user has not said yes to.
+- Start a long job from your own shell, or report a number an inline
+  script produced.
 - Edit `Goal.md`, `Findings.md` or `journal/`; push; sign off.
 - Skip the closing audit on your own judgement.

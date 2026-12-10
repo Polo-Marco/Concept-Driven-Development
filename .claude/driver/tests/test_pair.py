@@ -2,6 +2,8 @@
 (8.4.0-preview.10). The driver opens and closes the session; the hook
 holds it; one audit reads what it committed."""
 import json
+import os
+import signal
 
 from harness import DriverCase, hook_verdict, loop, md_contract
 
@@ -209,3 +211,165 @@ class TestPairHook(PairCase):
             "Read", self.path("data/private/a.txt")), "deny")
         self.assertEqual(self.verdict(
             "Bash", {"command": "rm pair-state.json"}), "deny")
+
+
+class TestPairRun(PairCase):
+    """preview.14 (journal/retro-20261210.md, problem 1): a long run
+    goes through the driver -- launched detached at a clean commit,
+    killed on silence or when asked, its end recorded and audited."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(self.reap)
+        self.run_cmd("pair", "start")
+
+    def reap(self):
+        ps = loop.load(self.tmp / "pair-state.json", {}) or {}
+        for r in ps.get("runs") or []:
+            for key, kill in (("sup", os.kill), ("pgid", os.killpg)):
+                try:
+                    kill(int(r[key]), signal.SIGKILL)
+                except (OSError, KeyError, TypeError, ValueError):
+                    pass
+
+    def script(self, body):
+        (self.tmp / "scripts").mkdir(exist_ok=True)
+        (self.tmp / "scripts" / "sweep.sh").write_text(body)
+        loop.sh("git add -A && git commit -qm 'pair: the sweep'")
+
+    def the_run(self, n=1):
+        ps = json.loads((self.tmp / "pair-state.json").read_text())
+        return next(r for r in ps["runs"] if r["n"] == n)
+
+    def exits(self, *args):
+        with self.assertRaises(SystemExit) as cm:
+            self.run_cmd(*args)
+        return cm.exception.code
+
+    def test_a_run_is_a_command_at_a_clean_commit(self):
+        (self.tmp / "scripts").mkdir()
+        (self.tmp / "scripts" / "sweep.sh").write_text("echo hi\n")
+        self.assertIn("commit first", self.dies(
+            self.run_cmd, "pair", "run", "--", "bash", "scripts/sweep.sh"))
+        self.assertIn("usage: loop.py pair run",
+                      self.dies(self.run_cmd, "pair", "run"))
+        loop.sh("git add -A && git commit -qm 'pair: the sweep'")
+        self.assertIn("--stall-min=<minutes > 0>", self.dies(
+            self.run_cmd, "pair", "run", "--stall-min=0", "--", "true"))
+        self.assertIn("no run was started",
+                      self.dies(self.run_cmd, "pair", "wait", "--min=0"))
+        self.assertIn("--min=<0..9>",
+                      self.dies(self.run_cmd, "pair", "wait", "--min=30"))
+
+    def test_the_driver_launches_it_and_the_audit_is_told(self):
+        self.script("echo step $2\necho 7 > logs/out.txt\n")
+        out = self.run_cmd("pair", "run", "--stall-min=5", "--", "bash",
+                           "scripts/sweep.sh", "--n", "3")
+        self.assertIn("run 1: running", out)
+        self.assertIn("silent for 5 min", out)
+        out = self.run_cmd("pair", "wait", "--min=1")
+        self.assertIn("run 1: finished, exit code 0", out)
+        self.assertIn("| step 3", out)
+        r = self.the_run()
+        self.assertEqual(r["command"], "bash scripts/sweep.sh --n 3")
+        self.assertEqual(r["commit"],
+                         loop.sh("git rev-parse HEAD").stdout.strip())
+        self.assertEqual((self.tmp / "logs" / "out.txt").read_text(), "7\n")
+        self.assertEqual((self.tmp / r["log"]).read_text(), "step 3\n")
+        self.assertIn("pair_run_end",
+                      [e["event"] for e in self.events()])
+        seen = self.audit({"verdict": "PASS", "summary": "ok"})
+        out = self.run_cmd("pair", "end", "run the sweep;",
+                           "not done: the tar into data/")
+        prompt = seen[0][1]
+        self.assertIn("<<run the sweep; not done: the tar into data/>>",
+                      prompt)
+        self.assertIn("run 1: finished, exit code 0", prompt)
+        self.assertIn("`bash scripts/sweep.sh --n 3` at " + r["commit"][:7],
+                      prompt)
+        text = next((self.tmp / "journal").glob("*-pair.md")).read_text()
+        self.assertIn("## Runs (launched by the driver)", text)
+        self.assertIn("- run 1: finished, exit code 0", text)
+        self.assertIn("write it under `## Feedback`", out)
+
+    def test_one_token_after_the_dashes_is_a_shell_line(self):
+        self.script("true\n")
+        self.run_cmd("pair", "run", "--", "echo a && echo b; exit 3")
+        self.assertEqual(self.exits("pair", "wait", "--min=1"), 1)
+        r = self.the_run()
+        self.assertEqual((r["rc"], r["how"]), (3, "FAILED, exit code 3"))
+        self.assertEqual((self.tmp / r["log"]).read_text(), "a\nb\n")
+
+    def test_one_at_a_time_and_kill_stops_the_whole_group(self):
+        self.script("sleep 60 & sleep 60\n")
+        self.run_cmd("pair", "run", "--", "bash", "scripts/sweep.sh")
+        pgid = self.the_run()["pgid"]
+        self.assertTrue(loop.group_alive(pgid))
+        self.assertIn("STILL RUNNING", self.run_cmd("pair", "wait",
+                                                    "--min=0"))
+        self.assertIn("One run at a time", self.dies(
+            self.run_cmd, "pair", "run", "--", "true"))
+        self.assertIn("It is still going", self.dies(
+            self.run_cmd, "pair", "end", "done"))
+        self.assertIn("run 1: killed: `pair kill`",
+                      self.run_cmd("pair", "kill"))
+        self.assertFalse(loop.group_alive(pgid))
+        self.assertIn("no run is going", self.run_cmd("pair", "kill"))
+        self.run_cmd("pair", "run", "--", "true")     # a second run
+        self.run_cmd("pair", "wait", "--min=1")
+        self.assertEqual(self.the_run(2)["rc"], 0)
+
+    def test_a_silent_run_is_killed_on_the_stall_clock(self):
+        self.script("echo started\nsleep 60\n")
+        self.run_cmd("pair", "run", "--stall-min=0.02", "--", "bash",
+                     "scripts/sweep.sh")
+        self.assertEqual(self.exits("pair", "wait", "--min=1"), 1)
+        r = self.the_run()
+        self.assertIn("killed: logs/pair-run-1.log silent", r["how"])
+        self.assertFalse(loop.group_alive(r["pgid"]))
+
+    def test_a_run_whose_supervisor_is_gone_is_closed_as_lost(self):
+        ps = json.loads((self.tmp / "pair-state.json").read_text())
+        ps["runs"] = [{"n": 1, "command": "x", "commit": "abc1234",
+                       "started": loop.now(), "t0": loop.time.time() - 600,
+                       "log": "logs/pair-run-1.log", "sup": 2 ** 22 + 7,
+                       "pgid": 2 ** 22 + 8}]
+        (self.tmp / "pair-state.json").write_text(json.dumps(ps))
+        self.assertEqual(self.exits("pair", "wait", "--min=0"), 1)
+        self.assertIn("lost: its supervisor is gone", self.the_run()["how"])
+        self.assertIsNone(self.the_run()["rc"])
+        self.audit({"verdict": "PASS"})
+        self.run_cmd("pair", "end")                   # nothing holds it
+
+
+class TestPairRecord(PairCase):
+    """preview.14 (retro-20261210, problems 5 and 9): what the record
+    and the audit are given."""
+
+    def test_no_words_are_none_given_and_never_composed(self):
+        self.run_cmd("pair", "start")
+        self.commit()
+        seen = self.audit({"verdict": "PASS"})
+        self.run_cmd("pair", "end")
+        self.assertIn("as given to the driver: (none given)", seen[0][1])
+        self.assertIn("- none", seen[0][1])           # no run either
+        text = next((self.tmp / "journal").glob("*-pair.md")).read_text()
+        self.assertIn("## Request\n(none given)", text)
+
+    def test_the_goals_draft_is_not_committed_with_the_session(self):
+        self.run_cmd("pair", "start")
+        self.commit()
+        loop.GOAL_MD.write_text("# a draft nobody reviewed\n")
+        self.audit({"verdict": "PASS"})
+        self.run_cmd("pair", "end", "a")
+        self.assertEqual(loop.sh("git status --porcelain").stdout.strip(),
+                         "?? Goal.md")
+        self.assertNotIn("Goal.md", loop.sh(
+            "git show --stat --format= HEAD").stdout)
+
+    def test_the_audit_reads_a_design_row_whole(self):
+        now = "併發 " + "x" * 230 + " 1／16／128"
+        (self.tmp / "Design.md").write_text(DESIGN.replace(
+            "plain text and JSON", now))
+        loop.sh("git add -A && git commit -qm design")
+        self.assertIn("1／16／128", loop.design_prompt())

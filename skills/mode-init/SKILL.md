@@ -2,7 +2,7 @@
 name: mode-init
 description: Opens a project under CDD, once, with the user present. A new project gets its direction (Concept.md), its setup (.claude/cdd.json, CLI wiring) and an empty Findings.md. An existing CDD project gets its core documents migrated to the north-star shape — Concept back to a direction, what the journals learned into Findings.md, Architecture back to the shared system — with everything moved, nothing deleted. A non-CDD repo gets a direction and an Architecture of what exists.
 author: framework
-version: 8.4.0-preview.1
+version: 8.4.0-preview.14
 ---
 
 # Mode: Init — `[init]`
@@ -33,19 +33,38 @@ Check that `CLAUDE.md`, `.claude/` and `skills/` were copied in (README
 
 ## Step 1 — setup
 
-Ask, in conversation: the time zone (IANA name), which CLIs roles may
-run on (`claude`, `cursor`, `agy`), and the project's default model and
-effort per role (`strategist`, `planner`, `generator`, `evaluator`,
-optional `evaluator_audit`). Write what differs from the built-in
-defaults into `.claude/cdd.json` (keys: `timezone`, `models`, `effort`,
-`budgets`), then run
+**First, before you open, convert or copy any of the user's data:**
+ask whether an agent may read it — all of it, only the samples they
+name, or none — and whether anything must not be written or sent.
+Until they answer, open none of it; a listing of names and sizes is
+not a read. Whatever an agent reads goes through the model's API: say
+so if they want nothing to leave the machine. Their answer is held by
+the hook from this moment, in every session, yours included:
+
+```bash
+python3 .claude/driver/loop.py init --yes --forbid-read data,private \
+    [--forbid-write <paths>] [--forbid-text "<a host, a command>"]
+```
+
+and it goes into `Concept.md`'s Principles in their words. Leave no
+copy of forbidden data where it is not forbidden (a preview, a cache).
+
+Then ask, in conversation: the time zone (IANA name), the language
+they read (`--language "Traditional Chinese (Taiwan)"`: every role
+then writes its prose in it), which CLIs roles may run on (`claude`,
+`cursor`, `agy`), and the project's default model and effort per role
+(`strategist`, `planner`, `generator`, `evaluator`, optional
+`evaluator_audit`). Write what differs from the built-in defaults into
+`.claude/cdd.json` (keys: `timezone`, `language`, `models`, `effort`,
+`budgets`, the three `forbid_*` lists), then run
 
 ```bash
 python3 .claude/driver/loop.py init --yes --tools claude[,cursor,agy]
 ```
 
-which wires the other CLIs' hooks and checks every CLI. Relay any `NOT
-READY` line; the user fixes it before a goal can start.
+which writes the driver's lines into `.gitignore`, wires the other
+CLIs' hooks and checks every CLI. Relay any `NOT READY` line; the user
+fixes it before a goal can start.
 
 ## Step 2 — the direction
 
@@ -191,6 +210,7 @@ DO:
 - Prove the migration changed no code: the tests pass unchanged.
 
 DO NOT:
+- Open the user's data before they have said an agent may.
 - Put goals, numbers to hit, status or experiment lists in `Concept.md`.
 - Delete a document, a journal record or a result.
 - Write `Findings.md` by hand — only `loop.py findings`.

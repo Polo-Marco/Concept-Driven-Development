@@ -2276,3 +2276,101 @@ in the same release:
   the driver-written contract), not the 90-character title.
 
 391 → 393 tests.
+
+### 8.4.0-preview.14 — from the first project opened on preview.13
+
+Source: `journal/retro-20261210.md` — one day of a new project: `[init]`,
+the Ask phase of a `[loop]` that was never started, and a `[pair]`
+session of 4 h 16 min whose closing audit returned FINDINGS. No driver
+experiment ran. The owner decided all eleven items (2026-12-10).
+
+**What the day showed.** The owner knew what to measure and came back
+every 20–50 minutes. `[loop]` was not chosen because the Goal Setter
+put its overhead at "60–90 minutes per experiment" — a figure nothing
+had measured — and `[pair]` forbade long work, so 172 of the pair
+session's 256 minutes went on five sweeps the rule said not to run,
+launched from the session's own shell with none of a trial's checks.
+
+1. **`loop.py pair run [--stall-min=N] -- <command>`, `pair wait`,
+   `pair kill`.** The driver owns a pair session's long run as it owns
+   a trial: a detached supervisor (`pair_supervise()`) launches the
+   command in its own process group at a CLEAN commit, one at a time,
+   output in `logs/pair-run-<n>.log`; kills the group on the stall
+   clock or on `pair kill`; and records command, commit, minutes and
+   exit code in `pair-state.json`, which the record (`## Runs`) and the
+   closing audit are given. `pair wait` blocks at most nine minutes
+   and exits 1 on a run that ended badly. Incidents: a foreground wait
+   hit the 600 s Bash cap and left an engine holding 60 GB of GPU
+   memory (12 min); `until ! pgrep -f setup_install.sh` matched its own
+   command line (24 min); at least eight comparisons were one-off
+   inline scripts, so the audit's debt was "nothing committed
+   reproduces the report". This revises the preview.13 decision that a
+   run lives only inside a goal: `next --run` is still the goal's, with
+   a Planner and a provenance audit; `pair run` is the session's, with
+   the owner there. A measurement is no longer a `Design.md` row (the
+   page was at 1,141 of 1,200 words after eleven rows of sweep
+   parameters).
+2. **The forbid lists bind the user's own sessions, and live with the
+   project.** The hook left before reading them whenever `CDD_ROLE` was
+   unset, while three documents said "every session": `data/` and
+   `private/` were open to `[init]`, the Ask phase, the session after
+   `pair end` and `[retro]`, and the Goal Setter had told the owner the
+   hook held them (it had tested as a loop role). `hold_interactive()`
+   now applies `forbid_read` / `forbid_write` / `forbid_text` there —
+   never the matrix, never fail-closed on a call it cannot parse, and
+   not `forbid_text` on the calls that write the lists themselves. The
+   lists may also be set for the project in `.claude/cdd.json`
+   (`loop.py init --forbid-read a,b …`): Goal.md's are added to them.
+   A list that lived only in Goal.md held nothing before the first
+   goal, between goals, or after a sign-off archived the file.
+   `journal/traces/` stays forbidden to loop roles only: `[retro]`
+   reads it.
+3. **`[init]` asks before it opens the user's data.** It had rendered
+   five pages of a PDF and read three, eleven minutes before anyone
+   asked whether an agent may; two non-sample previews were left in a
+   cache no list covered. The answer goes through item 2.
+4. **`decided` means the user said yes.** Three `Design.md` rows were
+   written `decided` with content the session chose ("tell me if this
+   is wrong"), and 132 minutes of sweeps started on silence. A row the
+   session proposed stays `open` until answered; a user who is leaving
+   says what may go ahead.
+5. **The Goal Setter quotes a measured time or says it has none**, and
+   proposes queueing known steps (`next --run`, `next --change`)
+   before `start`.
+6. **`"language"` in `.claude/cdd.json`** is appended to every role's
+   prompt (`language_note()`): prose in the owner's language, parsed
+   names untouched. One audit had put five English entries into a
+   Findings.md of thirty-seven in Traditional Chinese.
+7. **Five defects** (problem 9): `--stat=200` is a summary like
+   `--stat` (the day's only denial); `design_prompt()` no longer cuts a
+   row at 200 characters ("1／16／128" reached the audit as
+   "1／16／1"); `pair end` leaves an untracked `Goal.md` out of its
+   commit; `-h` / `--help` print the usage and an unknown option is
+   refused (`loop.py init --help` had run init, and every `-` argument
+   was dropped unread); `loop.py init` writes the driver's `.gitignore`
+   lines, so a project's first `git add -A` no longer takes
+   `events.jsonl` and `__pycache__`.
+8. **Mode 8 has a specification**: `cdd-evaluator.md` names it and
+   `skills/mode-pair/SKILL.md` lists what it checks, where the audited
+   session reads it too. Added: the user's closing words against the
+   diff, a `decided` row with no words of the user's, a number no
+   committed script produces, forbidden data copied to where it is not
+   forbidden, and EVERY Open entry (U8–U10 had been answered and stayed
+   Open).
+9. **`pair end`'s words are the user's or none**; what was asked and
+   not done is said in them; the driver's last line asks the user for
+   `## Feedback`.
+10. `phase-authority.md` and `CLAUDE.md` now say what `mode-pair`
+    said: a pair session writes Findings through `loop.py findings
+    add`.
+11. **Wait on a pid or a file, never `pgrep -f <name>`**
+    (`generator-protocol.md`, `mode-pair`).
+
+`loop.py init` is refused under a `CDD_ROLE`: with the lists now in a
+file a driver command writes, a loop role could otherwise clear them.
+
+Not taken: "one decision, one commit" was broken in five of ten commits
+at no recorded cost; the example page's depth (one of five
+measurements shown) was caught by the audit as it should be.
+
+393 → 423 tests.

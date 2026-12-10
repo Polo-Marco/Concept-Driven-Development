@@ -31,7 +31,9 @@ Loop additions: `Goal.md`, `Findings.md`, `ledger.jsonl`,
 `loop-state.json`, `goal-state.json`, `events.jsonl` are **read-only
 to ALL sessions** (user- or driver-owned; hook-enforced).
 `Design.md` is the user's decided design: `[init]` and `[discuss]`
-write it with them, and no session of a loop does.
+write it with them, and no session of a loop does. The user's forbid
+lists (`Goal.md`, `.claude/cdd.json`) bind every session, interactive
+ones included.
 `Experiment.md` and `strategy.json` are the **Strategist's** — the only
 files it may write, before the contract review freezes them (the driver
 writes `Experiment.md` for the owner's change or run).
@@ -76,10 +78,11 @@ None touches `src/`, `tests/`, `Plan.md`, or `Triage.md`.
 (`skills/mode-pair/SKILL.md`). `loop.py pair start` opens it; from then
 on the hook holds the session: it may write code, tests, the core
 files and — each change confirmed by the user — `Design.md`, and it
-commits (`pair:`), never pushes. `Goal.md`, `Findings.md`, `journal/`,
-`.claude/**` and whatever `Goal.md` forbids stay closed to it.
-`loop.py pair end` has one Evaluator audit everything it committed. No
-driver runs in that tree meanwhile.
+commits (`pair:`), never pushes. `Goal.md`, `journal/`, `.claude/**`
+and whatever the user forbade stay closed to it; `Findings.md` it
+writes only through `loop.py findings add`, and a long run it starts
+only through `loop.py pair run`. `loop.py pair end` has one Evaluator
+audit everything it committed. No driver runs in that tree meanwhile.
 
 ## Strategist Session Authority
 

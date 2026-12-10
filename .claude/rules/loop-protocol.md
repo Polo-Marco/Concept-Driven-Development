@@ -17,7 +17,7 @@ ends the running one, `stop` then `[pair]` changes the tree. No gate
 waits for a person — unless `Goal.md` asks for one (`"human_gate":
 "first-plan"`: the first plan waits for `approve` / `reject`). The
 other exception is a machine that cannot continue (a dead host, a
-lapsed login, a full disk, a long outage): the driver alerts
+lapsed login, a full disk, an outage): the driver alerts
 and stops; `start` resumes.
 
 ## Control principles
@@ -50,16 +50,16 @@ and stops; `start` resumes.
    - A git location variable (`GIT_DIR`, `GIT_WORK_TREE`, …) set
      outside `/tmp` is denied; after each session the driver puts
      back HEAD, its branch and `.git/config` (`git_restored`).
-   - `Goal.md`'s `forbid_read` (reading a path, by any tool, a reader
+   - The user's `forbid_read` (reading a path, by any tool, a reader
      command, or copying or archiving its directory, bar the whole
      project into `/tmp`; running it stays allowed), `forbid_write` (a
-     path no role may write, through any tool) and `forbid_text` (any
-     call containing the string, except the audit's own record,
-     `Evaluation.md` / `verdict.json`, which may quote what was denied)
-     are denied to every role. A git reader reads what its
-     pathspecs do not exclude (`:!<path>`). Read and
-     Grep reach the hook only if `.claude/settings.json`'s matcher names
-     them; `machinery()` refuses a goal with `forbid_read` otherwise.
+     path nobody may write, through any tool) and `forbid_text` (any
+     call containing the string; the audit's own record may quote it)
+     (`Goal.md`, or the project's `.claude/cdd.json`)
+     are denied to every session, the user's own included. A git
+     reader reads what its pathspecs do not exclude (`:!<path>`). Read
+     and Grep reach the hook only if `.claude/settings.json`'s matcher
+     names them (`machinery()` checks).
    - Denials go to `logs/denials.log` and surface as `hook_denials`.
      Denying a command that merely NAMES a protected file is a hook
      defect: report it, do not route around it.
@@ -185,15 +185,16 @@ names what to open first.
 ## User commands
 
 ```bash
-python3 .claude/driver/loop.py review-goal    # Mode 0, with the user
+python3 .claude/driver/loop.py review-goal    # Mode 0, with you
 python3 .claude/driver/loop.py review-goal --accept [G<n>] "<why>"
 python3 .claude/driver/loop.py start          # detached, or resume
 python3 .claude/driver/loop.py stop           # start resumes
 python3 .claude/driver/loop.py approve | reject "<why>"   # a human_gate
 python3 .claude/driver/loop.py status
-python3 .claude/driver/loop.py findings       # what is new since the last sign-off
-python3 .claude/driver/loop.py view           # the owner's pages, now
+python3 .claude/driver/loop.py findings       # new since the last sign-off
+python3 .claude/driver/loop.py view           # the owner's pages
 python3 .claude/driver/loop.py pair start | pair end "<what was decided>"
+python3 .claude/driver/loop.py pair run -- <command> | pair wait | pair kill
 python3 .claude/driver/loop.py next [--change | --run] [--usd=N] "<what>"
 python3 .claude/driver/loop.py end-experiment "<why>"
 python3 .claude/driver/loop.py pause-after "Phase N, Step M"  # after it PASSES; start resumes
@@ -212,9 +213,9 @@ python3 .claude/driver/loop.py signoff accept|caveats|reject "<your words>"
   (`--no-push`: you watch `status`).
 - `signoff` writes your words into the final evaluation, archives
   `Goal.md`, commits, and prints the merge.
-- `pair start` / `pair end`: `skills/mode-pair/SKILL.md`.
+- `pair …`: `skills/mode-pair/SKILL.md`; `--help`: every option.
 
-**Push:** `.claude/driver/notify.sh` (see the `.example`) receives
+**Push:** `.claude/driver/notify.sh` receives
 every event; a person reads `experiment_done`, `goal_finished`,
 `goal_redirect` and `machine_stopped`.
 

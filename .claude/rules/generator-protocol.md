@@ -78,7 +78,9 @@ For each ticket, in order:
 - **Your Bash call is capped at 600 s.** A run that needs longer dies
   with the call and the ticket is retried for nothing. Launch it
   detached (`nohup … > logs/latest.log 2>&1 &`) and poll in waits
-  under 600 s; if the Run Command cannot be made to fit, that is a Spec
+  under 600 s — on its pid (`kill -0 $pid`) or on a file it writes,
+  never `pgrep -f <name>`, which matches your own command line and
+  never ends. If the Run Command cannot be made to fit, that is a Spec
   defect — STOP and report it, do not abandon a run.
 
 ### 3c. Retry on Failure

@@ -358,3 +358,22 @@ class TestOtherCliDispatch(SessionCase):
         cmd, _ = loop.other_cli("agy", "gemini-pro-orchestrator", "medium",
                                 "evaluator", "p")
         self.assertEqual(cmd[cmd.index("--effort") + 1], "medium")
+
+
+class TestLanguage(SessionCase):
+    """preview.14 (retro-20261210 R9): every role is told the language
+    the owner reads; what the driver parses stays as specified."""
+
+    def test_the_prompt_names_the_owners_language(self):
+        self.write_goal()
+        seen = self.stub_run(lambda n, cmd, k: envelope())
+        loop.claude({}, "evaluator", "audit this")
+        self.assertEqual(seen[0][1]["input"], "audit this")
+        (self.tmp / ".claude" / "cdd.json").write_text(json.dumps(
+            {"language": "Traditional Chinese (Taiwan)"}))
+        loop.claude({}, "planner", "plan this")
+        sent = seen[1][1]["input"]
+        self.assertTrue(sent.startswith("plan this\n\nThe owner reads "
+                                        "Traditional Chinese (Taiwan)."))
+        for kept in ("`**Boundary:**`", "JSON keys", "`defect:`", "PASS"):
+            self.assertIn(kept, sent)

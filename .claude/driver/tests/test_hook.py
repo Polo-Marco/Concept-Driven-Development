@@ -524,3 +524,97 @@ class TestTranscriptsGoToThePrimaryTree(unittest.TestCase):
         d = Path(tempfile.mkdtemp(prefix="cdd-nogit-")).resolve()
         self.addCleanup(shutil.rmtree, d, ignore_errors=True)
         self.assertEqual(mod.primary_tree(d), d)
+
+
+class TestInteractive(unittest.TestCase):
+    """preview.14 (journal/retro-20261210.md, problems 3 and 4): the
+    user's own session -- [init], the Ask phase, [retro] -- is held to
+    what they forbade, in Goal.md or for the project in
+    .claude/cdd.json, and to nothing else."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        os.makedirs(os.path.join(self.root, ".claude"))
+
+    def project(self, **forbid):
+        Path(self.root, ".claude", "cdd.json").write_text(json.dumps(forbid))
+
+    def decide(self, tool, tin, role=None, raw=None):
+        return hook_verdict(role, tool, tin, None if role is None else "",
+                            self.root, raw)
+
+    def path(self, rel):
+        return {"file_path": os.path.join(self.root, rel)}
+
+    def test_with_nothing_forbidden_it_is_unrestricted(self):
+        for tool, tin in (("Write", self.path("Goal.md")),
+                          ("Write", self.path(".claude/settings.json")),
+                          ("Bash", {"command": "git push"}),
+                          ("Read", self.path("data/a.txt"))):
+            self.assertEqual(self.decide(tool, tin), "allow", tin)
+        self.assertEqual(self.decide(None, None, raw="not json"), "allow")
+
+    def test_the_projects_own_lists_hold_it(self):
+        self.project(forbid_read=["data", "private"],
+                     forbid_write=["data"], forbid_text=["curl "])
+        D, A = "deny", "allow"
+        for tool, tin, want in (
+                ("Read", self.path("data/a.txt"), D),
+                ("Bash", {"command": "cat private/p1.json"}, D),
+                ("Grep", {"pattern": "x", "path": "data"}, D),
+                ("Bash", {"command": "python3 src/run.py data/a.pdf"}, A),
+                ("Bash", {"command": "ls src"}, A),
+                ("Write", self.path("data/report.tar"), D),
+                ("Bash", {"command": "echo x > data/y"}, D),
+                ("Bash", {"command": "curl https://example.com"}, D),
+                # the matrix is not applied: the human supervises
+                ("Write", self.path("src/a.py"), A),
+                ("Write", self.path("Architecture.md"), A),
+                ("Write", self.path(".claude/x.md"), A),
+                ("Bash", {"command": "git commit -m x && git push"}, A),
+                # a [retro] reads the transcripts; a loop role does not
+                ("Read", self.path("journal/traces/s.jsonl"), A)):
+            self.assertEqual(self.decide(tool, tin), want, tin)
+        self.assertEqual(self.decide(
+            "Read", self.path("journal/traces/s.jsonl"), "evaluator"), D)
+        # a call it cannot parse is the user's own, never a denial
+        self.assertEqual(self.decide(None, None, raw="not json"), A)
+        self.assertEqual(self.decide(None, None, raw="[1]"), A)
+        log = Path(self.root, "logs", "denials.log").read_text()
+        self.assertIn("\tinteractive\tThe project forbids reading `data`",
+                      log)
+
+    def test_the_calls_that_write_the_lists_may_name_the_text(self):
+        self.project(forbid_text=["curl "])
+        for tool, tin in (
+                ("Edit", {**self.path("Goal.md"), "old_string": "curl ",
+                          "new_string": "wget "}),
+                ("Write", {**self.path(".claude/cdd.json"),
+                           "content": '{"forbid_text": ["curl "]}'}),
+                ("Bash", {"command": "python3 .claude/driver/loop.py init "
+                                     "--yes --forbid-text 'curl '"})):
+            self.assertEqual(self.decide(tool, tin), "allow", tin)
+        self.assertEqual(self.decide(
+            "Write", {**self.path("notes.md"), "content": "curl x"}), "deny")
+
+    def test_a_goal_adds_to_the_projects_lists_for_every_session(self):
+        self.project(forbid_read=["data"])
+        Path(self.root, "Goal.md").write_text(md_contract(
+            "Goal", {"goal": "g", "forbid_read": ["bench/train.py"]}))
+        for role in (None, "evaluator", "generator"):
+            for rel in ("data/a.txt", "bench/train.py"):
+                self.assertEqual(self.decide("Read", self.path(rel), role),
+                                 "deny", (role, rel))
+        self.assertEqual(hook.goal_forbid(self.root, also_write=True),
+                         (["data", "bench/train.py"], [], []))
+
+    def test_a_stat_with_a_width_is_still_a_summary(self):
+        self.project(forbid_read=["bench"])
+        for cmd, want in (
+                ("git diff --stat=200 HEAD~1 -- bench", "allow"),
+                ("git diff --stat HEAD~1 -- bench", "allow"),
+                ("git show --stat=120,80 HEAD", "allow"),
+                ("git diff HEAD~1 -- bench", "deny")):
+            self.assertEqual(self.decide("Bash", {"command": cmd},
+                                         "evaluator"), want, cmd)

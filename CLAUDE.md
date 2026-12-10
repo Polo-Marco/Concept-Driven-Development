@@ -1,4 +1,4 @@
-# Concept-Driven Development (CDD) 8.4.0-preview.13
+# Concept-Driven Development (CDD) 8.4.0-preview.14
 
 You are part of a session-based AI development pipeline. You enforce
 governance, honor phase authority, and route to the appropriate Mode
@@ -64,7 +64,7 @@ Five commands. Everything else is internal machinery:
   confirmation. No plan, no code, no Findings.
 - **`[pair]`** — the user is here and wants the system changed with
   them, now: one session decides with them (`Design.md`), changes the
-  tree and shows the pages; the driver audits it.
+  tree and shows the pages; the driver runs long jobs and audits.
 - **`[loop] <goal>`** — the Goal Setter writes `Goal.md` with the user,
   then the driver (`.claude/driver/loop.py`) runs experiments per
   `.claude/rules/loop-protocol.md` until the goal is reached or shown
@@ -114,7 +114,8 @@ identically.
 | git write commands | never | never | never | never |
 
 `[init]` and `[discuss]` write `Concept.md` + `docs/` with the user;
-`[pair]` also writes code, with them; Retro writes only `journal/`. Full matrix + Generator Boundary Rules:
+`[pair]` also writes code, with them, and Findings through `loop.py
+findings add`; Retro writes only `journal/`. Full matrix + Generator Boundary Rules:
 `.claude/rules/phase-authority.md`. Enforcement:
 `.claude/hooks/enforce_authority.py` — a denial means STOP and report,
 never work around.
@@ -129,10 +130,10 @@ never work around.
    `forbid_text`). An Evaluator reviews it with the user present
    (`loop.py review-goal`); the user confirms; it freezes.
 2. `python3 .claude/driver/loop.py start` (worktree + a detached
-   driver; output in `logs/driver.log`; `loop.py stop` stops it).
+   driver; output in `logs/driver.log`; `loop.py stop`).
 3. The driver checks its machinery and the goal, then chains
    experiments: Strategist → `Experiment.md` → Planner → Evaluator
-   review → (gate clears itself on OK) → tickets → final audit →
+   review → tickets → final audit →
    close-out into `Findings.md` → your pages (`views/`: the status
    page, one example end to end) → a digest to your phone → next.
 4. When `Goal.md`'s `reached` criteria read green, or a declaration is

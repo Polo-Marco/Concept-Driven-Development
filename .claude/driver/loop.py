@@ -284,7 +284,10 @@ OPS = {">=": operator.ge, ">": operator.gt, "<=": operator.le,
 # goal.json wins over it; it wins over the built-in defaults. Only keys
 # something reads are accepted.
 PROJECT_KEYS = ("timezone", "models", "effort", "budgets",
-                "example_timeout_s")                    # preview.9
+                "example_timeout_s",                    # preview.9
+                "language", "forbid_read", "forbid_write",
+                "forbid_text")                          # preview.14
+FORBID_KEYS = ("forbid_read", "forbid_write", "forbid_text")
 
 
 def project_cfg() -> dict:
@@ -333,6 +336,15 @@ def project_cfg_problems() -> list:
     if "example_timeout_s" in d and not (
             is_number(d["example_timeout_s"]) and d["example_timeout_s"] > 0):
         out.append("example_timeout_s must be a positive number of seconds")
+    for k in FORBID_KEYS:                                   # preview.14
+        v = d.get(k, [])
+        if not isinstance(v, list) or not all(
+                isinstance(x, str) and x.strip() for x in v):
+            out.append(f"{k}: a list of non-empty strings, or leave it out")
+    if "language" in d and not (isinstance(d["language"], str)
+                                and d["language"].strip()):
+        out.append('language: a name such as "Traditional Chinese '
+                   '(Taiwan)", or leave it out')
     return out
 
 
@@ -461,6 +473,38 @@ def read_contract(path: Path):
 
 def goal_cfg() -> dict:
     return read_contract(GOAL_MD) or {}
+
+
+def forbid_list(key: str) -> list:
+    """What the user forbade under `key`: the project's own list
+    (`.claude/cdd.json`), then Goal.md's -- the union the hook holds
+    (preview.14, journal/retro-20261210.md problems 3 and 4: a list
+    that lived only in Goal.md bound nothing while the project was
+    opened, between goals, or once a sign-off archived the file)."""
+    out = []
+    for src in (project_cfg(), goal_cfg()):
+        v = src.get(key)
+        out += [x for x in v if isinstance(x, str) and x
+                and x not in out] if isinstance(v, list) else []
+    return out
+
+
+def language_note() -> str:
+    """preview.14: `.claude/cdd.json` "language" -- what the owner
+    reads. One pair audit wrote five English entries into a Findings.md
+    of thirty-seven in Traditional Chinese (journal/retro-20261210.md,
+    R9). Only prose moves: what the driver parses stays as specified."""
+    lang = project_cfg().get("language")
+    if not (isinstance(lang, str) and lang.strip()):
+        return ""
+    return (f"\n\nThe owner reads {lang.strip()}. Write the prose a person "
+            "reads in it: reasons, summaries, findings, what an experiment "
+            "showed, questions. Keep exactly as specified whatever the "
+            "driver parses or compares -- headings and field names (`### "
+            "Phase N, Step M`, `**Boundary:**`, `## Contract`), JSON keys, "
+            "verdict words (PASS, OK, REVISE, ...), the kind that opens a "
+            "line (`defect:`, `fact:`, `question:`, `debt:`) -- and paths, "
+            "commands and code.")
 
 
 def experiment_cfg() -> dict:
@@ -610,9 +654,9 @@ def git_restore(before: dict, role: str) -> list:
     return done
 
 
-def git_commit(message: str) -> str:
-    """Commit the whole tree. Returns the new short SHA, or "" if
-    nothing was committed.
+def git_commit(message: str, leave: tuple = ()) -> str:
+    """Commit the whole tree (bar `leave`). Returns the new short SHA,
+    or "" if nothing was committed.
 
     v8.1.2: the result used to be unchecked. `sh()` captures output and
     ignores the return code, so a commit that FAILED -- no git identity
@@ -625,7 +669,8 @@ def git_commit(message: str) -> str:
     an external process succeeded because nobody asked it.
     """
     before = sh("git rev-parse HEAD").stdout.strip()
-    sh("git add -A")
+    sh("git add -A" + (" -- . " + " ".join(
+        shlex.quote(f":!{p}") for p in leave) if leave else ""))
     r = sh(f"git commit -m {shlex.quote(message)}")
     after = sh("git rev-parse HEAD").stdout.strip()
     if not after or after == before:
@@ -861,6 +906,48 @@ def ensure_gitignore() -> None:
 # (toy run on 8.2.6, journal/from-toy-826-20261201.md). main() names the
 # command that refused; starting a loop keeps the old heading.
 DIE_HEAD = "LOOP NOT STARTED"
+
+FLAGS = {"--here", "--no-push", "--yes", "--force", "--timezone", "--tools",
+         "--source", "--accept", "--new", "--clear", "--json", "--no-audit",
+         "--change", "--run", "--usd", "--language", "--forbid-read",
+         "--forbid-write", "--forbid-text", "--stall-min", "--min"}
+
+USAGE = """python3 .claude/driver/loop.py <command>
+
+the goal
+  review-goal [--new] | review-goal --accept [G<n>] "<why>"
+  start [--no-push] [--here]        detached driver, or resume
+  stop                              `start` resumes
+  status [--json]
+  check                             the gates only
+  approve | reject "<why>"          a human_gate
+  next [--change | --run] [--usd=N] "<what>" | next --clear
+  end-experiment "<why>"
+  pause-after "Phase N, Step M"
+  note "<what you changed and why>"
+  signoff accept|caveats|reject "<your words>"
+
+what you look at
+  findings                          what is new since the last sign-off
+  findings add known|ruled_out|open "<text>" [--source <record>]
+  findings init                     an empty Findings.md
+  view                              the owner's pages, now
+
+a pair session
+  pair start
+  pair run [--stall-min=N] -- <command>   the driver launches it, detached
+  pair wait [--min=N]               until it ends, at most 9 minutes a call
+  pair kill
+  pair end [--no-audit] "<what was decided, in the user's words>"
+
+the project
+  init [--yes] [--force] [--timezone Z] [--tools claude,cursor,agy]
+       [--language "<name>"] [--forbid-read a,b] [--forbid-write a,b]
+       [--forbid-text a,b]          "-" clears a key
+  manifest                          maintainer: record this release
+
+(bare)                              the driver in the foreground
+Rules: .claude/rules/loop-protocol.md"""
 
 
 LAST_DIE = [""]                  # 8.4.0-preview: why an experiment died
@@ -1155,6 +1242,28 @@ def backend_problem(backend: str) -> str:
     return ""
 
 
+def forbid_read_gap() -> str:
+    """Why a `forbid_read` would not hold against Read and Grep, or ""."""
+    if not forbid_list("forbid_read"):
+        return ""
+    matchers = [grp.get("matcher", "") for grp in (
+        (load(SETTINGS, {}) or {}).get("hooks", {}).get("PreToolUse") or [])
+        if any("enforce_authority.py" in str(h.get("command", ""))
+               for h in grp.get("hooks") or [])]
+
+    def reaches(tool):
+        return any(m in ("", "*") or re.fullmatch(m, tool)
+                   for m in matchers if isinstance(m, str))
+    missing = [t for t in ("Read", "Grep") if not reaches(t)]
+    if not missing:
+        return ""
+    return (f"Goal.md or .claude/cdd.json has forbid_read, and "
+            f"{', '.join(missing)} never reach the hook: the PreToolUse "
+            f"matcher in .claude/settings.json must include them, e.g.\n  "
+            f'"matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|Read|'
+            f'Grep|NotebookRead"')
+
+
 def machinery() -> None:
     """Layer-A preflight: the loop's own parts.
 
@@ -1227,22 +1336,8 @@ def machinery() -> None:
     # a goal's forbid_read held only against the shell. settings.json is
     # the deployment's own file (TEMPLATE_SKIP), so an upgraded project
     # keeps the old matcher: say so before a goal that relies on it runs.
-    if goal_cfg().get("forbid_read"):
-        matchers = [grp.get("matcher", "") for grp in (
-            load(SETTINGS, {}).get("hooks", {}).get("PreToolUse") or [])
-            if any("enforce_authority.py" in str(h.get("command", ""))
-                   for h in grp.get("hooks") or [])]
-
-        def reaches(tool):
-            return any(m in ("", "*") or re.fullmatch(m, tool)
-                       for m in matchers if isinstance(m, str))
-        missing = [t for t in ("Read", "Grep") if not reaches(t)]
-        if missing:
-            die(f"Goal.md has forbid_read, and {', '.join(missing)} never "
-                f"reach the hook: the PreToolUse matcher in "
-                f".claude/settings.json must include them, e.g.\n  "
-                f'"matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|Read|'
-                f'Grep|NotebookRead"')
+    if forbid_read_gap():
+        die(forbid_read_gap())
     why = hook_selftest()
     if why:
         die("The PreToolUse hook did not deny a write it must deny "
@@ -2054,6 +2149,7 @@ def claude(st: dict, role: str, prompt: str, boundary: str = "",
     if panel_model:                          # preview.3: a panel member
         key, model = f"{role}_panel", panel_model
     sys_prompt = (AGENTS / f"cdd-{role}.md").read_text()
+    prompt += language_note()                              # preview.14
     env = {**os.environ, "CDD_ROLE": role, "CDD_BOUNDARY": boundary}
     if cwd:
         env["CLAUDE_PROJECT_DIR"] = str(cwd)
@@ -2896,7 +2992,10 @@ def design_prompt() -> str:
     if not pend:
         return ""
     return ("\nDesign.md rows decided and not built yet:\n"
-            + "\n".join(f"  - {r['component']}: {r['now'][:200]}"
+            # preview.14: the whole row. Cut at 200 characters, a row
+            # ending "1／16／128" reached the audit as "1／16／1"
+            # (journal/retro-20261210.md 9.2); Design.md is one page.
+            + "\n".join(f"  - {r['component']}: {r['now']}"
                         for r in pend)
             + '\nFor each one this tree NOW does -- you ran or read the '
               'evidence -- add to verdict.json "design": [{"component": '
@@ -6360,7 +6459,34 @@ def init_interview(cfg: dict, zone: str, tools: list) -> tuple:
         else:
             cfg.pop(k, None)
     cfg.pop("gate_remind_hours", None)      # 8.4.0-preview: no human gates
+    set_or_drop(cfg, "language", ask(                       # preview.14
+        "language you read -- Findings, records, summaries ('-' = "
+        "whatever each role writes)", str(cfg.get("language") or "")))
+    print("  What no agent session may touch, comma-separated (a Goal.md "
+          "adds to these lists, never removes from them).")
+    for k, what in (("forbid_read", "paths no agent may read"),
+                    ("forbid_write", "paths no agent may write"),
+                    ("forbid_text", "text no agent's call may contain")):
+        set_or_drop(cfg, k, forbid_values(k, ask(
+            f"{k} -- {what}", ",".join(cfg.get(k) or []))))
     return cfg, zone, tools
+
+
+def set_or_drop(cfg: dict, key: str, value) -> None:
+    if value:
+        cfg[key] = value
+    else:
+        cfg.pop(key, None)
+
+
+def forbid_values(key: str, raw: str) -> list:
+    """A comma-separated answer as a list; "" and "-" are no list. A
+    `forbid_text` entry keeps its spaces: `curl ` and `curl` are not
+    the same string."""
+    if raw.strip() in ("", "-"):
+        return []
+    return [x for x in (y if key == "forbid_text" else y.strip()
+                        for y in raw.split(",")) if x.strip()]
 
 
 def phase_init(argv: list) -> None:
@@ -6384,6 +6510,9 @@ def phase_init(argv: list) -> None:
     def opt(name, default=""):
         return argv[argv.index(name) + 1] \
             if name in argv and argv.index(name) + 1 < len(argv) else default
+    if os.environ.get("CDD_ROLE"):                          # preview.14
+        die("`init` is the user's: it writes the project's defaults and "
+            "what no agent may read. A loop role does not run it.")
     force = "--force" in argv
     cfg_path = ROOT / ".claude" / "cdd.json"
     cur = load(cfg_path, None) if cfg_path.exists() else {}
@@ -6411,6 +6540,14 @@ def phase_init(argv: list) -> None:
         die(f"--tools: unknown {', '.join(unknown) or '(none named)'} "
             f"(known: {', '.join(BACKENDS)})")
     cfg = json.loads(json.dumps(cur))
+    # preview.14: what `[init]` sets with the user, without a terminal.
+    # Each flag sets its whole key; "-" clears it.
+    if "--language" in argv:
+        set_or_drop(cfg, "language", opt("--language").strip().strip("-"))
+    for k in FORBID_KEYS:
+        flag = "--" + k.replace("_", "-")
+        if flag in argv:
+            set_or_drop(cfg, k, forbid_values(k, opt(flag)))
     if asks_allowed(argv):
         cfg, zone, tools = init_interview(cfg, zone, tools)
     elif "--yes" not in argv:
@@ -6450,13 +6587,29 @@ def phase_init(argv: list) -> None:
             with a.open("a") as fh:
                 fh.write("\n" + AGENTS_POINTER)
             wrote.append("AGENTS.md (appended)")
+    # preview.14: the first `git add -A` of a new project took
+    # events.jsonl and __pycache__ with it, because nothing wrote the
+    # driver's lines before `pair start` or the first driver run
+    # (journal/retro-20261210.md 9.5).
+    if (ROOT / ".git").exists():
+        gi = ROOT / ".gitignore"
+        was = gi.read_text() if gi.exists() else None
+        ensure_gitignore()
+        if gi.read_text() != (was or ""):
+            wrote.append(".gitignore" + (" (updated)" if was else ""))
     print(f"clock: {clock_label()}")
     if wrote:
         print("wrote " + ", ".join(wrote) + "\nCommit them: a loop runs in "
               "a worktree made from the branch, and reads them there.")
+    held = {k: cfg[k] for k in FORBID_KEYS if cfg.get(k)}
+    if held:
+        print("held by the hook in every session of this project, this "
+              "one included: " + json.dumps(held, ensure_ascii=False))
 
     print("checks (what `start` will check):")
     failed = [f"cdd.json: {p}" for p in project_cfg_problems()]
+    if forbid_read_gap():
+        failed.append("hook: " + forbid_read_gap())
     for p in failed:
         print(f"  {p}")
     for t in tools:
@@ -7871,6 +8024,11 @@ def goal_review_prompt(rnd: int, items: list, diff: str) -> str:
          'count as). verdict.json: {"verdict": "OK" | "REVISE", "checks": '
          '{"C1": "OK" | "REVISE", ...}, "blockers": [...], "advice": '
          '[...], "questions": [...]}.')
+    own = {k: project_cfg()[k] for k in FORBID_KEYS if project_cfg().get(k)}
+    if own:                                                 # preview.14
+        p += ("\n\nThe project's own lists (.claude/cdd.json) bind every "
+              "session with Goal.md's, and count for C5: "
+              + json.dumps(own, ensure_ascii=False))
     if rnd > 1:
         settled = [f"{it['id']} [{it['check']}] {it['status']}"
                    + (f" -- the user: {it['why']}" if it.get("why") else "")
@@ -8350,22 +8508,25 @@ def pair_start() -> None:
             "\"<what was decided>\"")
 
 
-def pair_audit_prompt(base: str, commits: list) -> str:
+def pair_audit_prompt(base: str, commits: list, words: str = "",
+                      runs: list = ()) -> str:
+    """preview.14: the audit is handed the user's closing words and the
+    driver's record of each run. It had only Design.md and the commit
+    messages -- both written by the session it audits -- so a row the
+    session decided alone, or an instruction it did not carry out, was
+    out of its reach by construction (journal/retro-20261210.md,
+    problem 5). The checks themselves are in the role file (Mode 8)."""
     return (
-        "Mode 8 -- the audit of a pair session. The user and ONE session "
-        f"changed this tree together: {len(commits)} commit(s), "
-        f"`git log {base[:12]}..HEAD`, `git diff {base[:12]}..HEAD`. There "
-        "is no plan and there are no tickets: Design.md says what was "
-        "decided, the commit messages say what was done. Nobody but that "
-        "session has looked. Audit the DIFF as Mode 2 audits a ticket, by "
-        "executing: run the tests; run `bash scripts/example.sh` if it "
-        "exists and open views/example.html; exercise what changed with "
-        "real inputs. Look for: a change no Design.md row and no commit "
-        "message accounts for; a test deleted, skipped or weakened; "
-        "behaviour the diff changed with no test; a secret; the example "
-        "or its page no longer showing a stage the diff touched. Nothing "
-        "waits on you: the user reads your findings and decides. Write "
-        "Evaluation.md and verdict.json {\"verdict\": \"PASS\" | "
+        "Mode 8 -- the audit of a pair session (your role file). The "
+        f"user and ONE session changed this tree together: {len(commits)} "
+        f"commit(s), `git log {base[:12]}..HEAD`, `git diff "
+        f"{base[:12]}..HEAD`. Nobody but that session has looked.\n"
+        "The user's words at the close, as given to the driver: "
+        + (f"<<{words.strip()}>>" if words.strip() else "(none given)")
+        + "\nRuns the driver launched for the session (`pair run`):\n"
+        + ("\n".join(f"  - {pair_run_line(r)}" for r in runs)
+           or "  - none") + "\n"
+        "Write Evaluation.md and verdict.json {\"verdict\": \"PASS\" | "
         "\"FINDINGS\", \"summary\": \"<one line>\", \"findings\": "
         "[\"defect: | fact: | question: | debt: one line each\"], "
         "\"resolved\": [\"<id of an Open entry of Findings.md this diff "
@@ -8373,12 +8534,253 @@ def pair_audit_prompt(base: str, commits: list) -> str:
         + design_prompt())
 
 
-def pair_end(words: str, audit: bool = True) -> None:
+# ---------- a pair session's long run (preview.14) -----------------------
+#
+# journal/retro-20261210.md, problem 1. A pair session was told never to
+# run a long job; its user asked for five sweeps (172 of 256 minutes),
+# because the goal's questions were measurements and they would be back
+# every half hour. The session ran them through its own Bash calls: one
+# hit the 600 s cap and left an engine holding 60 GB of GPU memory, one
+# wait matched its own command line and lost 24 minutes, and the numbers
+# came from one-off inline scripts no commit can reproduce. "The driver
+# owns long-running processes" (loop-protocol.md, principle 1) had no
+# form in a pair session. This is that form, and nothing more: a
+# detached supervisor launches the command at a clean commit, records
+# where its output went and how it ended, and kills its process group on
+# the stall clock or when asked. No model watches it. Whether what it
+# produced is good is the user's to judge; where it came from is the
+# closing audit's.
+
+PAIR_WAIT_MIN = 9           # one Bash call is capped at 600 s
+PAIR_POLL_S = 1.0
+
+
+def pair_open() -> dict:
     ps = load(pair_file(), None)
     if not isinstance(ps, dict):
         die("no pair session is open here (`loop.py pair start`).")
-    dirty = [l for l in sh("git status --porcelain").stdout.splitlines()
-             if l[3:].strip().strip('"') not in PAIR_UNTRACKED_OK]
+    return ps
+
+
+def pair_dirty() -> list:
+    return [l for l in sh("git status --porcelain").stdout.splitlines()
+            if l[3:].strip().strip('"') not in PAIR_UNTRACKED_OK]
+
+
+def pid_runs(pid, word: str) -> bool:
+    """Is `pid` alive AND still the process whose command line carries
+    `word` (a recycled pid answers signal 0 too)?"""
+    if Path("/proc").is_dir():
+        try:
+            return word.encode() in Path(f"/proc/{pid}/cmdline").read_bytes()
+        except OSError:
+            return False
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def pair_run_line(r: dict) -> str:
+    return (f"run {r['n']}: {r.get('how') or 'running'}"
+            + (f", {r['minutes']:g} min" if "minutes" in r else
+               f", since {r.get('started', '?')}")
+            + f" -- `{' '.join(str(r['command']).split())[:300]}` at "
+              f"{str(r.get('commit', '?'))[:7]}, output in {r['log']}")
+
+
+def pair_run_live(ps: dict):
+    """The run that is still going, or None. A run whose supervisor is
+    gone without recording an end is closed here, as lost."""
+    for r in ps.get("runs") or []:
+        if "ended" in r:
+            continue
+        if r.get("sup") and pid_runs(r["sup"], "_supervise"):
+            return r
+        if not r.get("sup") and time.time() - r.get("t0", 0) < 15:
+            return r                          # still being launched
+        left = r.get("pgid") and group_alive(r["pgid"])
+        r.update(ended=now(), rc=None,
+                 minutes=round((time.time() - r.get("t0", 0)) / 60, 1),
+                 how="lost: its supervisor is gone and no exit code was "
+                     "recorded" + (f" -- its process group is still alive "
+                                   f"(`kill -- -{r['pgid']}`)" if left
+                                   else ""))
+        save(pair_file(), ps)
+    return None
+
+
+def pair_run(command: str, argv: list) -> None:
+    """`loop.py pair run [--stall-min=N] -- <command>`"""
+    ps = pair_open()
+    if not command.strip():
+        die("usage: loop.py pair run [--stall-min=N] -- <command>")
+    live = pair_run_live(ps)
+    if live:
+        die(f"{pair_run_line(live)}\nOne run at a time: `loop.py pair "
+            f"wait`, or `loop.py pair kill`.")
+    dirty = pair_dirty()
+    if dirty:
+        die("commit first: a run is recorded as a command AT a commit, so "
+            "the script it runs and what the last run wrote must be in git "
+            "(or ignored):\n  " + "\n  ".join(dirty[:20]))
+    stall = next((a.split("=", 1)[1] for a in argv
+                  if a.startswith("--stall-min=")), None)
+    if stall is not None:
+        stall = positive_number(stall)
+        if stall is None:
+            die("--stall-min=<minutes > 0>: the longest silence of a "
+                "healthy run, padded. Leave it out and nothing kills on "
+                "silence.")
+    n = len(ps.get("runs") or []) + 1
+    run = {"n": n, "command": command,
+           "commit": sh("git rev-parse HEAD").stdout.strip(),
+           "started": now(), "t0": time.time(),
+           "log": f"logs/pair-run-{n}.log", "stall_min": stall}
+    ps.setdefault("runs", []).append(run)
+    save(pair_file(), ps)
+    (ROOT / "logs").mkdir(exist_ok=True)
+    with (ROOT / "logs" / f"pair-run-{n}.driver.log").open("w") as lf:
+        subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), "pair",
+             "_supervise", str(n)], cwd=ROOT, stdin=subprocess.DEVNULL,
+            stdout=lf, stderr=subprocess.STDOUT, start_new_session=True,
+            env={**os.environ, "CLAUDE_PROJECT_DIR": str(ROOT)})
+    # the supervisor is the one writer from here on: wait for its mark
+    t0 = time.time()
+    while time.time() - t0 < 15:
+        cur = next((r for r in (load(pair_file(), {}) or {}).get("runs", [])
+                    if r.get("n") == n), {})
+        if cur.get("pgid") or "ended" in cur:
+            run = cur
+            break
+        time.sleep(0.1)
+    else:
+        die(f"run {n} did not start: see logs/pair-run-{n}.driver.log")
+    event("pair_run", detail=f"run {n} at {run['commit'][:7]}: "
+                             f"{command[:200]}", by="user")
+    print(f"{pair_run_line(run)}\n"
+          + (f"  killed if {run['log']} is silent for {stall:g} min\n"
+             if stall else "  no stall clock (--stall-min=N sets one)\n")
+          + "  wait with     python3 .claude/driver/loop.py pair wait\n"
+            "  stop it with  python3 .claude/driver/loop.py pair kill")
+
+
+def pair_supervise(n: int) -> None:
+    """The driver's part of a pair run, detached from the session that
+    asked for it: launch the command in its own process group, watch the
+    stall clock, record how it ended. The one writer of pair-state.json
+    while it lives."""
+    ps = pair_open()
+    run = next(r for r in ps.get("runs") or [] if r.get("n") == n)
+    log = ROOT / run["log"]
+    stall = run.get("stall_min")
+    asked = []
+    signal.signal(signal.SIGTERM, lambda *_: asked.append(1))
+    how = ""
+    with log.open("w") as lf:
+        proc = subprocess.Popen(run["command"], shell=True, cwd=ROOT,
+                                executable="/bin/bash", stdout=lf,
+                                stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL,
+                                start_new_session=True)
+        run.update(sup=os.getpid(), pgid=proc.pid)
+        save(pair_file(), ps)
+        try:
+            while proc.poll() is None:
+                time.sleep(PAIR_POLL_S)
+                idle = (time.time() - max(last_write(log, []),
+                                          run["t0"])) / 60
+                if asked:
+                    how = "killed: `pair kill`"
+                elif stall and idle > stall:
+                    how = (f"killed: {run['log']} silent for {idle:.1f} "
+                           f"min (--stall-min={stall:g})")
+                if how and proc.poll() is None:
+                    kill_trial(proc)
+        finally:
+            if proc.poll() is None:
+                kill_trial(proc)
+    rc = proc.returncode
+    run.update(ended=now(), rc=rc,
+               minutes=round((time.time() - run["t0"]) / 60, 1),
+               how=how or ("finished, exit code 0" if rc == 0
+                           else f"FAILED, exit code {rc}"))
+    save(pair_file(), ps)
+    event("pair_run_end", detail=pair_run_line(run))
+
+
+def pair_wait(argv: list) -> None:
+    """`loop.py pair wait [--min=N]`: block until the run ends, at most
+    nine minutes; exit 1 when it ended badly."""
+    mins = next((a.split("=", 1)[1] for a in argv
+                 if a.startswith("--min=")), None)
+    try:
+        mins = PAIR_WAIT_MIN if mins is None else float(mins)
+    except ValueError:
+        mins = -1
+    if not 0 <= mins <= PAIR_WAIT_MIN:
+        die(f"--min=<0..{PAIR_WAIT_MIN}>: one call waits at most "
+            f"{PAIR_WAIT_MIN} minutes (a Bash call dies at ten); call "
+            f"`pair wait` again.")
+    until = time.time() + mins * 60
+    while True:
+        ps = pair_open()
+        live = pair_run_live(ps)
+        if not live or time.time() >= until:
+            break
+        time.sleep(min(PAIR_POLL_S, max(0.0, until - time.time())))
+    runs = ps.get("runs") or []
+    if not runs:
+        die("no run was started in this session (`loop.py pair run -- "
+            "<command>`).")
+    run = runs[-1]
+    print(pair_run_line(run))
+    log = ROOT / run["log"]
+    idle = (time.time() - max(last_write(log, []), run["t0"])) / 60
+    if log.exists():
+        tail = log.read_text(errors="ignore").splitlines()[-15:]
+        print("\n".join(f"  | {l[:300]}" for l in tail)
+              or "  | (nothing written yet)")
+    if live:
+        print(f"STILL RUNNING ({(time.time() - run['t0']) / 60:.1f} min; "
+              f"its log was last written {idle:.1f} min ago). `pair wait` "
+              f"again, or `pair kill`.")
+    elif run.get("rc") != 0:
+        sys.exit(1)
+
+
+def pair_kill() -> None:
+    ps = pair_open()
+    live = pair_run_live(ps)
+    if not live:
+        print("no run is going.")
+        return
+    try:
+        os.kill(int(live["sup"]), signal.SIGTERM)
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    until = time.time() + KILL_GRACE_SECONDS + 20
+    while time.time() < until and pair_run_live(pair_open()):
+        time.sleep(0.2)
+    run = next(r for r in pair_open().get("runs") or []
+               if r.get("n") == live["n"])
+    print(pair_run_line(run))
+    if "ended" not in run:
+        die(f"run {run['n']} is still going after "
+            f"{KILL_GRACE_SECONDS + 20} s: `kill -- -{run.get('pgid')}`")
+
+
+def pair_end(words: str, audit: bool = True) -> None:
+    ps = pair_open()
+    live = pair_run_live(ps)                               # preview.14
+    if live:
+        die(f"{pair_run_line(live)}\nIt is still going: `loop.py pair "
+            f"wait`, or `loop.py pair kill`, then end the session.")
+    ps = pair_open()                 # the supervisor may have written
+    runs = ps.get("runs") or []
+    dirty = pair_dirty()
     if dirty:
         die("uncommitted work in this tree -- commit it or discard it, "
             "then end the session:\n  " + "\n  ".join(dirty[:20]))
@@ -8389,7 +8791,8 @@ def pair_end(words: str, audit: bool = True) -> None:
     record = f"{stamp[:8]}-{stamp[8:14]}-pair"
     v, built, filed = {}, [], []
     if commits and audit:
-        evaluator_verdict(ps, pair_audit_prompt(base, commits))
+        evaluator_verdict(ps, pair_audit_prompt(base, commits, words,
+                                                 runs))
         v = load(VERDICT, {}) or {}
         built = apply_design(v.get("design"), record)
         f = findings_read()
@@ -8424,6 +8827,9 @@ def pair_end(words: str, audit: bool = True) -> None:
     out += [f"  - {c}" for c in commits]
     out += ["- Design.md: " + ("unchanged" if not design else "")]
     out += [f"  - `{l}`" for l in design]
+    if runs:                                               # preview.14
+        out += ["", "## Runs (launched by the driver)"]
+        out += [f"- {pair_run_line(r)}" for r in runs]
     out += ["", "## Audit", f"- verdict: {verdict}"]
     if v.get("summary"):
         out.append("- " + " ".join(str(v["summary"]).split())[:400])
@@ -8437,13 +8843,17 @@ def pair_end(words: str, audit: bool = True) -> None:
     rec.parent.mkdir(exist_ok=True)
     rec.write_text("\n".join(out))
     pair_file().unlink()
+    # preview.14: bar the goal's draft. `git add -A` took an unreviewed,
+    # untracked Goal.md into this commit, whose message did not name it
+    # (journal/retro-20261210.md 9.3).
     sha = git_commit(
         f"pair(loop): {' '.join(words.split())[:72] or 'session closed'}\n\n"
         f"{len(commits)} commit(s) {base[:7]}..{head[:7]}; audit: {verdict}"
         + (f" -- {' '.join(str(v.get('summary', '')).split())[:300]}"
            if v.get("summary") else "")
         + f"\nDesign rows built: {', '.join(built) or 'none'}; Findings: "
-          f"{', '.join(filed) or 'unchanged'}\nrecord: journal/{record}.md")
+          f"{', '.join(filed) or 'unchanged'}\nrecord: journal/{record}.md",
+        leave=PAIR_UNTRACKED_OK)
     gs = load(GSTATE, {}) or {}
     ex = write_views(read_contract(GOAL_MD) or {}, gs)
     if gs:
@@ -8455,18 +8865,34 @@ def pair_end(words: str, audit: bool = True) -> None:
     for x in v.get("findings") or []:
         print(f"  - {' '.join(str(x).split())[:300]}")
     print(f"  record        {rec}\n  status page   {ROOT / STATUS_VIEW}"
-          + ("\n  the goal resumes with `loop.py start`" if gs else ""))
+          + ("\n  the goal resumes with `loop.py start`" if gs else "")
+          # preview.14: the record's one part that is the user's stayed
+          # an empty template, and nothing asked them for it
+          + f"\n  your verdict  write it under `## Feedback` in {rec.name}"
+            f" -- what you thought of the session and of each finding "
+            f"above; the next [retro] has nothing else of yours")
 
 
-def phase_pair(args: list, argv: list) -> None:
+def phase_pair(args: list, argv: list, tail=None) -> None:
     sub = args[1] if len(args) > 1 else ""
     if sub == "start":
         pair_start()
     elif sub == "end":
         pair_end(" ".join(args[2:]), audit="--no-audit" not in argv)
+    elif sub == "run":                                      # preview.14
+        # one token after `--` is a shell line; several are its words
+        pair_run(" ".join(args[2:]) if tail is None else tail[0]
+                 if len(tail) == 1 else shlex.join(tail), argv)
+    elif sub == "wait":
+        pair_wait(argv)
+    elif sub == "kill":
+        pair_kill()
+    elif sub == "_supervise":
+        pair_supervise(int(args[2]))
     else:
-        die('usage: loop.py pair start | loop.py pair end "<what was '
-            'decided>" [--no-audit]')
+        die('usage: loop.py pair start | pair run [--stall-min=N] -- '
+            '<command> | pair wait [--min=N] | pair kill | pair end '
+            '"<what was decided, in the user\'s words>" [--no-audit]')
 
 
 def phase_findings(args: list, source: str = "discussion") -> None:
@@ -8510,8 +8936,26 @@ def main() -> None:
     sys.stdout.reconfigure(line_buffering=True)
     signal.signal(signal.SIGTERM, _terminated)             # preview.4
     argv = sys.argv[1:]
-    allow_here = "--here" in argv
     global DIE_HEAD
+    # preview.14: everything after a bare `--` is a pair run's command.
+    tail = None
+    if "--" in argv:
+        argv, tail = argv[:argv.index("--")], argv[argv.index("--") + 1:]
+    # preview.14: every `-` argument used to be dropped unread, so
+    # `loop.py init --help` ran init and wrote .claude/cdd.json, and
+    # `loop.py --help` went on to start a driver
+    # (journal/retro-20261210.md 9.4).
+    if "-h" in argv or "--help" in argv:
+        print(USAGE)
+        return
+    unknown = [a for a in argv if a.startswith("-") and a != "-"
+               and a.split("=", 1)[0] not in FLAGS]
+    if unknown:
+        DIE_HEAD = "loop.py: REFUSED"
+        die(f"unknown option {', '.join(unknown)}. `loop.py --help` lists "
+            f"the commands and their options. (Text that begins with `-` "
+            f"reads as an option: start it with another character.)")
+    allow_here = "--here" in argv
     cmd = next((a for a in argv if not a.startswith("-")), "")
     if cmd in ("status", "stop", "note", "pause-after", "manifest", "init",
                "signoff", "findings", "review-goal", "approve", "reject",
@@ -8590,7 +9034,7 @@ def main() -> None:
         phase_view()
         return
     if args and args[0] == "pair":                          # preview.10
-        phase_pair(args, argv)
+        phase_pair(args, argv, tail)
         return
     if args and args[0] == "signoff":
         phase_signoff(args)
