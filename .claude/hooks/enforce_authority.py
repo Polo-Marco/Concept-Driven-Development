@@ -395,7 +395,16 @@ def copy_reach(exe: str, args: list, fr: list, user_fr: list,
     `-x`, `:!path`) or copies the whole project into /tmp -- the copy an
     audit plants in, which `forbidden_path(copies=True)` then guards."""
     import fnmatch
-    words = [w.strip("'\"") for w in args]
+    # preview.14: a redirect is not the destination (`cp -r . $d/t
+    # 2>/dev/null` read `2>/dev/null` as where the copy went)
+    words, skip = [], False
+    for w in args:
+        if skip:
+            skip = False
+        elif re.match(r"^(?:\d*|&)(?:>>?|<)", w):
+            skip = bool(re.match(r"^(?:\d*|&)(?:>>?|<)$", w))
+        else:
+            words.append(w.strip("'\""))
     excl, srcs, dest, i = [], [], "", 0
     mode = ""
     if exe == "git":
@@ -472,7 +481,9 @@ def copy_reach(exe: str, args: list, fr: list, user_fr: list,
         srcs = srcs[1:]                 # the first is the tree-ish
 
     def whole(t):
-        return t in (".", "./", "*") or t.rstrip("/") == root.rstrip("/")
+        # preview.14: `<root>/.` and `./.` are the project too
+        return t in (".", "./", "*") or os.path.normpath(t) in (
+            ".", os.path.normpath(root))
 
     def left_out(f):
         for p in excl:
@@ -502,6 +513,41 @@ def copy_reach(exe: str, args: list, fr: list, user_fr: list,
                 continue
             return f
     return ""
+
+
+SCRATCH_VAR = re.compile(
+    r"(?:^|[\s;&|(])([A-Za-z_]\w*)=(?:\"?\$\(\s*mktemp\b([^)]*)\)\"?"
+    r"|`\s*mktemp\b([^`]*)`|\"?(/tmp/[^\s;|&<>\"']*)\"?)")
+
+
+def scratch_vars(cmd: str) -> str:
+    """`cmd` with each variable that names a /tmp path put in place.
+
+    preview.14, the first loop on a project-level forbid_read: every
+    audit that planted a failure in a copy was denied, five times in
+    one experiment, because the copy went to `d=$(mktemp -d
+    /tmp/plant.XXXXXX)` and `cp -r . $d/t` has a destination this could
+    not see was /tmp. A variable assigned ONCE in the command, to a
+    literal /tmp path or to `mktemp` with no directory of its own, is
+    read as /tmp; the copy there stays guarded (`forbidden_path(copies=
+    True)`), now through the variable too.
+    """
+    seen = {}
+    for m in SCRATCH_VAR.finditer(cmd):
+        name, a, b, lit = m.groups()
+        args = (a if a is not None else b or "").split()
+        ok = bool(lit) or not any(
+            w in ("-p", "--tmpdir") or w.startswith(("--tmpdir=", "-p"))
+            or (not w.startswith("-") and not w.startswith("/tmp/")
+                and "/" in w) for w in args)
+        seen.setdefault(name, []).append(lit or ("/tmp/cdd-mktemp" if ok
+                                                 else ""))
+    for name, vals in seen.items():
+        if len(vals) == 1 and vals[0] and len(re.findall(
+                rf"(?:^|[\s;&|(]){name}=", cmd)) == 1:
+            cmd = re.sub(rf"\$(?:{name}(?![A-Za-z0-9_])|\{{{name}\}})",
+                         vals[0], cmd)
+    return cmd
 
 
 def forbid_problem(name: str, args, root: str, record: bool = False,
@@ -569,7 +615,7 @@ def forbid_problem(name: str, args, root: str, record: bool = False,
         return ""
     if name in ("Bash",) or name in SHELL_TOOLS:
         # `:(exclude)x` is `:!x` (its parentheses would split the segment)
-        cmd = " ".join(texts).replace(":(exclude)", ":!")
+        cmd = scratch_vars(" ".join(texts).replace(":(exclude)", ":!"))
         for seg in re.split(r"[|;&\n()]+|\$\(|`", QUOTED.sub(
                 lambda m: m.group(0).replace(" ", "\x00"), cmd)):
             words = [w.replace("\x00", " ") for w in seg.split()]
@@ -583,9 +629,10 @@ def forbid_problem(name: str, args, root: str, record: bool = False,
             if hit:
                 return (f"The project forbids reading `{hit}` (forbid_read; "
                         f"`{exe}` copies or packs a directory holding it). "
-                        f"Leave it out (`rsync -a --exclude={hit} . "
-                        f"/tmp/x`, `tar --exclude`, `zip -x`, `:!{hit}`), "
-                        f"or copy the whole project into /tmp")
+                        f"Leave out what is forbidden (`rsync -a "
+                        + " ".join(f"--exclude={f}" for f in fr)
+                        + f" . /tmp/x`, `tar --exclude`, `zip -x`, "
+                        f"`:!{hit}`), or copy the whole project into /tmp")
             if exe == "git" and len(words) > 1 and words[1] in GIT_READERS:
                 # A summary is not a read (the T2' audit checked the
                 # harness was untouched with `git diff --stat -- bench`);

@@ -3,7 +3,7 @@
   "files": {
     "CLAUDE.md": "41875b2ff44f61ebbfb311c9d413bd0bf16fd973d5c72c4e5f01d7facd7f30f5",
     ".claude/hooks/archive_transcript.py": "afe968df3ceed1d79c18260afa6beeb32f2591bb6911cd0cb5ca7b8c15935568",
-    ".claude/hooks/enforce_authority.py": "9e175d0651c0a1c2a4fd27befc102b552a4377ea6e8e1942325d6cfe562abd15",
+    ".claude/hooks/enforce_authority.py": "551bee19d87fe3c1ad4478403a535f61de982a71bad6684f53f0b9cbc9825460",
     ".claude/rules/generator-protocol.md": "f0dd234fe5a5f5e23a08323f2584a6bf23105d8aa03cd9039c84bf352ad1d810",
     ".claude/rules/governance.md": "2e4b4edec96a536ba5e3037006b86785459aaedf025650beee1962a38160e2bb",
     ".claude/rules/loop-protocol.md": "6ecf3d0fa675795fc57eb5c0570a735c9e67b79685c31c5531eebec44fe27c28",
@@ -25,7 +25,7 @@
     ".claude/driver/tests/test_dispatch.py": "d2aa0decec3c14ce53fa6316b63c0fe7b5c924e2fa0c162841e75b0152cb5d07",
     ".claude/driver/tests/test_units.py": "5c14d84dddf3936d4b9166894eaf363647491dc8d0cd633b768e595cb9ce751b",
     ".claude/driver/tests/test_pair.py": "1273d1651ef66e5aafcaaae7c7c38e5b3bf3fae5b21535f4d6a163cdd200dbc2",
-    ".claude/driver/tests/test_hook.py": "b590b353fde36cacd05a5e25d2a5472ece0c05f52ca076acedd63ad1fc4805b4",
+    ".claude/driver/tests/test_hook.py": "2a68ab410fb4e1a3e5babec32ae4e61775b668e8c5dd7d6216c6ea6d0b450ac1",
     ".claude/driver/tests/test_iterate.py": "5a944409d99cd85e3fde9ca3726a13299ed3b288d2f8c7535859d25b89b7298e",
     ".claude/driver/tests/test_cli.py": "e8f1b7fe144ec92b6941038429ef3c1634bd86eb1d0adf8cc54a3f711f01fc8a",
     ".claude/driver/tests/test_plan.py": "de087ebb9cf3f95b30e4bcc3baf850513f966005885ca1372268ada46b3ae287",

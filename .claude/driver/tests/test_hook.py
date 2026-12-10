@@ -618,3 +618,35 @@ class TestInteractive(unittest.TestCase):
                 ("git diff HEAD~1 -- bench", "deny")):
             self.assertEqual(self.decide("Bash", {"command": cmd},
                                          "evaluator"), want, cmd)
+
+    def test_an_audit_may_plant_in_a_copy_under_a_tmp_variable(self):
+        """preview.14: the first loop on a project-level forbid_read was
+        denied five times for `cp -r . $d/t` with d=$(mktemp -d /tmp/..)."""
+        self.project(forbid_read=["private"])
+        r = self.root
+        for cmd, want in (
+                ("d=$(mktemp -d /tmp/plant.XXXXXX); cp -r . $d/t", "allow"),
+                (f"d=$(mktemp -d) && cp -r {r}/. $d/ && cd $d", "allow"),
+                (f"d=/tmp/h7 && rsync -a --exclude=.git {r}/ ${{d}}/",
+                 "allow"),
+                ("cp -r ./. /tmp/x", "allow"),
+                ("d=$(mktemp -d /tmp/p.XXXX)\nplant(){ rm -rf $d/t; "
+                 "cp -r . $d/t 2>/dev/null; (cd $d/t; ls); }", "allow"),
+                ("cp -r . /tmp/x 2> /dev/null", "allow"),
+                ("cp -r . src/copy 2>/dev/null", "deny"),
+                # the copy stays guarded, through the variable too
+                ("d=$(mktemp -d); cp -r . $d/t; cat $d/t/private/n.txt",
+                 "deny"),
+                # not /tmp, or not knowable: as before
+                ("d=$(mktemp -d ./plant.XXXX); cp -r . $d/t", "deny"),
+                ("d=$(mktemp -d -p /data); cp -r . $d/t", "deny"),
+                ("d=/tmp/a; d=/data/b; cp -r . $d/t", "deny"),
+                ("cp -r . $elsewhere/t", "deny"),
+                ("cp -r private /tmp/p", "deny")):
+            self.assertEqual(self.decide("Bash", {"command": cmd},
+                                         "evaluator"), want, cmd)
+        # the denial names every entry to leave out, the traces included
+        hook_verdict("evaluator", "Bash", {"command": "cp -r . $x/t"}, "",
+                     self.root)
+        self.assertIn("--exclude=private --exclude=journal/traces",
+                      Path(self.root, "logs", "denials.log").read_text())

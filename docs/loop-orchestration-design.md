@@ -2394,5 +2394,19 @@ fixed in the same release:
   filed the copy as a defect and said a new commit leaves it in
   history. Verbatim text only.
 - `pair start` named "Goal.md's forbid lists"; it names both files.
+- **An audit's planted copy was denied five times in one experiment.**
+  The first loop on a project-level `forbid_read` (one owner's change,
+  written in Chinese, `language` set: reached in 9 minutes, $3.59, plan
+  and tickets parsed, Findings and the final evaluation in Traditional
+  Chinese). The Evaluator copies the tree to plant a failure:
+  `d=$(mktemp -d /tmp/plant.XXXXXX); cp -r . $d/t 2>/dev/null`. The
+  hook allows the whole project into /tmp, but could not see that `$d`
+  was /tmp, read `2>/dev/null` as the destination, did not take
+  `<root>/.` for the project, and its message named one entry to
+  exclude when the transcripts were a second. `scratch_vars()` puts a
+  variable assigned once to a /tmp literal or a plain `mktemp` in
+  place (the copy stays guarded through it); redirects are dropped
+  before the destination is read; the message lists every entry. The
+  five denied commands, replayed, pass.
 
-423 → 425 tests.
+423 → 426 tests.
