@@ -8502,14 +8502,86 @@ def pair_start() -> None:
              if (ROOT / EXAMPLE_VIEW).is_file() else "")
           + "\n  decided, not built: "
           + ("; ".join(r["component"] for r in pend) or "nothing")
-          + "\n  held by the hook: Goal.md's forbid lists; no write to "
+          + "\n  held by the hook: the forbid lists (Goal.md, "
+            ".claude/cdd.json); no write to "
             "Goal.md, Findings.md, journal/ or .claude/; no git push\n"
             "  close with    python3 .claude/driver/loop.py pair end "
             "\"<what was decided>\"")
 
 
+COPY_SCAN_BYTES = 16 * 2 ** 20
+COPY_SCAN_LINES = 3000
+QUOTED_SPAN = re.compile(r"\"([^\"\n]{10,})\"|'([^'\n]{10,})'")
+
+
+def forbidden_copies(base: str) -> list:
+    """Lines added since `base` that carry text also found under a
+    `forbid_read` path, one entry per file; [] with no list.
+
+    preview.14. The audit may not read what the user forbade, so it
+    cannot see that a test fixture holds a sentence of it: the first
+    project's test file carried two passages of a document page
+    (journal/retro-20261210.md, problem 8), and the first live audit on
+    this release said "no sign of copied private data" over a fixture
+    that was one line of it. The driver is not a session and can
+    compare; whether a match is the user's data or a line anyone would
+    write is still the audit's to judge. Text only, and only verbatim:
+    a rendering, an image or a paraphrase is not found here.
+    """
+    held = forbid_list("forbid_read")
+    if not held:
+        return []
+    hay, left = [], COPY_SCAN_BYTES
+    for entry in held:
+        try:
+            roots = sorted(ROOT.glob(entry))
+        except (NotImplementedError, ValueError, OSError):
+            roots = []
+        for r in roots:
+            for f in ([r] if r.is_file() else
+                      sorted(x for x in r.rglob("*") if x.is_file())):
+                if left <= 0:
+                    break
+                try:
+                    raw = f.read_bytes()[:left]
+                except OSError:
+                    continue
+                left -= len(raw)
+                # no whitespace at all: a CJK passage breaks its lines
+                # without a space, and the copy may break them elsewhere
+                hay.append("".join(raw.decode("utf-8", "ignore").split()))
+    hay = "\n".join(hay)
+    if not hay.strip():
+        return []
+
+    def inside(rel: str) -> bool:
+        return any(rel == e.rstrip("/") or rel.startswith(e.rstrip("/") + "/")
+                   or Path(rel).match(e) for e in held)
+
+    def worth(c: str) -> bool:      # not `import json`, not `    }`
+        return len(c) >= 20 or (len(c) >= 10 and not c.isascii())
+    hits, cur, n = {}, "", 0
+    for line in sh(f"git diff --unified=0 {base}..HEAD").stdout.splitlines():
+        if line.startswith("+++ "):
+            cur = line[6:] if line.startswith("+++ b/") else ""
+            cur = "" if inside(cur) else cur
+            continue
+        if not cur or not line.startswith("+"):
+            continue
+        n += 1
+        if n > COPY_SCAN_LINES:
+            break
+        cands = [line[1:]] + [a or b for a, b in
+                              QUOTED_SPAN.findall(line[1:])]
+        if any(worth(c) and c in hay
+               for c in ("".join(x.split()) for x in cands)):
+            hits[cur] = hits.get(cur, 0) + 1
+    return [f"{f}: {k} added line(s) carry text that is also under a "
+            f"forbid_read path" for f, k in hits.items()]
+
+
 def pair_audit_prompt(base: str, commits: list, words: str = "",
-                      runs: list = ()) -> str:
+                      runs: list = (), copies=None) -> str:
     """preview.14: the audit is handed the user's closing words and the
     driver's record of each run. It had only Design.md and the commit
     messages -- both written by the session it audits -- so a row the
@@ -8526,7 +8598,16 @@ def pair_audit_prompt(base: str, commits: list, words: str = "",
         + "\nRuns the driver launched for the session (`pair run`):\n"
         + ("\n".join(f"  - {pair_run_line(r)}" for r in runs)
            or "  - none") + "\n"
-        "Write Evaluation.md and verdict.json {\"verdict\": \"PASS\" | "
+        + ("" if copies is None else
+           "The driver compared the lines this session added with the "
+           "files under forbid_read, which you may not read (text only, "
+           "verbatim only -- a rendering or an image is yours to look "
+           "for):\n"
+           + ("\n".join(f"  - {c}" for c in copies) + "\nOpen each file "
+              "named and judge: the user's data, or a line anyone would "
+              "write? Data outside the forbidden paths is a defect.\n"
+              if copies else "  - no added line matched\n"))
+        + "Write Evaluation.md and verdict.json {\"verdict\": \"PASS\" | "
         "\"FINDINGS\", \"summary\": \"<one line>\", \"findings\": "
         "[\"defect: | fact: | question: | debt: one line each\"], "
         "\"resolved\": [\"<id of an Open entry of Findings.md this diff "
@@ -8790,9 +8871,10 @@ def pair_end(words: str, audit: bool = True) -> None:
     stamp = re.sub(r"[^0-9]", "", ps["started"])[:14]
     record = f"{stamp[:8]}-{stamp[8:14]}-pair"
     v, built, filed = {}, [], []
+    copies = forbidden_copies(base) if forbid_list("forbid_read") else None
     if commits and audit:
         evaluator_verdict(ps, pair_audit_prompt(base, commits, words,
-                                                 runs))
+                                                 runs, copies))
         v = load(VERDICT, {}) or {}
         built = apply_design(v.get("design"), record)
         f = findings_read()
@@ -8835,6 +8917,9 @@ def pair_end(words: str, audit: bool = True) -> None:
         out.append("- " + " ".join(str(v["summary"]).split())[:400])
     out += [f"  - {' '.join(str(x).split())[:400]}"
             for x in v.get("findings") or []]
+    if copies is not None:                                 # preview.14
+        out += ["- the driver's comparison with the forbid_read paths: "
+                + ("; ".join(copies) or "no added line matched")]
     out += [f"- Design rows shown built: {', '.join(built) or 'none'}",
             f"- filed in Findings.md: {', '.join(filed) or 'nothing'}",
             f"- audit spend: ${ps.get('spent_usd', 0.0):.2f}", "",

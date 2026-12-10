@@ -2374,3 +2374,25 @@ at no recorded cost; the example page's depth (one of five
 measurements shown) was caught by the audit as it should be.
 
 393 → 423 tests.
+
+Found by the first live runs (2026-12-10, single sonnet Evaluator) and
+fixed in the same release:
+
+- **The audit cannot see a copy of what it may not read.** A hand-driven
+  pair session was seeded with four defects. The Mode 8 audit ($0.36,
+  one minute) filed three — the user's closing words asked for JSON
+  output and the diff had none; a `decided` row whose Why was "proposed
+  by the agent"; a Known entry no script produces — and five nobody had
+  planted (the sweep's "200,000 words" were 255,877). The fourth, a
+  test fixture that was one line of `private/notes.txt`, it reported as
+  "no sign of copied private data": it had nothing to compare with.
+  `forbidden_copies()` now does the comparing — the driver is not a
+  session — over the lines the session added, whitespace removed (a
+  CJK passage breaks its lines without a space), whole lines and
+  quoted spans, 16 MB of forbidden text at most; the audit is given
+  the file names and judges whether a match is data. On the rerun it
+  filed the copy as a defect and said a new commit leaves it in
+  history. Verbatim text only.
+- `pair start` named "Goal.md's forbid lists"; it names both files.
+
+423 → 425 tests.

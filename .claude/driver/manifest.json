@@ -16,7 +16,7 @@
     ".claude/agents/cdd-planner.md": "e09cdb75410731e7fbc640b77d07d7214a7f6a5acd15ef9bf550e1fb09c9a68f",
     ".claude/agents/cdd-evaluator.md": "9066a28fc932610720374e1aa7d5571e81e06cf9b3819247f86f735d2cf66617",
     ".claude/agents/cdd-generator.md": "d04ec532e0a406a41c12de323fae1ebd45af2b72ff6805a787d00318ca9d984b",
-    ".claude/driver/loop.py": "f30188cdb531532572d114fc238c2ca28023e76d66206ee2eafc51b18ba2ebc4",
+    ".claude/driver/loop.py": "fa4631ade3280aa6839d01a5c3fb8b0b69f5387c7a03865cec0f93efda3ff9aa",
     ".claude/driver/test_loop.py": "6aa6a089bcee0ccb4fe50d27071171665f19d30600957f22fff9a35d7aab7e9a",
     ".claude/driver/notify.sh.example": "c486948acf409b69d56eb3edfb1fcbe30e5b50deff0ef9a1b9dec7890f714269",
     ".claude/driver/cli_contract.sh": "bee4d1a2658a534ee509af2b0acdd55c6b1431ba67efa3c623bf0443a709fad7",
@@ -24,7 +24,7 @@
     ".claude/driver/tests/test_docs.py": "6b60974651ced0079c38c19a239431dccdca34895361e2e68925cb3d6cc68a38",
     ".claude/driver/tests/test_dispatch.py": "d2aa0decec3c14ce53fa6316b63c0fe7b5c924e2fa0c162841e75b0152cb5d07",
     ".claude/driver/tests/test_units.py": "5c14d84dddf3936d4b9166894eaf363647491dc8d0cd633b768e595cb9ce751b",
-    ".claude/driver/tests/test_pair.py": "27d6af097545921a8e20e9986becd652d289b177205fbca5a4b32a1adebb6cde",
+    ".claude/driver/tests/test_pair.py": "1273d1651ef66e5aafcaaae7c7c38e5b3bf3fae5b21535f4d6a163cdd200dbc2",
     ".claude/driver/tests/test_hook.py": "b590b353fde36cacd05a5e25d2a5472ece0c05f52ca076acedd63ad1fc4805b4",
     ".claude/driver/tests/test_iterate.py": "5a944409d99cd85e3fde9ca3726a13299ed3b288d2f8c7535859d25b89b7298e",
     ".claude/driver/tests/test_cli.py": "e8f1b7fe144ec92b6941038429ef3c1634bd86eb1d0adf8cc54a3f711f01fc8a",
@@ -47,6 +47,6 @@
     "skills/mode-merge/SKILL.md": "e8e2e419217106ad050098c0cb4aa58399394eb50f0f00827e3bcaf0839ad12e",
     "skills/mode-build/SKILL.md": "96447e31a1fdfbd8db7cc81f9cccf4e9e44caa353f0ad4d88fa63cc1a1aefc48",
     "skills/skill-template/SKILL.md": "e668d9fddc88499e330facdf3551b6a9a4fb7dce5076feb85c4e206a86ec70e6",
-    "skills/mode-pair/SKILL.md": "f7ee530b6654458d6516e839e6973f42e9000af0a45714296d22a7e4e734477d"
+    "skills/mode-pair/SKILL.md": "a1b1ba35115e6c6e41af1ec500caf0b1caf5bc6cf05e87ef378cf50cf8035502"
   }
 }

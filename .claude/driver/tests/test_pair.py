@@ -373,3 +373,47 @@ class TestPairRecord(PairCase):
             "plain text and JSON", now))
         loop.sh("git add -A && git commit -qm design")
         self.assertIn("1／16／128", loop.design_prompt())
+
+    def test_the_driver_finds_forbidden_text_the_audit_may_not_read(self):
+        (self.tmp / ".claude" / "cdd.json").write_text(json.dumps(
+            {"forbid_read": ["private", "bench/*.py"]}))
+        (self.tmp / "private").mkdir()
+        (self.tmp / "private" / "page.txt").write_text(
+            "主旨：有關貴單位函詢事項，\n復如說明，請查照。\n"
+            "The quick zebra jumps over the lazy owner near the river.\n"
+            "import json\n")
+        (self.tmp / "bench").mkdir()
+        (self.tmp / "bench" / "train.py").write_text("x = 'a harness line "
+                                                     "nobody may read'\n")
+        (self.tmp / ".gitignore").write_text("logs/\nprivate/\n")
+        loop.sh("git add -A && git commit -qm base2")
+        self.run_cmd("pair", "start")
+        self.assertEqual(loop.forbidden_copies(
+            loop.sh("git rev-parse HEAD").stdout.strip()), [])
+        (self.tmp / "tests").mkdir()
+        (self.tmp / "tests" / "fixture.txt").write_text(
+            "The quick zebra jumps  over the lazy owner near the river.\n")
+        (self.tmp / "tests" / "test_a.py").write_text(
+            "import json\nTEXT = '有關貴單位函詢事項，復如說明'\nx = 1\n")
+        (self.tmp / "bench" / "train.py").write_text("x = 'a harness line "
+                                                     "nobody may read'\n"
+                                                     "y = 'and one more "
+                                                     "harness line here'\n")
+        self.commit(msg="pair: tests")
+        seen = self.audit({"verdict": "PASS"})
+        self.run_cmd("pair", "end", "tests")
+        for want in ("tests/fixture.txt: 1 added line(s) carry text",
+                     "tests/test_a.py: 1 added line(s) carry text",
+                     "which you may not read"):
+            self.assertIn(want, seen[0][1])
+        self.assertNotIn("bench/train.py:", seen[0][1])   # itself forbidden
+        text = next((self.tmp / "journal").glob("*-pair.md")).read_text()
+        self.assertIn("the driver's comparison with the forbid_read paths: "
+                      "tests/", text)
+
+    def test_with_nothing_forbidden_nothing_is_compared(self):
+        self.run_cmd("pair", "start")
+        self.commit()
+        seen = self.audit({"verdict": "PASS"})
+        self.run_cmd("pair", "end", "a")
+        self.assertNotIn("forbid_read", seen[0][1])

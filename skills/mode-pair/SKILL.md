@@ -158,8 +158,9 @@ changed with real inputs — and files as findings:
   produces at a recorded run — it reruns the cheapest;
 - with a forbid list set, forbidden data copied to where it is not
   forbidden: a tracked file, a cache, a test fixture. It may not read
-  the source: it judges by the command that wrote the file and by
-  content only that data would hold;
+  the source, so the driver compares the lines you added with it and
+  names the files that match; a rendering or an image the audit
+  judges by the command that wrote it;
 - every Open entry of `Findings.md` the diff answered (`resolved`), or
   did not.
 
