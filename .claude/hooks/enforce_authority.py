@@ -172,7 +172,8 @@ PATH_KEYS = ("file_path", "notebook_path", "target_notebook", "path",
              "NotebookPath")
 READ_ONLY = {
     # Cursor
-    "Read", "Grep", "Glob", "LS", "ListDir", "ReadLints", "SemanticSearch",
+    "Read", "Grep", "Glob", "LS", "List", "ListDir", "ReadLints",
+    "SemanticSearch",
     "CodebaseSearch", "FileSearch", "WebSearch", "WebFetch", "Fetch",
     "TodoWrite", "ReadFile",
     # agy
@@ -187,24 +188,66 @@ READ_ONLY = {
 }
 CLAUDE_TOOLS = ("Bash", "Write", "Edit", "MultiEdit", "NotebookEdit")
 
-# 8.4.0-preview.2: tools that read a file's CONTENT (a listing of names is
-# not a read), and the shell commands that do. Goal.md's `forbid_read`
-# is checked against both; `forbid_text` against any tool's input.
+# 8.4.0-preview.2: tools that read a file's CONTENT, and (preview.15) the
+# ones that list names. Goal.md's `forbid_read` is checked against both
+# and against the shell; `forbid_text` against any tool's input.
 CONTENT_READ_TOOLS = {
     "Read", "Grep", "NotebookRead", "ReadFile", "view_file",
     "view_file_outline", "view_code_item", "grep_search", "read_file",
 }
-READER_CMDS = {
-    "cat", "head", "tail", "less", "more", "sed", "awk", "grep", "rg",
-    "egrep", "fgrep", "strings", "xxd", "od", "hexdump", "nl", "tac",
-    "cut", "diff", "cmp", "cp", "base64", "vim", "vi", "nano", "bat",
-    "tar", "unzip",                     # preview.7: a member named
-}
+LISTING_TOOLS = {"Glob", "LS", "List", "ListDir", "list_dir",
+                 "list_directory", "find_by_name"}
 GIT_READERS = {"show", "diff", "log", "blame", "cat-file", "grep"}
 GIT_SUMMARY = {"--stat", "--shortstat", "--numstat", "--name-only",
                "--name-status", "--quiet", "--exit-code", "--dirstat"}
 CONTRACT = re.compile(r"^##[ \t]+Contract[ \t]*\n(?:(?!^##[ \t]).)*?"
                       r"^```json[ \t]*\n(.*?)^```", re.M | re.S)
+
+
+def trees(root: str) -> tuple:
+    """Every spelling of this project's root: as given, with symlinks
+    resolved, and -- from a linked worktree -- the primary tree, which
+    holds the project's untracked data."""
+    out = [os.path.normpath(root), os.path.realpath(root)]
+    try:
+        with open(os.path.join(root, ".git")) as fh:
+            m = re.match(r"gitdir:\s*(.+?)/\.git/worktrees/", fh.read())
+        out += [m.group(1)] if m else []
+    except (OSError, ValueError):
+        pass                            # the primary tree, or no git at all
+    return tuple(dict.fromkeys(out))
+
+
+def project_path(p: str, root: str, cwd=None) -> tuple:
+    """(tree, path relative to it), or ("", absolute path) outside the
+    project. A word with an unresolved `$` is compared by how it ends."""
+    if "$" in p:
+        return "", "/" + p.lstrip("/")
+    p = os.path.expanduser(p)
+    if not os.path.isabs(p):
+        p = os.path.join(root if cwd in (None, "?") else
+                         os.path.join(root, cwd), p)
+    p = os.path.normpath(p)
+    for tree in trees(root):
+        if p == tree:
+            return tree, "."
+        if p.startswith(tree.rstrip("/") + "/"):
+            return tree, p[len(tree.rstrip("/")) + 1:]
+    return "", p
+
+
+def forbid_entry(e: str, root: str) -> str:
+    """One entry of a forbid list, written as the paths it is compared
+    with are: relative to the project, absolute only outside it.
+
+    preview.15 (journal/retro-20261217-twaiocrv2.md, problem 7.3): the
+    path a call reads was made relative and the entry was not, so an
+    entry the user spelled `<project>/data/private` held NOTHING --
+    `cat`, Read, Grep, in every session -- while `init` printed that the
+    hook held it. One project spelled each directory four ways to be
+    sure. `dir/*` is `dir`: what is under it, and itself."""
+    e = re.sub(r"(?:/\*{1,2})+/?$", "", e.strip()) or e.strip()
+    return project_path(e, root)[1]
 
 
 def goal_forbid(root: str, also_write: bool = False) -> tuple:
@@ -231,26 +274,31 @@ def goal_forbid(root: str, also_write: bool = False) -> tuple:
         proj = {}
     both = [x if isinstance(x, dict) else {} for x in (proj, d)]
 
-    def strs(k):
-        out = []
-        for src in both:
-            v = src.get(k)
-            out += [x for x in v if isinstance(x, str) and x
-                    and x not in out] if isinstance(v, list) else []
-        return out
-    if also_write:
-        return strs("forbid_read"), strs("forbid_text"), strs("forbid_write")
-    return strs("forbid_read"), strs("forbid_text")
+    def strs(k, paths=True):
+        v = [x for src in both if isinstance(src.get(k), list)
+             for x in src[k] if isinstance(x, str) and x.strip()]
+        return list(dict.fromkeys(
+            forbid_entry(y, root) if paths else y
+            for x in v for y in (braces(x) if paths else [x])))
+    out = strs("forbid_read"), strs("forbid_text", paths=False)
+    return out + (strs("forbid_write"),) if also_write else out
 
 
-def forbid_write_problem(rel: str) -> str:
-    """Goal.md's `forbid_write` reaching `rel` (preview.2), or "". A
+def forbid_write_problem(target: str) -> str:
+    """The user's `forbid_write` reaching `target` (preview.2), or "". A
     shell write outside the matrix is only LOGGED (S3); a path the user
-    listed here is denied outright, by any role, through any tool."""
+    listed here is denied outright, by any role, through any tool --
+    preview.15: in the primary tree too (from a worktree, where the data
+    is), and whatever the case (`docs/SPEC.md` was compared with a
+    lowercased target and held nothing)."""
     root = os.environ.get("CLAUDE_PROJECT_DIR", os.getcwd())
-    fw = goal_forbid(root, also_write=True)[2]
-    hit = forbidden_path(rel, fw, root) if fw else ""
-    return f"The project forbids writing `{hit}` (forbid_write)" if hit else ""
+    for f in goal_forbid(root, also_write=True)[2]:
+        for p in dict.fromkeys((target, resolve(target)[1])):
+            tree, t = project_path(p, root)
+            if os.path.isabs(f) != bool(tree) \
+                    and entry_named(t.lower(), [f.lower()]):
+                return f"The project forbids writing `{f}` (forbid_write)"
+    return ""
 
 
 def strings_in(v) -> list:
@@ -263,41 +311,125 @@ def strings_in(v) -> list:
     return []
 
 
-def forbidden_path(token: str, forbid: list, root: str,
-                   dirs: bool = False, copies: bool = False) -> str:
-    """The forbid_read entry `token` reaches, or "". A glob token
-    (`bench/*.py`) reaches what it matches; with `dirs`, a directory
-    reaches what is under it (a recursive grep). With `copies`
-    (preview.7, A1), a path outside the project that ends in an entry
-    (`/tmp/x/bench/train.py`, a copy of the tree) is that entry, and a
-    directory outside it holding the entry reaches it."""
+def braces(g: str) -> list:
+    """`**/{a,b}.md` -> each alternative. Code (a space, many groups) is
+    not a path and is left alone."""
+    m = re.search(r"\{([^{}]*)\}", g)
+    return [g] if not m or g.count("{") > 3 or " " in g else [
+        x for alt in m.group(1).split(",")
+        for x in braces(g[:m.start()] + alt + g[m.end():])]
+
+
+WILD = re.compile(r"[*?\[]")
+
+
+def entry_named(t: str, entries: list) -> str:
+    """The entry that `t` is, or is under. An entry may be a glob, whose
+    `*` crosses `/` (`*private` is any path with a part ending so)."""
     import fnmatch
-    for part in token.split(":"):          # `git show HEAD:bench/x.py`
-        t = part.strip("'\"")
-        if not t:
-            continue
-        if t.startswith(root.rstrip("/") + "/"):
-            t = t[len(root.rstrip("/")) + 1:]
-        elif t.rstrip("/") == root.rstrip("/"):
-            t = "."              # preview.3: agy's grep_search names the root
-        elif copies and t.startswith("/"):
-            for f in forbid:
-                e = f.rstrip("/")
-                if fnmatch.fnmatchcase(t.rstrip("/"), "*/" + e) \
-                        or fnmatch.fnmatchcase(t, "*/" + e + "/*") \
-                        or (dirs and os.path.isdir(t) and __import__(
-                            "glob").glob(os.path.join(t, e))):
-                    return f
-            continue
-        t = t[2:] if t.startswith("./") else t
-        if dirs and t in (".", ""):           # the whole tree holds them all
-            return forbid[0]
-        for f in forbid:
-            if t == f or fnmatch.fnmatchcase(t, f) \
-                    or fnmatch.fnmatchcase(f, t) \
-                    or t.startswith(f.rstrip("/") + "/") \
-                    or (dirs and f.startswith(t.rstrip("/") + "/")):
-                return f
+    parts = t.split("/")
+    for f in entries:
+        if t == f or t.startswith(f + "/"):
+            return f
+        if WILD.search(f) and any(
+                fnmatch.fnmatchcase("/".join(parts[:i + 1]), g)
+                for i in range(len(parts))
+                for g in ((f, f[3:]) if f.startswith("**/") else (f,))):
+            return f
+    return ""
+
+
+def copy_named(t: str, f: str) -> bool:
+    """Does the absolute path `t`, outside the project, end in entry `f`
+    or go on under it?"""
+    parts = t.split("/")
+    return any(entry_named("/".join(parts[i:]), [f])
+               for i in range(1, len(parts)))
+
+
+def expanded(tree: str, t: str, cap: int = 2000) -> list:
+    """What the shell makes of a word with a glob in it: the paths there
+    are, and the word itself (its literal part may already be under an
+    entry)."""
+    import glob
+    import itertools
+    if not WILD.search(t):
+        return [t]
+    base = glob.escape(tree.rstrip("/")) + "/" if tree else ""
+    return [t] + [h[len(tree.rstrip("/")) + 1:] if tree else h for h in
+                  itertools.islice(glob.iglob(base + t), cap)]
+
+
+ON_DISK_CAP = 20000
+
+
+def on_disk(d: str, f: str, under: str = ".") -> bool:
+    """Is something entry `f` names, in the tree at `d`, under its
+    directory `under`? (preview.15: a loop worktree does not hold the
+    project's gitignored data, and `grep -r x .` there was denied for it
+    ten times in one project.) An entry that begins with a wildcard
+    names any depth, so it is looked for, nearest first; in a project
+    too large to finish it counts as there."""
+    import glob
+    base = os.path.normpath(os.path.join(d, under))
+    if not WILD.match(f):
+        return any(h == base or h.startswith(base.rstrip("/") + "/")
+                   for h in glob.iglob(os.path.join(glob.escape(d), f)))
+    level, n = [base], 0
+    while level:
+        below = []
+        for top in level:
+            try:
+                found = list(os.scandir(top))
+            except OSError:
+                continue
+            n += len(found)
+            for x in found:
+                if entry_named(os.path.relpath(x.path, d), [f]):
+                    return True
+                if x.is_dir(follow_symlinks=False) and x.name not in (
+                        ".git", ".venv", "venv", "node_modules"):
+                    below.append(x.path)
+            if n > ON_DISK_CAP:
+                return under == "." and d == base
+        level = below
+    return False
+
+
+def forbidden_path(token: str, forbid: list, root: str,
+                   dirs: bool = False, copies: bool = False,
+                   cwd=None, there=None) -> str:
+    """The forbid_read entry `token` reaches, or "". With `dirs`, a
+    directory reaches what is under it (a recursive grep), when it is
+    there: `there(tree, entry, directory)`, on disk unless the caller
+    reads something else. With `copies` (preview.7, A1), a path outside
+    the project that ends in an entry (`/tmp/x/bench/train.py`, a copy
+    of the tree) is that entry, and a directory outside it holding the
+    entry reaches it."""
+    there = there or on_disk
+    inner = [f for f in forbid if not os.path.isabs(f)]
+    outer = [f for f in forbid if os.path.isabs(f)]
+    # `git show HEAD:bench/x.py`, `host:path`
+    for part in dict.fromkeys([token] + token.split(":")):
+        for p in braces(part.strip("'\"")):
+            if not p:
+                continue
+            tree, word = project_path(p, root, cwd)
+            mine = inner if tree else outer
+            for t in expanded(tree, word):
+                hit = entry_named(t, mine)
+                if not hit and not tree and copies:
+                    hit = next((f for f in inner if copy_named(t, f)
+                                or (dirs and os.path.isdir(t)
+                                    and on_disk(t, f))), "")
+                if not hit and dirs:
+                    hit = next((f for f in mine if (
+                        t == "." or f.startswith(t + "/")
+                        or (WILD.match(f) and os.path.isdir(
+                            os.path.join(tree or "/", t))))
+                        and there(tree or "/", f, t)), "")
+                if hit:
+                    return hit
     return ""
 
 
@@ -312,7 +444,8 @@ def search_paths(args) -> list:
     if not isinstance(args, dict):
         return []
     keyed = [str(args[k]) for k in ("path", "SearchPath", "SearchDirectory",
-                                    "target_directory", "directory", "dir")
+                                    "target_directory", "directory", "dir",
+                                    "file_path")
              if args.get(k)]
     return keyed or [x for k, x in args.items() if isinstance(x, str)
                      and k not in SEARCH_TEXT_KEYS
@@ -323,15 +456,13 @@ def files_under(root: str, entry: str, cap: int = 5000) -> list:
     """The files under a forbid_read entry that is a directory
     (`journal/traces`), relative to the root, so a glob is tested against
     what it would actually match there."""
-    base = os.path.join(root, entry)
-    if not os.path.isdir(base):
-        return []
     out = []
-    for d, _, names in os.walk(base):
-        for n in names:
-            out.append(os.path.relpath(os.path.join(d, n), root))
-            if len(out) >= cap:
-                return out
+    for tree in trees(root):
+        for d, _, names in os.walk(os.path.join(tree, entry)):
+            for n in names:
+                out.append(os.path.relpath(os.path.join(d, n), tree))
+                if len(out) >= cap:
+                    return out
     return out
 
 
@@ -339,15 +470,8 @@ def glob_reaches(glob: str, forbid: list) -> bool:
     """Could a search filtered by `glob` read a forbid_read entry? A
     brace pattern is assumed to (no expansion here)."""
     import fnmatch
-
-    def expand(g):                       # `**/{a,b}.md` -> each alternative
-        m = re.search(r"\{([^{}]*)\}", g)
-        if not m:
-            return [g]
-        return [x for alt in m.group(1).split(",")
-                for x in expand(g[:m.start()] + alt + g[m.end():])]
     parts = [x.strip() for x in re.split(r",(?![^{]*\})", glob) if x.strip()]
-    pats = [x for p in parts for x in expand(p)]
+    pats = [x for p in parts for x in braces(p)]
     if any("{" in p or "}" in p for p in pats):
         return True                      # unbalanced: assume it reaches
     for f in forbid:
@@ -360,20 +484,43 @@ def glob_reaches(glob: str, forbid: list) -> bool:
     return False
 
 
-def excluded_by(pathspecs: list, root: str) -> set:
-    """The paths git's exclusion pathspecs leave out (`:!x`, `:^x`,
-    `:(exclude)x`), relative to the root (preview.6: an audit's
-    `git diff A..B -- . ':!bench/train.py'` was denied as a read of the
-    file it excluded)."""
-    out = set()
-    for w in pathspecs:
-        m = re.match(r"^:(?:!|\^|\(exclude\))(.+)$", w.strip("'\""))
-        if m:
-            t = m.group(1)
-            if t.startswith(root.rstrip("/") + "/"):
-                t = t[len(root.rstrip("/")) + 1:]
-            out.add((t[2:] if t.startswith("./") else t).rstrip("/"))
-    return out
+def left_out(f: str, excl: list, root: str, cwd=None) -> bool:
+    """Does an exclusion (`--exclude=`, `-x`, `:!path`) leave entry `f`
+    out? A name with no `/` excludes it at any depth."""
+    import fnmatch
+    for p in excl:
+        q = project_path(re.sub(r"(?:/\*{1,2})+/?$", "", p), root, cwd)[1]
+        if entry_named(f, [q]) or fnmatch.fnmatchcase(f, q) or (
+                "/" not in p.strip("/") and any(
+                    fnmatch.fnmatchcase(part, p.strip("/"))
+                    for part in f.split("/"))):
+            return True
+    return False
+
+
+EXCLUDED = re.compile(r"^:(?:!|\^|\(exclude\))(.+)$")
+
+
+def git_held(entries: list, root: str) -> str:
+    """The first of these entries git has ever held, or "". A diff of the
+    whole tree cannot show a path git never saw (preview.15: the
+    project's data is gitignored, and `git diff A..B -- .` was denied
+    for it in six audits). What git cannot answer counts as held."""
+    import subprocess
+
+    def held(fs):
+        for q in (["ls-files"], ["rev-list", "-n", "1", "--all"]):
+            try:
+                r = subprocess.run(["git", "-C", root] + q + ["--"] + fs,
+                                   capture_output=True, timeout=20)
+            except Exception:
+                return True
+            if r.returncode or r.stdout.strip():
+                return True
+        return False
+    if not entries or not held(entries):
+        return ""
+    return next((f for f in entries if held([f])), "")
 
 
 COPY_VALUE_OPTS = {"-f", "--file", "-C", "--directory", "-o", "--output",
@@ -382,7 +529,7 @@ COPY_VALUE_OPTS = {"-f", "--file", "-C", "--directory", "-o", "--output",
 
 
 def copy_reach(exe: str, args: list, fr: list, user_fr: list,
-               root: str) -> str:
+               root: str, cwd=None) -> str:
     """The forbid_read entry a directory copy or archive would read, or
     "" (preview.7, A1).
 
@@ -392,19 +539,11 @@ def copy_reach(exe: str, args: list, fr: list, user_fr: list,
     hook allowed: a reader was only seen when its argument WAS the file
     or under it. A copy or archive whose source is a directory holding
     an entry now reads it, unless it leaves the entry out (`--exclude`,
-    `-x`, `:!path`) or copies the whole project into /tmp -- the copy an
-    audit plants in, which `forbidden_path(copies=True)` then guards."""
+    `-x`, `:!path`) or copies the whole tree that holds it into /tmp --
+    the copy an audit plants in, which `forbidden_path(copies=True)`
+    then guards."""
     import fnmatch
-    # preview.14: a redirect is not the destination (`cp -r . $d/t
-    # 2>/dev/null` read `2>/dev/null` as where the copy went)
-    words, skip = [], False
-    for w in args:
-        if skip:
-            skip = False
-        elif re.match(r"^(?:\d*|&)(?:>>?|<)", w):
-            skip = bool(re.match(r"^(?:\d*|&)(?:>>?|<)$", w))
-        else:
-            words.append(w.strip("'\""))
+    words = [w.strip("'\"") for w in args]
     excl, srcs, dest, i = [], [], "", 0
     mode = ""
     if exe == "git":
@@ -458,58 +597,46 @@ def copy_reach(exe: str, args: list, fr: list, user_fr: list,
         if exe == "cp" and not any(re.match(r"^-[A-Za-z]*[rRa]", w)
                                    or w in ("--recursive", "--archive")
                                    for w in words):
-            return ""                   # a file copy: the reader net has it
+            return ""                   # a file copy: named, or not read
         if len(srcs) < 2:
             return ""
         srcs, dest = srcs[:-1], srcs[-1]
-    if exe == "zip":
+    if exe in ("zip", "7z"):
         srcs = srcs[1:]                 # the first is the archive
-    if exe == "7z":
-        srcs = srcs[1:]
+    names = []
     if exe == "find":
         rest = words[words.index(srcs[-1]) + 1:] if srcs else words
-        if not any(x in ("-exec", "-execdir", "-ok") and j + 1 < len(rest)
-                   and os.path.basename(rest[j + 1]) in READER_CMDS
-                   for j, x in enumerate(rest)):
+        if not any(x in ("-exec", "-execdir", "-ok") and not run_kind(
+                rest[j + 1], rest[j + 2:], root)[0] and os.path.basename(
+                rest[j + 1]) not in NOT_A_READ
+                for j, x in enumerate(rest[:-1])):
             return ""
         names = [rest[j + 1] for j, x in enumerate(rest[:-1])
                  if x in ("-name", "-iname", "-path")]
         srcs = srcs or ["."]
-    if exe == "git" and not srcs[1:]:
-        srcs = srcs + ["."]             # the whole tree-ish
-    elif exe == "git":
-        srcs = srcs[1:]                 # the first is the tree-ish
-
-    def whole(t):
-        # preview.14: `<root>/.` and `./.` are the project too
-        return t in (".", "./", "*") or os.path.normpath(t) in (
-            ".", os.path.normpath(root))
-
-    def left_out(f):
-        for p in excl:
-            p = p[len(root.rstrip("/")) + 1:] if p.startswith(
-                root.rstrip("/") + "/") else p
-            p = (p[2:] if p.startswith("./") else p).rstrip("/")
-            if f == p or f.startswith(p + "/") or fnmatch.fnmatchcase(f, p) \
-                    or ("/" not in p and any(fnmatch.fnmatchcase(part, p)
-                                             for part in f.split("/"))):
-                return True
-        return False
+    if exe == "git":
+        srcs = srcs[1:] or ["."]        # the first is the tree-ish
+    here = os.path.join(root, cwd) if cwd not in (None, "?") else root
+    scratch = dest and dest != "-" and is_scratch(os.path.join(here, dest))
     for src in srcs:
-        if whole(src) and src != "*" and dest and dest != "-" \
-                and is_scratch(dest if os.path.isabs(dest)
-                               else os.path.join(root, dest)):
-            continue                    # the whole project into /tmp
+        at = os.path.normpath(os.path.join(here, os.path.expanduser(src)))
         for f in fr:
-            if left_out(f):
+            if left_out(f, excl, root, cwd):
                 continue
-            if not (whole(src) or forbidden_path(src, [f], root, dirs=True,
-                                                 copies=True)):
+            if scratch and not os.path.isabs(f) and (
+                    at in trees(root) if exe == "git" else on_disk(at, f)):
+                continue                # the tree it is in, whole, into /tmp
+            if not forbidden_path(src, [f], root, dirs=True, copies=True,
+                                  cwd=cwd, there=(lambda _t, e, _d: bool(
+                                      git_held([e], root)))
+                                  if exe == "git" else None):
                 continue
             if exe == "find" and names and not any(
                     fnmatch.fnmatchcase(os.path.basename(f), n)
                     or fnmatch.fnmatchcase(f, n.lstrip("./*") or n)
-                    or fnmatch.fnmatchcase("./" + f, n) for n in names):
+                    or fnmatch.fnmatchcase("./" + f, n) for n in names) \
+                    and not any(glob_reaches(n, files_under(root, f))
+                                for n in names):
                 continue
             return f
     return ""
@@ -550,9 +677,372 @@ def scratch_vars(cmd: str) -> str:
     return cmd
 
 
+# ---- forbid_read in the shell (preview.15) --------------------------------
+#
+# journal/retro-20261217-twaiocrv2.md, problem 7.2. This held a list of
+# READERS (`cat`, `grep`, ...), and no such list is complete: `pdfinfo`,
+# `jq`, `mutool`, `ls`, `find` and `chmod` passed, and so did `cat`
+# behind `timeout 60`, `bash -c` or a `cd`. The project's goal grew 660
+# `forbid_text` strings to cover what this did not. So the rule is the
+# other way round: a command that names a forbidden path is denied
+# unless it RUNS a program with it, or is one of those that say nothing
+# of the content. Still the accidental breach, not the adversarial one
+# (module docstring): a script the session writes first is not followed.
+
+NOT_A_READ = {
+    "echo", "printf", "test", "[", "[[", ":", "true", "stat", "wc", "du",
+    "df", "basename", "dirname", "realpath", "readlink", "sha1sum",
+    "sha256sum", "sha512sum", "md5sum", "b2sum", "cksum", "mkdir", "touch",
+    "rm", "rmdir", "tee", "export", "unset", "local", "declare",
+    "readonly", "kill", "pkill", "pgrep", "source", ".", "trap",
+}
+RUNNERS = {"pytest", "unittest", "torchrun", "torch", "accelerate",
+           "deepspeed", "make", "just", "npm", "yarn", "pnpm", "cargo", "go",
+           "tox", "nox", "srun", "sbatch", "mpirun", "streamlit", "uvicorn",
+           "gunicorn", "flask"}
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+INTERPRETER = re.compile(r"^(?:python|pypy|node|deno|bun|ruby|perl|Rscript|"
+                         r"julia|java|php|lua)[\d.]*$")
+GREPS = {"grep", "rg", "egrep", "fgrep", "zgrep", "rgrep"}
+KEYWORDS = {"if", "then", "elif", "else", "do", "while", "until", "!", "{",
+            "}"}
+WRAPPERS = {"sudo", "env", "nohup", "time", "timeout", "nice", "ionice",
+            "stdbuf", "setsid", "xargs", "command", "exec", "taskset"}
+RUN_WITH = {"uv", "poetry", "pipenv", "pdm", "hatch", "conda", "mamba"}
+WRAPPER_VALUE = {"-n", "-I", "-P", "-L", "-d", "-u", "-g", "-s", "-a", "-E",
+                 "-k", "-c", "-p", "-C", "--with", "--python", "--project",
+                 "--directory", "--extra", "--group"}
+ASSIGNED = re.compile(r"^[A-Za-z_]\w*=")
+HEREDOC_OP = re.compile(r"(?<!<)<<(?!<)(-?)\s*(['\"]?)([A-Za-z_]\w*)\2")
+SUBSTITUTED = re.compile(r"\$\(((?:[^()]|\([^()]*\))*)\)|`([^`]*)`")
+# Inline code that opens a literal path: what `python3 -c "print(open(
+# 'data/x').read())"` does is in the call itself.
+READ_CALL = re.compile(r"(?:open|read\w*|load\w*|Path|glob|listdir|scandir|"
+                       r"walk)\s*\(\s*(?:os\.path\.join\(\s*)?"
+                       r"[rbfu]{0,2}(['\"])(.+?)\1")
+
+
+def cut_heredocs(cmd: str) -> tuple:
+    """(the command without its heredoc bodies, the bodies in order). A
+    body is data -- prose for a file, or code for an interpreter."""
+    lines, out, bodies, i = cmd.split("\n"), [], [], 0
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        i += 1
+        spans = [q.span() for q in QUOTED.finditer(line)]
+        for m in HEREDOC_OP.finditer(line):
+            if any(a < m.start() < b for a, b in spans):
+                continue
+            body = []
+            while i < len(lines) and lines[i].strip() != m.group(3):
+                body.append(lines[i])
+                i += 1
+            i += 1
+            bodies.append("\n".join(body))
+    return "\n".join(out), bodies
+
+
+def peel(words: list) -> list:
+    """The command a line of shell finally runs: keywords, assignments
+    and wrappers (`timeout 60`, `uv run --frozen`, `xargs -n1`) off."""
+    while words:
+        exe = os.path.basename(words[0])
+        if words[0] in KEYWORDS or ASSIGNED.match(words[0]):
+            words = words[1:]
+            continue
+        if exe in RUN_WITH and words[1:2] == ["run"]:
+            words = words[2:]
+        elif exe in WRAPPERS:
+            words = words[1:]
+        else:
+            return words
+        while words and (words[0].startswith("-") or ASSIGNED.match(words[0])
+                         or re.fullmatch(r"\d+(?:\.\d+)?[smhd]?", words[0])):
+            words = words[2 if words[0] in WRAPPER_VALUE else 1:]
+    return words
+
+
+def run_kind(word: str, args: list, root: str, cwd=None) -> tuple:
+    """("program", -1): this runs a program, and what it does with a path
+    is the program's; ("inline", i): an interpreter handed its code in
+    this call, as args[i] (-1: on stdin); ("", -1): a tool that shows,
+    opens or moves what it is given."""
+    exe = os.path.basename(word)
+    if "/" in word:
+        tree, p = project_path(word, root, cwd)
+        if not re.search(r"(?:^|/)\.?v?env[^/]*/bin/[^/]+$", p) \
+                and (tree or is_scratch(p)):
+            return "program", -1        # the project's own, or a copy's
+    if exe in RUNNERS or re.search(r"\.(?:py|sh|js|ts|rb|pl|R|jl)$", exe):
+        return "program", -1            # `uv run x.py`
+    if exe not in SHELLS and not INTERPRETER.match(exe):
+        return "", -1
+    py, i = exe.startswith(("python", "pypy")), 0
+    while i < len(args) and args[i].startswith("-") and args[i] != "-":
+        a = args[i]
+        if a == "-m" and py:
+            top = (args[i + 1:] or [""])[0].split(".")[0]
+            here = os.path.join(root, cwd) if cwd not in (None, "?") else root
+            return "program" if top in RUNNERS or any(
+                os.path.exists(os.path.join(b, s, top + x))
+                for b in (root, here) for s in ("", "src")
+                for x in ("", ".py") if top) else "", -1
+        if re.match(r"^-[A-Za-z]*c$" if py or exe in SHELLS else
+                    r"^(?:-\w*[eEpn]|--eval|--print)$", a):
+            return "inline", i + 1
+        i += 2 if a in ("-W", "-X") else 1
+    return "program" if i < len(args) and args[i] != "-" else "inline", -1
+
+
+def grep_words(exe: str, args: list) -> tuple:
+    """(the files a grep reads, its include globs, its excludes)."""
+    files, inc, exc, i, pattern, deep = [], [], [], 0, False, exe in (
+        "rg", "rgrep")
+    while i < len(args):
+        a = args[i].strip("'\"")
+        i += 1
+        opt, _, val = a.partition("=")
+        if opt in ("--include", "--exclude", "--exclude-dir", "--glob", "-g"):
+            if not val and i < len(args):
+                val, i = args[i].strip("'\""), i + 1
+            (exc if opt.startswith("--ex") or val.startswith("!")
+             else inc).append(val.lstrip("!"))
+        elif opt in ("--regexp", "-e") or re.match(r"^-[a-zA-Z]+e$", a):
+            pattern, i = True, i + (0 if val else 1)
+        elif opt in ("-f", "--file"):
+            pattern = True              # the next word is a file it reads
+            files += [val] if val else []
+        elif a in ("-m", "-A", "-B", "-C", "-d", "-t", "-T", "-j", "-M"):
+            i += 1
+        elif a.startswith("-") and a != "-":
+            deep = deep or a in ("--recursive", "--dereference-recursive") \
+                or bool(re.match(r"^-[a-zA-Z]*[rR]", a))
+        elif not pattern:
+            pattern = True
+        else:
+            files.append(a)
+    return files or (["."] if deep and exe != "rg" else []), inc, exc
+
+
+def forbid_shell(cmd: str, fr: list, user_fr: list, root: str,
+                 cwd=None, env=None, depth: int = 0) -> str:
+    """Why this shell text reads what forbid_read names, or "". Each
+    command is decided where it stands: the directory a `cd` left it in,
+    the assignments before it, the wrappers in front of it."""
+    if depth > 4:
+        return ""
+    env = dict(env or {})
+    cmd, bodies = cut_heredocs(cmd.replace("\\\n", " "))
+    cmd = re.sub(r"(?m)^[ \t]*#[^\n]*$", "", cmd)   # an apostrophe in one
+    # `:(exclude)x` is `:!x` (its parentheses would split the segment)
+    cmd = strip_comments(scratch_vars(cmd.replace(":(exclude)", ":!")))
+    spans = []
+
+    def hide(m):
+        spans.append(m.group(0))
+        return f"\x01{len(spans) - 1}\x02"
+
+    def show(w):
+        return re.sub("\x01(\\d+)\x02", lambda m: spans[int(m.group(1))], w)
+
+    def plain(w):
+        return expand(re.sub(r"['\"]", "", w), env)
+    # `\(` of a find is a word, not a subshell
+    masked = re.sub(r"\\[();|&<>]", hide, QUOTED.sub(hide, cmd))
+    masked = re.sub(r"\d*>&(?:\d+|-)", " ", masked)
+    pieces = re.split(r"(\|\||&&|\$\(|[|;&\n()`])",
+                      re.sub(r"&>>?", " >", masked))
+    scopes = []
+
+    def again(text):
+        return forbid_shell(text, fr, user_fr, root, cwd, env, depth + 1)
+
+    def named(words, dirs=False, entries=None, there=None, skip=(),
+              at=None):
+        for w in map(plain, words):
+            if re.match(r"^(?!file:)[a-z][\w+.-]*://", w):
+                continue                # a URL, not a path
+            if w.startswith("-") and "=" not in w:
+                continue
+            for c in dict.fromkeys((w, w.split("=", 1)[-1])):
+                hit = forbidden_path(
+                    c.replace("file://", "").lstrip("@"),
+                    # a word with a space is a path only as written: an
+                    # awk program is not what `*private*` names
+                    [f for f in (fr if entries is None else entries)
+                     if f not in skip and not (
+                         WILD.search(f) and re.search(r"\s", c))],
+                    root, dirs=dirs, copies=True,
+                    cwd=at or cwd, there=there)
+                if hit:
+                    return hit
+        return ""
+
+    def no(hit, how, hint="Only a program may be run on it (`python3 "
+                          "<script> ...`, the project's own)"):
+        return (f"The project forbids reading `{hit}` (forbid_read; {how}). "
+                f"{hint}") if hit else ""
+
+    def decide(words, fed, body):
+        word, args = plain(words[0]), words[1:]
+        exe = os.path.basename(word)
+        if "$" in word:
+            return ""                   # unresolved: fails OPEN
+        if "--" in args and any(os.path.basename(plain(a)) == "loop.py"
+                                for a in [word] + args[:args.index("--")]):
+            tail = args[args.index("--") + 1:]      # `loop.py pair run --`
+            return again(tail[0][1:-1] if len(tail) == 1
+                         and tail[0][:1] in "'\"" else " ".join(tail))
+        if exe == "eval":
+            return again(" ".join(map(plain, args)))
+        kind, at = run_kind(word, list(map(plain, args)), root, cwd)
+        if kind == "inline":
+            code = args[at] if 0 <= at < len(args) else ""
+            rest = [a for i, a in enumerate(args) if i != at]
+            code = re.sub(r"\\([\"$`\\])", r"\1", code[1:-1]) \
+                if code[:1] == '"' else code.strip("'")
+            code += "\n" + (body or "")
+            if exe in SHELLS:
+                return again(code)
+            hit = next((h for _q, p in READ_CALL.findall(code)
+                        if (h := named([p]))), "")
+            return no(hit or named(rest + fed), f"the code `{exe}` is given "
+                                                f"in this call opens it")
+        hit = copy_reach(exe, [plain(a) for a in args], fr, user_fr, root,
+                         cwd)                               # preview.7
+        if hit:
+            return no(hit, f"`{exe}` copies or packs a directory holding "
+                           f"it", "Leave out what is forbidden (`rsync -a "
+                      + " ".join(f"--exclude={f}" for f in fr)
+                      + f" . /tmp/x`, `tar --exclude`, `zip -x`, `:!{hit}`),"
+                        f" or copy the whole project into /tmp")
+        if exe == "git":
+            rest, at = [plain(a) for a in args], cwd
+            while rest and rest[0].startswith("-"):      # `git -C <dir>`
+                two = rest[0] in ("-C", "-c", "--git-dir", "--work-tree")
+                if rest[0] == "-C" and rest[1:]:
+                    at = os.path.join(cwd if cwd and cwd != "?" else root,
+                                      rest[1])
+                rest = rest[2 if two else 1:]
+            sub, rest = (rest[0], rest[1:]) if rest else ("", [])
+            if sub not in GIT_READERS:
+                return ""
+            # A summary is not a read (the T2' audit checked the harness
+            # was untouched with `git diff --stat -- bench`); `git log`
+            # shows content only with a patch flag. preview.14:
+            # `--stat=200` is `--stat` (journal/retro-20261210.md 9.1).
+            if {w.split("=", 1)[0] for w in rest} & GIT_SUMMARY or (
+                    sub == "log" and not any(
+                        w in ("-p", "--patch") or w.startswith("-L")
+                        for w in rest)):
+                return ""
+            out = [m.group(1) for w in rest if (m := EXCLUDED.match(w))]
+            files = [w for w in rest if not EXCLUDED.match(w)]
+            if sub == "grep":
+                files = grep_words("git", files)[0]
+            held = [f for f in user_fr if not left_out(f, out, root, at)]
+            # `<rev>:<path>` is from the top of the repository
+            hit = named(files, entries=held, at=at) or named(
+                [w.split(":", 1)[1] for w in files if ":" in w],
+                entries=held, at=root) or git_held(
+                [f for f in held if named(files, dirs=True, entries=[f],
+                                          there=lambda *_: True, at=at)],
+                root)
+            return no(hit, "`git`", "A summary (--stat, --name-only, "
+                      "--quiet) is not a read, and `:!<path>` leaves it out")
+        if exe in NOT_A_READ or kind == "program":
+            return ""
+        if exe in GREPS:
+            files, inc, exc = grep_words(exe, [plain(a) for a in args])
+            skip = [f for f in fr if left_out(f, exc, root, cwd) or (
+                inc and not glob_reaches(",".join(inc),
+                                         [f] + files_under(root, f)))]
+            return no(named(files + fed, dirs=True, skip=skip), f"`{exe}`",
+                      "`--exclude-dir=` and `--include=` leave it out")
+        if exe in ("ls", "find", "tree"):
+            itself = exe == "ls" and any(re.match(r"^-[A-Za-z]*d", a)
+                                         for a in args)
+            if exe == "find":           # its start points, not its tests
+                while args and args[0] in ("-L", "-H", "-P"):
+                    args = args[1:]
+                args = args[:next((i for i, a in enumerate(args)
+                                   if re.match(r"^[-(!\\]", a)), len(args))]
+            for a in args:
+                hit = named([a])
+                if hit and not is_file(hit, root) and not (
+                        itself and project_path(plain(a), root, cwd)[1]
+                        == hit):
+                    return no(hit, f"`{exe}` lists what is in it",
+                              "`ls -d` shows that it is there")
+            return ""
+        if exe in ("rsync", "zip", "7z") or (exe == "tar" and not (
+                re.match(r"^-?[A-Za-z]*[xt]", plain(args[0]) if args else "")
+                or "--extract" in args)):
+            return ""                   # copy_reach() decided
+        if exe == "cp" and "-t" not in args:
+            if any(re.match(r"^-[A-Za-z]*[rRa]|^--(?:recursive|archive)$",
+                            plain(x)) for x in args):
+                return ""               # copy_reach() decided
+            args = args[:-1]            # the last word is written, not read
+        if exe in ("tar", "unzip"):     # nor is where it unpacks to
+            args = [a for i, a in enumerate(args) if not i or args[i - 1]
+                    not in ("-C", "--directory", "-d")]
+        deep = any(re.match(r"^-[A-Za-z]*[rR]|^--recursive$", plain(a))
+                   for a in args) or exe in ("tar", "unzip")
+        return no(named(args + fed, dirs=deep), f"`{exe}` names it")
+
+    for i in range(0, len(pieces), 2):
+        sep = pieces[i - 1] if i else ""
+        if sep in ("(", "$("):
+            scopes.append((cwd, dict(env)))
+        elif sep == ")" and scopes:
+            cwd, env = scopes.pop()
+        words, fed, body, raw = [], [], None, [
+            show(w) for w in pieces[i].split()]
+        for s in re.findall("\x01(\\d+)\x02", pieces[i]):
+            if spans[int(s)][0] == '"':       # "$(cat data/x)" runs too
+                for a, b in SUBSTITUTED.findall(spans[int(s)]):
+                    why = again(a or b)
+                    if why:
+                        return why
+        while raw:                      # redirections off the words
+            m = re.match(r"^\d*(<<<|<<-?|<|>>|>\||>)(.*)$", raw[0], re.S)
+            w = raw.pop(0)
+            if not m:
+                words.append(w)
+                continue
+            val = m.group(2) or (raw.pop(0) if raw else "")
+            if m.group(1).startswith("<<") and m.group(1) != "<<<":
+                body = (body or "") + (bodies.pop(0) if bodies else "")
+            elif m.group(1) == "<":
+                fed.append(val)
+        for w in words:
+            if ASSIGNED.match(w):
+                env[w.split("=", 1)[0]] = plain(w.split("=", 1)[1])
+        if words[:1] == ["for"] and "in" in words:
+            vals = words[words.index("in") + 1:]
+            env[words[1]] = plain(next((v for v in vals if named([v])),
+                                       vals[0] if vals else ""))
+            continue                    # what the loop does with it decides
+        words = peel(words)
+        if words and plain(words[0]) in ("cd", "pushd"):
+            cwd = follow_cd(list(map(plain, words)), env, cwd, root)
+            why = no("" if cwd == "?" else named([cwd]), "`cd` into it")
+        else:
+            why = decide(words, fed, body) if words else no(named(fed), "`<`")
+        if why:
+            return why
+    return ""
+
+
+def is_file(entry: str, root: str) -> bool:
+    return any(os.path.isfile(os.path.join(t, entry)) for t in trees(root))
+
+
 def forbid_problem(name: str, args, root: str, record: bool = False,
                    traces: bool = True) -> str:
-    """Why Goal.md forbids this call, or "" (8.4.0-preview.2).
+    """Why the user forbids this call, or "" (8.4.0-preview.2).
 
     The user's constraints bind every session, and with nobody between
     the goal and its end, a constraint stated only in prose was broken
@@ -560,10 +1050,9 @@ def forbid_problem(name: str, args, root: str, record: bool = False,
     forbade; two audits ran `cat bench/*.py`). This is the mechanical
     part: `forbid_text` denies any call whose input contains the string
     (a host, a dataset path, `curl`); `forbid_read` denies READING a
-    path -- a content-read tool, or a reader command in the shell
-    (`cat`, `head`, `grep -r` on its directory, `git show <rev>:<path>`)
-    -- while running it stays allowed. Best effort like everything here:
-    `python3 -c "open(...)"` is not seen. Real confinement is the VM.
+    path -- a tool that reads or lists it, a command that names it
+    (forbid_shell) -- while running a program on it stays allowed. Best
+    effort like everything here. Real confinement is the VM.
 
     `record`: the call writes the audit's own record (`Evaluation.md`,
     `verdict.json`), which is never run, so `forbid_text` does not apply
@@ -595,9 +1084,8 @@ def forbid_problem(name: str, args, root: str, record: bool = False,
         g = args.get("glob") or args.get("Includes") or ""
         g = ",".join(map(str, g)) if isinstance(g, list) else str(g).strip()
         for f in fr:
-            if where and not any(forbidden_path(w, [f], root, dirs=True,
-                                                copies=True)
-                                 for w in where):
+            if not any(forbidden_path(w, [f], root, dirs=True, copies=True)
+                       for w in where or ["."]):
                 continue
             if g and not glob_reaches(g, [f] + files_under(root, f)):
                 continue
@@ -607,79 +1095,21 @@ def forbid_problem(name: str, args, root: str, record: bool = False,
                         f"path or a glob that leaves it out")
             return f"The project forbids reading `{f}` (forbid_read)"
         return ""
-    if name in CONTENT_READ_TOOLS:
+    if name in CONTENT_READ_TOOLS or name in LISTING_TOOLS:
+        lists = name in LISTING_TOOLS
+        if lists and isinstance(args, dict) and args.get("path") \
+                and args.get("pattern"):
+            texts = texts + [os.path.join(str(args["path"]),
+                                          str(args["pattern"]))]
         for x in texts:
-            hit = forbidden_path(x, fr, root, dirs=True, copies=True)
-            if hit:
+            hit = forbidden_path(x, fr, root, dirs=not lists, copies=True)
+            if hit and not (lists and is_file(hit, root)):
                 return f"The project forbids reading `{hit}` (forbid_read)"
         return ""
-    if name in ("Bash",) or name in SHELL_TOOLS:
-        # `:(exclude)x` is `:!x` (its parentheses would split the segment)
-        cmd = scratch_vars(" ".join(texts).replace(":(exclude)", ":!"))
-        for seg in re.split(r"[|;&\n()]+|\$\(|`", QUOTED.sub(
-                lambda m: m.group(0).replace(" ", "\x00"), cmd)):
-            words = [w.replace("\x00", " ") for w in seg.split()]
-            while words and (words[0] in ("sudo", "env", "nohup", "time")
-                             or re.match(r"^[A-Za-z_]\w*=", words[0])):
-                words = words[1:]
-            if not words:
-                continue
-            exe = os.path.basename(words[0])
-            hit = copy_reach(exe, words[1:], fr, user_fr, root)  # preview.7
-            if hit:
-                return (f"The project forbids reading `{hit}` (forbid_read; "
-                        f"`{exe}` copies or packs a directory holding it). "
-                        f"Leave out what is forbidden (`rsync -a "
-                        + " ".join(f"--exclude={f}" for f in fr)
-                        + f" . /tmp/x`, `tar --exclude`, `zip -x`, "
-                        f"`:!{hit}`), or copy the whole project into /tmp")
-            if exe == "git" and len(words) > 1 and words[1] in GIT_READERS:
-                # A summary is not a read (the T2' audit checked the
-                # harness was untouched with `git diff --stat -- bench`);
-                # `git log` shows content only with a patch flag.
-                # preview.14: `--stat=200` is `--stat` (the one denial
-                # of the first pair audit, journal/retro-20261210.md 9.1)
-                opts = {w.split("=", 1)[0] for w in words[2:]}
-                if opts & GIT_SUMMARY or (words[1] == "log" and not any(
-                        w in ("-p", "--patch", "-L") or w.startswith("-L")
-                        for w in words[2:])):
-                    continue
-                args_ = words[2:]
-            elif exe in READER_CMDS:
-                args_ = words[1:]
-                if exe == "tar" and not (re.match(r"^-?[A-Za-z]*[xt]",
-                                                  args_[0] if args_ else "")
-                                         or "--extract" in args_):
-                    continue            # creating: copy_reach() decided
-            else:
-                continue
-            pattern_left = exe in ("grep", "rg", "egrep", "fgrep") \
-                and not any(w in ("-e", "-f") or w.startswith(("-e", "-f"))
-                            for w in args_)
-            reach = fr
-            if exe == "git":                  # what it does not exclude
-                import fnmatch
-                out = excluded_by(args_, root)
-                reach = [f for f in user_fr if not any(
-                    f == e or f.startswith(e.rstrip("/") + "/")
-                    or fnmatch.fnmatchcase(f, e) for e in out)]
-            for w in args_:
-                if w.startswith("-") or excluded_by([w], root):
-                    continue
-                if pattern_left:              # grep's first word is the
-                    pattern_left = False      # pattern, not a file
-                    continue
-                hit = next((f for f in reach if forbidden_path(
-                    w, [f], root, dirs=exe in ("grep", "rg", "egrep",
-                                               "fgrep", "git", "tar",
-                                               "unzip"),
-                    copies=True)), "")
-                if hit:
-                    return (f"The project forbids reading `{hit}` "
-                            f"(forbid_read; `{exe}`)" + (
-                                ". A summary (--stat, --name-only, --quiet) "
-                                "is not a read, and `:!<path>` leaves it out"
-                                if exe == "git" else ""))
+    if (name == "Bash" or name in SHELL_TOOLS) and isinstance(args, dict):
+        key, at = SHELL_TOOLS.get(name, ("command", ""))
+        return forbid_shell(str(args.get(key) or ""), fr, user_fr, root,
+                            cwd=str(args.get(at) or "") or None)
     return ""
 
 
@@ -879,8 +1309,8 @@ def is_scratch(path: str) -> bool:
     checkout, `toy_project.sh /tmp/...`), and it disabled it silently.
     """
     root, p = resolve(path)
-    if p == root or p.startswith(root + os.sep):
-        return False                  # inside the repo: the matrix decides
+    if any(p == t or p.startswith(t + os.sep) for t in trees(root)):
+        return False                  # inside the project: not scratch
     tmp = os.path.realpath("/tmp")
     return p == tmp or p.startswith(tmp + os.sep)
 
@@ -1495,12 +1925,11 @@ def hold_interactive(root: str) -> None:
     for t in targets:
         if is_scratch(t):
             continue
-        rel = norm(t)
-        fw = "" if rel.startswith("..") else forbid_write_problem(rel)
+        fw = forbid_write_problem(t)
         if fw:
             deny(f"{fw}. The user set it (Goal.md, or .claude/cdd.json); "
                  f"it binds every session, this one included.",
-                 net="forbid", token=rel)
+                 net="forbid", token=norm(t))
     sys.exit(0)
 
 
@@ -1553,7 +1982,10 @@ def main() -> None:
     if tool is None and role == "pair":
         sys.exit(0)             # the user's own session, their own tools
     if tool is None:
-        CALL_SUMMARY = f"{tin}: (unmapped tool) " + raw_in[:200]
+        # preview.15: its arguments, not the envelope (22 such denials in
+        # one project could not be judged afterwards)
+        CALL_SUMMARY = f"{tin}: (unmapped tool) " \
+            + json.dumps(raw_args)[:2000]
         deny(f"Tool '{tin}' is not one the CDD hook knows; a loop role "
              f"may not use it under {VIA or 'this CLI'}.",
              net="tool", token=str(tin))
@@ -1686,7 +2118,10 @@ def main() -> None:
         boundary = boundary_env()
         for target in bash_write_targets(cmd):
             rel = norm(target)
-            if rel.startswith(".."):
+            # preview.15: before the line below -- from a worktree the
+            # project's data is outside the repo, in the primary tree
+            fw = "" if is_scratch(target) else forbid_write_problem(target)
+            if rel.startswith("..") and not fw:
                 continue          # outside the repo: VM's problem, not ours
             if role not in KNOWN_ROLES:
                 deny(f"Unknown CDD_ROLE '{role}': no write authority. "
@@ -1694,8 +2129,7 @@ def main() -> None:
             if rel.startswith("logs/") or rel == "logs":
                 continue          # gitignored runtime output; the roles
                                   # that execute a Run Command tee here
-            fw = forbid_write_problem(rel)                  # preview.2
-            if fw:
+            if fw:                                          # preview.2
                 deny(f"{fw} (shell write to '{rel}')", net="forbid",
                      token=rel)
             msg = check_write(role, rel, boundary)
@@ -1720,7 +2154,7 @@ def main() -> None:
         # through the shell (above).
         if rel.startswith("logs/") or rel == "logs":
             sys.exit(0)
-        fw = forbid_write_problem(rel)                      # preview.2
+        fw = forbid_write_problem(raw)                      # preview.2
         if fw:
             deny(fw, net="forbid", token=rel)
         msg = check_write(role, rel, boundary_env())

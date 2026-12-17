@@ -474,6 +474,24 @@ class TestStopAdjudication(IterateCase):
             self.assertEqual(st["replans"], 0)
             self.assertNotIn("[x]", (self.tmp / "Plan.md").read_text())
 
+    def test_the_reports_own_status_line_says_whether_it_stopped(self):
+        """preview.15 (retro-20261217 7.5): a pass whose notes quoted the
+        last attempt's stop was read as a stop, twice in one experiment."""
+        for rep, want in (
+                ("STATUS: stopped — spec gap", True),
+                ("**STATUS:** stopped\nwhy", True),
+                ("- STATUS: `stopped`", True),
+                ("needs a decision. STATUS: stopped", True),   # no line
+                ("STATUS: pass\n- attempt 1 said `STATUS: stopped`", False),
+                ("The last report read STATUS: stopped.\nSTATUS: pass",
+                 False),
+                ("STATUS: fail", False), ("done", False)):
+            self.assertEqual(loop.reported_stop(rep), want, rep)
+        calls = self.script([self.PASS], generator=lambda n:
+                            "STATUS: pass\nattempt 1 was `STATUS: stopped`")
+        self.iterate()
+        self.assertFalse([p for r, p in calls if "Mode 3" in p])
+
     def test_a_stop_report_leaves_no_open_handle(self):
         import gc
         import warnings

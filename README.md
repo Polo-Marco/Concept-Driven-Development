@@ -145,7 +145,11 @@ verdict words stay as the driver parses them. `forbid_read`,
 agent may read, write or send, whatever the goal. The hook holds them
 in **every** session of the project, interactive ones included, from
 the moment `loop.py init --forbid-read data,private` writes them; a
-`Goal.md` adds to them and cannot remove from them.
+`Goal.md` adds to them and cannot remove from them. One plain path per
+entry is enough: no tool may read or list it and no command may name it,
+however it is spelled, except to run a program on it (`python3
+scripts/score.py data/private`). `init` and `check` try each path on the
+hook and say which one holds nothing.
 
 ```json
 {

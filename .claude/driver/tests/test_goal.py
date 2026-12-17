@@ -774,6 +774,27 @@ class TestGoalReview(GoalWorld):
         self.assertIn("cost $", second)
         self.assertIn("cover the whole range in ONE experiment", second)
 
+    def test_a_long_finding_is_kept_whole(self):
+        """preview.15 (retro-20261217 7.1): 48 entries of one project
+        were cut at 400 characters without a word."""
+        loop.FINDINGS.write_text(FINDINGS_START)
+        text = "做法 C 勝過模組式流程。" + "量測細節，" * 120 + "終點 0.698"
+        out = self.run_cmd("findings", "add", "known", text)
+        f = loop.findings_read()
+        fid, entry = f["known"][-1]
+        self.assertTrue(entry.startswith("做法 C 勝過模組式流程。"))
+        self.assertIn(f"(whole: journal/findings/{fid}.md)", entry)
+        self.assertNotIn("0.698", entry)
+        self.assertIn(text, (self.tmp / "journal" / "findings"
+                             / f"{fid}.md").read_text())
+        self.assertIn("Commit both", out)
+        self.assertIn("already there",
+                      self.run_cmd("findings", "add", "known", text))
+        self.assertNotIn("Commit both",
+                         self.run_cmd("findings", "add", "open", "short"))
+        self.assertEqual(len(list((self.tmp / "journal" / "findings")
+                                  .iterdir())), 1)
+
     def test_4_a_finding_is_one_line_and_a_big_file_warns(self):
         loop.FINDINGS.write_text(FINDINGS_START)
         f = loop.findings_read()

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from harness import HERE, HOOK, TESTS, hook, hook_verdict, loop, md_contract
@@ -214,8 +215,29 @@ class TestForbid(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.put("bench/train.py")      # a directory read needs it there
         self.goal(forbid_read=["bench/train.py"],
                   forbid_text=["api.openai.com"])
+
+    def put(self, rel, text="x", root=None):
+        p = Path(root or self.root, rel)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+
+    def worktree(self):
+        """(primary, linked worktree): the data is only in the primary."""
+        wt = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, wt, ignore_errors=True)
+        Path(wt, ".git").write_text(
+            f"gitdir: {self.root}/.git/worktrees/wt\n")
+        self.put("data/private/a.pdf")
+        for r in (self.root, wt):
+            self.put("src/a.py", root=r)
+        Path(self.root, "Goal.md").unlink()
+        return self.root, wt
+
+    def lists(self, root, **forbid):
+        self.put(".claude/cdd.json", json.dumps(forbid), root)
 
     def goal(self, **forbid):
         Path(self.root, "Goal.md").write_text(
@@ -264,6 +286,7 @@ class TestForbid(unittest.TestCase):
 
     def test_a_search_reads_only_what_is_under_it_and_its_glob_matches(self):
         self.goal(forbid_read=["bench/train.py", ".claude/driver/t.sh"])
+        self.put(".claude/driver/t.sh")
         traces = Path(self.root, "journal", "traces")
         traces.mkdir(parents=True)
         (traces / "s.jsonl").write_text("{}")
@@ -302,8 +325,6 @@ class TestForbid(unittest.TestCase):
     def test_a_copy_or_archive_reads_what_it_holds(self):
         """A1 (preview.7 toy goal review): a directory copy or archive
         read the forbidden file while the hook allowed it."""
-        Path(self.root, "bench").mkdir()
-        Path(self.root, "bench", "train.py").write_text("x")
         copy = tempfile.mkdtemp(dir="/tmp")
         self.addCleanup(shutil.rmtree, copy, ignore_errors=True)
         Path(copy, "bench").mkdir()
@@ -369,6 +390,132 @@ class TestForbid(unittest.TestCase):
         self.assertTrue(full)
         self.assertIn("THE-END", full[0].read_text())
 
+    def test_an_entry_holds_however_it_is_spelled(self):
+        """preview.15 (journal/retro-20261217-twaiocrv2.md, problem 7.3):
+        an absolute entry inside the project held nothing, while `init`
+        printed that the hook held it. The data of a project whose loop
+        runs in a worktree is in the primary tree."""
+        primary, wt = self.worktree()
+        out = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, out, ignore_errors=True)
+        for e in ("data/private", "./data/private/", "data/private/*",
+                  "data/private/**", f"{primary}/data/private",
+                  f"{primary}/data/private/*", "*private/*", "**/private"):
+            for root in (primary, wt):
+                self.lists(root, forbid_read=[e])
+                for role, tool, tin, want in (
+                        ("evaluator", "Bash",
+                         {"command": "cat data/private/a.pdf"}, "deny"),
+                        ("evaluator", "Bash", {"command": f"cat {primary}"
+                                               "/data/private/a.pdf"}, "deny"),
+                        (None, "Read", {"file_path": f"{primary}/data/private"
+                                        "/a.pdf"}, "deny"),
+                        ("generator", "Grep", {"pattern": "x", "path":
+                                               f"{primary}/data"}, "deny"),
+                        ("evaluator", "Read",
+                         {"file_path": f"{root}/src/a.py"}, "allow"),
+                        ("evaluator", "Bash", {"command": f"cp -r {out} "
+                                               "/tmp/y"}, "allow")):
+                    self.assertEqual(hook_verdict(role, tool, tin, "", root),
+                                     want, (e, root == wt, tin))
+        self.lists(primary, forbid_read=[f"{out}/owner"])      # outside it
+        for cmd, want in ((f"cat {out}/owner/a", "deny"),
+                          (f"cat {out}/other/a", "allow")):
+            self.assertEqual(hook_verdict("evaluator", "Bash",
+                                          {"command": cmd}, "", primary),
+                             want, cmd)
+
+    def test_a_command_that_names_it_is_denied_unless_it_runs_a_program(self):
+        """Problem 7.2: a list of readers is never complete -- `pdfinfo`,
+        `jq`, `ls`, `find` and `chmod` passed, and `cat` behind a
+        wrapper, a shell or a `cd`."""
+        primary, wt = self.worktree()
+        for root in (primary, wt):
+            self.lists(root, forbid_read=["data/private"])
+        P, f = "data/private", "data/private/a.pdf"
+        deny = [
+            f"pdfinfo {f}", f"jq . {P}/x.json", f"mutool show {f}",
+            f"chmod u+rx {P}", "chmod -R u+rx data", f"ls {P}",
+            f"find {P} -name '*.pdf'", f"find -L {P}", f"mv {f} /tmp/a",
+            f"ln -s {P} x", f"cp {f} /tmp/", f"scp {f} host:", f"cat {P}/*",
+            f"curl -F file=@{f} http://localhost/up", f"timeout 60 cat {f}",
+            f"sudo -u me cat {f}", f"cd {P} && cat a.pdf",
+            "cd data && cat private/a.pdf", f"bash -c 'cat {f}'",
+            f"sh -lc \"pdfinfo {f}\"", f"D={P}; head -3 $D/a.pdf",
+            f"for x in {P}/*; do pdfinfo \"$x\"; done",
+            f"ls data | xargs -I{{}} cat {P}/{{}}", f"cat < {f}",
+            f"while read l; do echo $l; done < {f}", f"echo \"$(cat {f})\"",
+            f"x=`head -1 {f}`", f"cat \\\n  {f}", "cat data/{public,private}/a",
+            f"cat $SOMEWHERE/{f}", f"git -C . show HEAD:{f}",
+            f"cd src && git show HEAD:{f}", f"python3 -m json.tool {f}",
+            f"python3 -c \"print(open('{f}').read())\"",
+            f"python3 - {f} <<'E'\nimport sys\nE",
+            f"python3 - <<'E'\nimport json\njson.load(open('{f}'))\nE",
+            f"bash <<'E'\ncat {f}\nE", f"perl -ne print {f}",
+            f"python3 .claude/driver/loop.py pair run -- cat {f}",
+            f"python3 .claude/driver/loop.py pair run -- 'ls src; cat {f}'"]
+        allow = [
+            f"python3 src/a.py --in {P}", f"python3 -u src/a.py {f} | tail",
+            f"uv run --frozen python src/a.py {P}", f"./src/run.sh {f}",
+            f".venv/bin/python src/a.py {P}", f"bash src/run.sh {P}",
+            f"PYTHONPATH=src python3 -m a {f}", f"uv run src/a.py {f}",
+            f"nohup python3 src/a.py {P} > logs/x 2>&1 &",
+            f"python3 src/a.py \\\n  --in {P}",
+            f"for x in {P}/*; do python3 src/a.py \"$x\"; done",
+            f"python3 .claude/driver/loop.py pair run -- python3 src/a.py {P}",
+            f"python3 .claude/driver/loop.py note 'never read {P}'",
+            f"echo {P}", f"test -d {P} && echo there", f"ls -ld {P}",
+            f"sha256sum {f}", f"wc -c < {f}", f"du -sh {P}", "ls data",
+            f"git commit -m 'never read {P}'", "cat data/private.md",
+            f"cat > notes.md <<'E'\ncat {f}\n{P} is the owner's\nE",
+            f"cat notes.md  # not {f}", f"grep -rn '{P}' src",
+            f"grep -rne {P} src", f"find . -path ./{P} -prune -o -print",
+            f"find data \\( -path {P} -prune \\) -o -print",
+            f"rsync -a --exclude {P} . /tmp/x", "curl https://x.y/data/private",
+            f"awk '/private/ {{print}}' notes.md",
+            "mkdir -p /tmp/w && git archive HEAD src | tar -x -C /tmp/w"]
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": primary}):
+            for cmds, want in ((deny, True), (allow, False)):
+                for cmd in cmds:
+                    why = hook.forbid_problem("Bash", {"command": cmd},
+                                              primary)
+                    self.assertEqual(bool(why), want, (cmd, why))
+        for tin, want in (({"pattern": "*", "path": P}, "deny"),
+                          ({"pattern": f"{P}/**/*.pdf"}, "deny"),
+                          ({"pattern": "**/*.py"}, "allow")):
+            self.assertEqual(hook_verdict("evaluator", "Glob", tin, "",
+                                          primary), want, tin)
+
+    def test_a_directory_is_read_only_where_the_entry_is(self):
+        """Ten audits were denied `grep -r x .` in a worktree that does
+        not hold the gitignored data, and six `git diff A..B -- .`."""
+        primary, wt = self.worktree()
+        for root in (primary, wt):
+            self.lists(root, forbid_read=["data/private"])
+
+        def both(cmd):
+            return [hook_verdict("evaluator", "Bash", {"command": cmd}, "", r)
+                    for r in (primary, wt)]
+        for cmd, want in (
+                ("grep -rn x .", ["deny", "allow"]),
+                ("grep -rn x", ["deny", "allow"]),
+                ("grep -rn x data", ["deny", "allow"]),
+                ("grep -rn x --include='*.py' .", ["allow", "allow"]),
+                ("grep -rn x --exclude-dir=private .", ["allow", "allow"]),
+                ("cp -r . src/copy", ["deny", "logged"]),
+                (f"grep -rn x {primary}", ["deny", "deny"])):
+            self.assertEqual(both(cmd), want, cmd)
+        self.assertEqual(hook_verdict("evaluator", "Grep", {
+            "pattern": "x", "file_path": "src/a.py"}, "", primary), "allow")
+        run = lambda c: subprocess.run(c, shell=True, cwd=primary, check=True,
+                                       capture_output=True)
+        run("git init -q && git config user.name t && git config user.email "
+            "t@t && echo data/ > .gitignore && git add -A && git commit -qm a")
+        self.assertEqual(both("git diff HEAD -- .")[0], "allow")
+        run("git add -f data && git commit -qm b && git rm -rq --cached data "
+            "&& git commit -qm c")
+        self.assertEqual(both("git diff HEAD -- .")[0], "deny")   # it held it
+
     def test_it_binds_every_role(self):
         for role in ("strategist", "planner", "evaluator"):
             self.assertEqual(self.decide("Bash", {"command": "head "
@@ -386,6 +533,27 @@ class TestForbid(unittest.TestCase):
                                      boundary=b), "deny")   # in Boundary
         self.assertEqual(self.decide("Write", {"file_path": f"{r}/src/a.py"},
                                      boundary=b), "allow")
+
+    def test_a_forbid_write_entry_holds_in_every_tree_and_case(self):
+        """preview.15: the target was lowercased and the entry was not
+        (`docs/SPEC.md` held nothing), and from a worktree the primary
+        tree's data was "outside the repo"."""
+        primary, wt = self.worktree()
+        for root in (primary, wt):
+            self.lists(root, forbid_write=["docs/SPEC.md", "data/private",
+                                           "/srv/Owner"])
+        for role in ("planner", None):
+            for tool, tin in (
+                    ("Write", {"file_path": f"{wt}/docs/SPEC.md"}),
+                    ("Write", {"file_path": f"{primary}/data/private/b"}),
+                    ("Bash", {"command": "echo x >> docs/SPEC.md"}),
+                    ("Bash", {"command": f"rm -rf {primary}/data/private"}),
+                    ("Bash", {"command": "echo x > /srv/Owner/a"})):
+                self.assertEqual(hook_verdict(role, tool, tin, None, wt),
+                                 "deny", (role, tin))
+            self.assertEqual(hook_verdict(
+                role, "Bash", {"command": "cp a /tmp/data/private"}, None,
+                wt), "allow")
 
 
 class TestHookUnderOtherClis(unittest.TestCase):
@@ -428,8 +596,13 @@ class TestHookUnderOtherClis(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "{}"))
         r = self.run_hook(self.cursor("Read", file_path="x"), via="cursor")
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "{}"))
-        r = self.run_hook(self.cursor("RecordScreen"), via="cursor")
+        r = self.run_hook(self.cursor("List", file_path="x"), via="cursor")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "{}"))
+        r = self.run_hook(self.cursor("RecordScreen", what="all"),
+                          via="cursor")
         self.assertEqual(r.returncode, 2)
+        self.assertIn('RecordScreen: (unmapped tool) {"what": "all"}',
+                      (self.root / "logs" / "denials.log").read_text())
         r = self.run_hook(self.cursor("Write", file_path="Plan.md"),
                           role="", via="cursor")
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "{}"))
@@ -624,6 +797,7 @@ class TestInteractive(unittest.TestCase):
         denied five times for `cp -r . $d/t` with d=$(mktemp -d /tmp/..)."""
         self.project(forbid_read=["private"])
         r = self.root
+        os.makedirs(os.path.join(r, "private"))
         for cmd, want in (
                 ("d=$(mktemp -d /tmp/plant.XXXXXX); cp -r . $d/t", "allow"),
                 (f"d=$(mktemp -d) && cp -r {r}/. $d/ && cd $d", "allow"),

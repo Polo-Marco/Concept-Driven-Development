@@ -3,6 +3,7 @@
 holds it; one audit reads what it committed."""
 import json
 import os
+import shutil
 import signal
 
 from harness import DriverCase, hook_verdict, loop, md_contract
@@ -410,6 +411,33 @@ class TestPairRecord(PairCase):
         text = next((self.tmp / "journal").glob("*-pair.md")).read_text()
         self.assertIn("the driver's comparison with the forbid_read paths: "
                       "tests/", text)
+
+    def test_a_worktree_session_is_compared_with_the_primary_trees_data(
+            self):
+        """preview.15: a project's data is untracked, so a linked worktree
+        does not hold it, and the comparison found nothing to compare."""
+        primary = self.tmp.parent / (self.tmp.name + "-primary")
+        self.addCleanup(shutil.rmtree, primary, ignore_errors=True)
+        (primary / "private").mkdir(parents=True)
+        (primary / "private" / "n.txt").write_text(
+            "The quick zebra jumps over the lazy owner near the river.\n")
+        shutil.rmtree(self.tmp / ".git")
+        loop.sh(f"cd {primary} && git init -q . && git -c user.name=t -c "
+                f"user.email=t@t commit -q --allow-empty -m base && git "
+                f"worktree add -q --no-checkout -b loop {self.tmp}/wt")
+        (self.tmp / "wt" / ".git").rename(self.tmp / ".git")
+        loop.sh("git worktree repair . 2>/dev/null; git config user.name t; "
+                "git config user.email t@t; git add -A; git commit -qm base")
+        (self.tmp / ".claude" / "cdd.json").write_text(json.dumps(
+            {"forbid_read": [f"{primary}/private"]}))
+        base = loop.sh("git rev-parse HEAD").stdout.strip()
+        (self.tmp / "src" / "a.py").write_text(
+            "T = 'The quick zebra jumps over the lazy owner near the river.'"
+            "\n")
+        loop.sh("git add -A && git commit -qm copy")
+        self.assertEqual(len(loop.forbidden_copies(base)), 1)
+        self.assertIn("src/a.py: 1 added line",
+                      loop.forbidden_copies(base)[0])
 
     def test_with_nothing_forbidden_nothing_is_compared(self):
         self.run_cmd("pair", "start")

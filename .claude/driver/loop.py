@@ -51,8 +51,10 @@ CLI on PATH, git. Python 3.9+, stdlib only. A role may run on Cursor's
 `agent` or Antigravity's `agy` instead (8.3.0; see other_cli()).
 """
 import contextlib
+import glob
 import fcntl
 import hashlib
+import importlib.util
 import json
 import math
 import operator
@@ -368,6 +370,17 @@ def now() -> str:
             ).isoformat(timespec="seconds")
 
 
+def clip(text: str, n: int, mark: str = " …") -> str:
+    """At most `n` characters, `mark` included, cut at a word's end when
+    one is near: Chinese has no spaces, and the last one may be three
+    hundred characters back (preview.15)."""
+    if len(text) <= n:
+        return text
+    head = text[:n - len(mark)]
+    at = head.rfind(" ")
+    return (head[:at] if at > len(head) - 40 else head) + mark
+
+
 def _tail(text: str, n: int = 200) -> str:
     """The last n characters of a stderr, on one line, or nothing."""
     t = " ".join((text or "").split())
@@ -487,6 +500,56 @@ def forbid_list(key: str) -> list:
         out += [x for x in v if isinstance(x, str) and x
                 and x not in out] if isinstance(v, list) else []
     return out
+
+
+_HOOK = []
+
+
+def hook_module():
+    """The authority hook beside this file, imported: what it decides is
+    asked of it, never written a second time here (preview.15)."""
+    if not _HOOK:
+        spec = importlib.util.spec_from_file_location(
+            "cdd_authority_hook", Path(__file__).resolve().parents[1]
+            / "hooks" / "enforce_authority.py")
+        _HOOK.append(importlib.util.module_from_spec(spec))
+        spec.loader.exec_module(_HOOK[0])
+    return _HOOK[0]
+
+
+def forbid_tried() -> tuple:
+    """(entries that hold nothing, entries that name nothing here): each
+    path the user forbade, tried on the hook as they wrote it.
+
+    preview.15 (journal/retro-20261217-twaiocrv2.md, problem 7.3):
+    `init` printed "held by the hook" over an absolute entry that held
+    nothing. A line that says a thing is held comes from trying it.
+    """
+    h, root = hook_module(), str(ROOT)
+    was = os.environ.get("CLAUDE_PROJECT_DIR")
+    os.environ["CLAUDE_PROJECT_DIR"] = root
+    broken, absent = [], []
+    try:
+        for key in ("forbid_read", "forbid_write"):
+            for e in forbid_list(key):
+                f = h.forbid_entry(e, root)
+                held = (h.forbid_write_problem(e) if key == "forbid_write"
+                        else h.forbid_problem("Read", {"file_path": e}, root)
+                        and h.forbid_problem("Bash", {
+                            "command": f"cat {shlex.quote(e)}"}, root))
+                if f == "." or not held:
+                    broken.append(f"{key} `{e}` " + (
+                        "is the whole project" if f == "." else
+                        "holds nothing"))
+                elif not any(h.on_disk(t, x) for t in h.trees(root)
+                             for x in h.braces(f)):
+                    absent.append(f"{key} `{e}`")
+    finally:
+        if was is None:
+            os.environ.pop("CLAUDE_PROJECT_DIR", None)
+        else:
+            os.environ["CLAUDE_PROJECT_DIR"] = was
+    return broken, absent
 
 
 def language_note() -> str:
@@ -1338,6 +1401,14 @@ def machinery() -> None:
     # keeps the old matcher: say so before a goal that relies on it runs.
     if forbid_read_gap():
         die(forbid_read_gap())
+    broken, absent = forbid_tried()                         # preview.15
+    if broken:
+        die("The forbid lists, tried on the hook: " + "; ".join(broken)
+            + ". Write one plain path per entry, inside the project or "
+              "absolute outside it.")
+    if absent:
+        event("forbid_names_nothing", detail="; ".join(absent)
+              + " -- nothing is at that path now: check the spelling")
     why = hook_selftest()
     if why:
         die("The PreToolUse hook did not deny a write it must deny "
@@ -1680,7 +1751,13 @@ FINDING = re.compile(r"^- ([KXU]\d+)\b\s*(.*)$")
 # preview.2: an entry is one line; the record keeps the detail. The T2
 # toy wrote one of 1,315 characters, and four toy experiments made a
 # 1,390-word Findings.md: the ledger shape again, unless bounded.
+# preview.15 (journal/retro-20261217-twaiocrv2.md, problem 7.1): the rest
+# was dropped without a word. 48 entries of one project were cut, 32 of
+# them the owner's decisions and trials -- the numbers of its most
+# important measurement among them. The whole text now goes to
+# journal/findings/<id>.md and the entry points at it.
 FINDING_MAX = 400
+FINDINGS_WHOLE = "journal/findings"
 FINDINGS_WARN_WORDS = 3000
 FINDINGS_HEAD = (
     "# Findings\n\n_What this project knows now, toward the direction in "
@@ -1735,13 +1812,20 @@ def findings_add(d: dict, section: str, text: str, source: str) -> str:
     """Append one entry; returns its id ("" when the text is already
     there, so a repeated backlog line does not become a second entry)."""
     prefix = dict((k, p) for k, _, p in FINDINGS_SECTIONS)[section]
-    text = " ".join(str(text).split())
-    if len(text) > FINDING_MAX:                 # preview.2: one line
-        text = text[:FINDING_MAX - 1].rsplit(" ", 1)[0] + " …"
-    if not text or any(text in rest for k, _, _ in FINDINGS_SECTIONS
-                       for _, rest in d[k]):
-        return ""
+    whole, text = str(text).strip(), " ".join(str(text).split())
     fid = findings_next_id(d, prefix)
+    cut = len(text) > FINDING_MAX               # preview.2: one line
+    if cut:
+        whole_at = f" … (whole: {FINDINGS_WHOLE}/{fid}.md)"
+        text = clip(text, FINDING_MAX, whole_at)
+    if not text or any(text.split(" … (whole: ")[0] in rest
+                       for k, _, _ in FINDINGS_SECTIONS for _, rest in d[k]):
+        return ""
+    if cut:
+        p = ROOT / FINDINGS_WHOLE / f"{fid}.md"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"# {fid}\n\n{whole}\n\n_source: {source}, "
+                     f"{now()[:10]}_\n")
     d[section].append((fid, f"{text} — source: {source}, {now()[:10]}"))
     return fid
 
@@ -2465,6 +2549,24 @@ TICKET = re.compile(r"^#{2,4} (?:\[([ x])\] )?(Phase \d+, Step \d+)"
                     r"( \[[ x]\])?: (.+)$", re.M)
 
 
+# preview.15 (journal/retro-20261217-twaiocrv2.md, problem 7.4): what looks
+# like a ticket and is not one. `### Phase 2, Step 1 Trial: ...` joined
+# the ticket before it, whose Generator then launched its Trial before
+# the commit -- twice, a replan each time. Only a plan with NO ticket was
+# refused.
+TICKET_LIKE = re.compile(
+    r"^#{1,6}[ \t]+(?:\[[ xX]?\][ \t]*)?[*_`]*Phase[ \t]+\d+[ \t]*[,.:;–—-]*"
+    r"[ \t]*Step[ \t]+\d+.*$", re.M | re.I)
+FENCED = re.compile(r"^(```|~~~).*?^\1[ \t]*$", re.M | re.S)
+
+
+def stray_headings(plan_text: str) -> list:
+    """Headings that name a Phase and a Step in a form tickets() does not
+    read, outside code blocks."""
+    return [m.group(0) for m in TICKET_LIKE.finditer(FENCED.sub("", plan_text))
+            if not TICKET.match(m.group(0))]
+
+
 def mark_done(plan_text: str, tid: str) -> str:
     """Rewrite one ticket's heading to carry ` [x]`, replacing a ` [ ]`
     the Planner wrote rather than adding a second marker."""
@@ -2683,7 +2785,11 @@ def plan_problems(cfg: dict, plan_text: str) -> list:
     the DRIVER launches the trial, so the metrics file is written by no
     session and belongs in no Boundary.
     """
-    problems = []
+    problems = [
+        f"`{h[:100]}` is not a ticket heading: the driver reads `### Phase "
+        f"1, Step 2: <title>`, nothing between the number and the colon, "
+        f"and joins anything else to the ticket before it."
+        for h in stray_headings(plan_text)]                # preview.15
     todo = [i for i, _t, _b, done in tickets(plan_text) if not done]
     cap = size_limit("max_tickets", MAX_TICKETS)
     if len(todo) > cap:                                     # preview.12
@@ -4378,7 +4484,8 @@ def phase_plan(cfg: dict, st: dict, replan_reason: str = "") -> None:
     # nothing. It is rule-bound, so it is decided here and not by a model
     # (loop-protocol.md section 6): the Evaluator reads Markdown the way
     # a human does and cannot see that this regex will not match.
-    if not n:
+    if not n and not (plan.exists()
+                      and stray_headings(plan.read_text())):
         event("escalate", detail=(
             "Plan.md has no ticket the driver can parse -- expected "
             "headings of the form `### Phase 1, Step 1: Title` (see "
@@ -5303,6 +5410,19 @@ def adjudicate_stop(st: dict, tid: str, tail: str, cap: int = 0,
     return v
 
 
+STATUS_LINE = re.compile(r"^[ \t>*_`#-]*STATUS:[ \t*_`]*(\w+)", re.M)
+
+
+def reported_stop(rep: str) -> bool:
+    """Did this Generator stop? Its first status LINE says. preview.15
+    (journal/retro-20261217-twaiocrv2.md, problem 7.5): the test was a
+    substring of the whole report, so `STATUS: pass` above a note that
+    quoted the last attempt's `STATUS: stopped` was read as a stop."""
+    m = STATUS_LINE.search(rep)
+    return m.group(1).lower() == "stopped" if m \
+        else "STATUS: stopped" in rep
+
+
 def ledger_append(row: dict) -> None:
     """One ledger row, written and closed (8.2.2: four sites used
     `LEDGER.open("a").write(...)` and left the handle to the collector)."""
@@ -5551,7 +5671,7 @@ def phase_iterate(cfg: dict, st: dict) -> None:
                      "evidence": [], "session_died": True})
                 verdict = "ESCALATE"
                 break
-            if "STATUS: stopped" in rep:
+            if reported_stop(rep):
                 # v8.1.4: still the last 400 characters -- the reason is
                 # at the end of a stop report -- but cut at a word
                 # boundary. The raw slice opened mid-word ("generator
@@ -6601,15 +6721,20 @@ def phase_init(argv: list) -> None:
     if wrote:
         print("wrote " + ", ".join(wrote) + "\nCommit them: a loop runs in "
               "a worktree made from the branch, and reads them there.")
+    failed = [f"cdd.json: {p}" for p in project_cfg_problems()]
     held = {k: cfg[k] for k in FORBID_KEYS if cfg.get(k)}
-    if held:
-        print("held by the hook in every session of this project, this "
-              "one included: " + json.dumps(held, ensure_ascii=False))
+    broken, absent = forbid_tried() if held and not failed else ([], [])
+    if held and not failed and not broken:
+        print("tried on the hook, and held in every session of this "
+              "project, this one included: "
+              + json.dumps(held, ensure_ascii=False))
+    for x in absent:
+        print(f"  note: {x} names nothing here now -- check the spelling")
 
     print("checks (what `start` will check):")
-    failed = [f"cdd.json: {p}" for p in project_cfg_problems()]
     if forbid_read_gap():
         failed.append("hook: " + forbid_read_gap())
+    failed += [f"hook: {x}" for x in broken]
     for p in failed:
         print(f"  {p}")
     for t in tools:
@@ -7275,7 +7400,7 @@ def begin_experiment(g: dict, gs: dict) -> dict:
                   + r"[ \t]*\n(.*?)(?=^## |\Z)",
                   EXPERIMENT.read_text(), re.M | re.S)
     why = " ".join((m.group(1) if m else "").split())
-    why = why if len(why) <= 400 else why[:399].rsplit(" ", 1)[0] + " …"
+    why = clip(why, 400)
     exp = {"n": n, "title": str(cfg.get("goal", f"experiment {n}")),
            "answers": ans, "why": why, "outcome": "running",
            "started": now(), "kind": unit_kind(cfg)}
@@ -7587,7 +7712,7 @@ def write_goal_packet(g: dict, gs: dict, v: dict) -> Path:
 
     def short(t):
         t = t.split(" — source:")[0]
-        return t if len(t) <= 200 else t[:199].rsplit(" ", 1)[0] + " …"
+        return clip(t, 200)
     key = [(i, sec, t) for i, sec, t in added
            if sec in ("known", "ruled_out")][:PACKET_ENTRIES]
     out += [f"- {i}: {short(t)}" for i, _sec, t in key]
@@ -7612,8 +7737,7 @@ def write_goal_packet(g: dict, gs: dict, v: dict) -> Path:
             f"{(e.get('summary') or e.get('reason', '')).replace('|', '/')[:200]} | "
             f"${e.get('spent_usd', 0.0):.2f} |" for e in gs["experiments"]]
     out += [""] + [f"- why #{e['n']}: "
-                   + (e.get("why", "")[:240].rsplit(" ", 1)[0] + " …"
-                      if len(e.get("why", "")) > 240 else e.get("why", ""))
+                   + clip(e.get("why", ""), 240)
                    for e in gs["experiments"]]
     if gs["declarations"]:
         out += ["", "Declarations:"] + [
@@ -7951,8 +8075,15 @@ GOAL_CHECKS = {
           "keeps spending",
     "C4": "every quantity the goal names has its range, sign, unit and "
           "population",
+    # preview.15: one plain path per entry (retro-20261217 7.2: a goal
+    # reached 660 forbid_text strings, 602 of them spellings of `chmod`,
+    # one review round after another)
     "C5": "every constraint the user stated is held by forbid_read / "
-          "forbid_write / forbid_text, or is a known hook limit",
+          "forbid_write / forbid_text, or is a known hook limit. One plain "
+          "path per entry is enough: every tool that reads or lists it and "
+          "every command that names it, however spelled and in every tree "
+          "of the project, is refused unless it runs a program on it -- a "
+          "missing spelling or command is not a blocker",
     "C6": "the budgets can buy at least one experiment",
     # preview.7 (twaiOcrV2 retro, problems 1-2; Mark 2026-12-07): the
     # owner's judging rule entered Concept.md after the goal, and the
@@ -7965,13 +8096,15 @@ GOAL_CHECKS = {
 KNOWN_HOOK_LIMITS = (
     "`git log -p` and its variants (`-u`, `--patch`, `-1 -p`)",
     "`git show <commit>` without a path",
-    "an interpreter that opens or imports a file (`python3 -c`)",
+    "a path that inline code builds or imports instead of opening it as "
+    "a literal, and a script the session writes first and then runs",
     # preview.7 (A1): what is left after directory copies and archives
     # became reads
     "a whole archive extracted to stdout with no member named "
     "(`tar xOf a.tgz`)",
     "a copy renamed after it was made (`mv /tmp/x/bench /tmp/y`), or "
     "paths piped into a reader (`find … | xargs cat`)",
+    "names alone, listed from a directory above it (`ls -R data`)",
 )
 GOAL_QUESTIONS_MAX = 5
 # preview.12: two rounds are bought per goal -- the goal, then the change.
@@ -8528,16 +8661,15 @@ def forbidden_copies(base: str) -> list:
     write is still the audit's to judge. Text only, and only verbatim:
     a rendering, an image or a paraphrase is not found here.
     """
-    held = forbid_list("forbid_read")
+    h = hook_module()
+    held = h.goal_forbid(str(ROOT))[0]
     if not held:
         return []
     hay, left = [], COPY_SCAN_BYTES
     for entry in held:
-        try:
-            roots = sorted(ROOT.glob(entry))
-        except (NotImplementedError, ValueError, OSError):
-            roots = []
-        for r in roots:
+        # in every tree of the project: a worktree does not hold its data
+        for r in sorted({Path(x) for t in h.trees(str(ROOT)) for x in
+                         glob.glob(os.path.join(glob.escape(t), entry))}):
             for f in ([r] if r.is_file() else
                       sorted(x for x in r.rglob("*") if x.is_file())):
                 if left <= 0:
@@ -8554,17 +8686,13 @@ def forbidden_copies(base: str) -> list:
     if not hay.strip():
         return []
 
-    def inside(rel: str) -> bool:
-        return any(rel == e.rstrip("/") or rel.startswith(e.rstrip("/") + "/")
-                   or Path(rel).match(e) for e in held)
-
     def worth(c: str) -> bool:      # not `import json`, not `    }`
         return len(c) >= 20 or (len(c) >= 10 and not c.isascii())
     hits, cur, n = {}, "", 0
     for line in sh(f"git diff --unified=0 {base}..HEAD").stdout.splitlines():
         if line.startswith("+++ "):
             cur = line[6:] if line.startswith("+++ b/") else ""
-            cur = "" if inside(cur) else cur
+            cur = "" if h.entry_named(cur, held) else cur
             continue
         if not cur or not line.startswith("+"):
             continue
@@ -8998,6 +9126,12 @@ def phase_findings(args: list, source: str = "discussion") -> None:
         fid = findings_add(f, args[2], " ".join(args[3:]), source)
         findings_write(f)
         print(f"added {fid}" if fid else "already there; nothing added")
+        whole = ROOT / FINDINGS_WHOLE / f"{fid}.md"
+        if fid and whole.exists():
+            print(f"  it is over {FINDING_MAX} characters: Findings.md shows "
+                  f"its beginning and {FINDINGS_WHOLE}/{fid}.md holds all of "
+                  f"it. Commit both. (Put the result first: the beginning "
+                  f"is what every session reads.)")
         return
     f = findings_read()
     since = f.get("reviewed", "")

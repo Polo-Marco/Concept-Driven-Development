@@ -43,6 +43,22 @@ class TestTickets(DriverCase):
                                              "Trailing"])
         self.assertEqual([x[3] for x in t], [False, True, False])
 
+    def test_a_heading_it_does_not_read_is_named(self):
+        """preview.15 (retro-20261217 7.4): `### Phase 2, Step 1 Trial:`
+        joined the ticket before it, twice, and cost a replan each."""
+        for h in ("### Phase 2, Step 1 Trial: the run", "### Phase 2 Step 1: x",
+                  "### **Phase 2, Step 1:** x", "##### Phase 2, Step 1: x",
+                  "### Phase 2, Step 1 - the run", "### Phase 2, Step 1:"):
+            self.assertEqual(loop.stray_headings(PLAN + h + "\n"), [h], h)
+            self.assertTrue(any("is not a ticket heading" in p for p in
+                                loop.plan_problems({}, PLAN + h + "\n")), h)
+        for text in (PLAN, PLAN_H2, marked("[ ]"), marked("[x]"),
+                     "## Phase 2 — the run\n",
+                     "### `twocr.e8.trial` (Phase 1, Step 2)\n",
+                     "**Depends On:** Phase 1 Step 2\n",
+                     "```\n### Phase 2, Step 1 Trial: an example\n```\n"):
+            self.assertEqual(loop.stray_headings(text), [], text)
+
     def test_done_markers(self):
         one = PLAN.replace("### Phase 1, Step 1:", "### Phase 1, Step 1 [x]:")
         got = list(loop.tickets(one))

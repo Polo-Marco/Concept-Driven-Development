@@ -1045,7 +1045,8 @@ class TestInitHoldsTheProject(TestInit):
         self.assertEqual(cfg["forbid_text"], ["curl ", "api.openai.com"])
         self.assertEqual(cfg["language"], "Traditional Chinese (Taiwan)")
         self.assertNotIn("forbid_write", cfg)
-        self.assertIn("held by the hook in every session", out)
+        self.assertIn("tried on the hook, and held in every session", out)
+        self.assertIn("forbid_read `data` names nothing here now", out)
         self.assertEqual(loop.project_cfg_problems(), [])
         self.assertEqual(hook_verdict(
             None, "Read", {"file_path": str(self.tmp / "data" / "a")},
@@ -1056,6 +1057,34 @@ class TestInitHoldsTheProject(TestInit):
         self.assertNotIn("forbid_read", cfg)
         self.assertNotIn("language", cfg)
         self.assertEqual(cfg["forbid_text"], ["curl ", "api.openai.com"])
+
+    def test_what_is_said_to_hold_was_tried(self):
+        """preview.15 (retro-20261217 7.3): `init` printed "held by the
+        hook" over an absolute entry that held nothing."""
+        (self.tmp / "data").mkdir()
+        (self.tmp / "data" / "a").write_text("x")
+        out = self.init("--yes", "--forbid-read", f"{self.tmp}/data")
+        self.assertIn("tried on the hook, and held", out)
+        self.assertNotIn("names nothing", out)
+        self.assertEqual(hook_verdict(None, "Bash", {"command":
+                                                     "cat data/a"},
+                                      None, str(self.tmp)), "deny")
+        loop.machinery()                                 # `start` agrees
+        buf = io.StringIO()
+        with self.assertRaises(SystemExit), contextlib.redirect_stdout(buf):
+            loop.phase_init(["init", "--yes", "--forbid-read", "data,."])
+        self.assertIn("forbid_read `.` is the whole project",
+                      buf.getvalue())
+        self.assertIn("forbid_read `.` is the whole project",
+                      self.dies(loop.machinery))
+        # an entry the hook cannot hold, however it came about
+        self.cdd({"forbid_read": ["data"], "forbid_write": ["data"]})
+        self.addCleanup(setattr, loop.hook_module(), "entry_named",
+                        loop.hook_module().entry_named)
+        loop.hook_module().entry_named = lambda t, entries: ""
+        self.assertEqual(loop.forbid_tried()[0],
+                         ["forbid_read `data` holds nothing",
+                          "forbid_write `data` holds nothing"])
 
     def test_the_interview_asks_for_them(self):
         self.answers({"language you read": ["Deutsch"],

@@ -50,13 +50,13 @@ and stops; `start` resumes.
    - A git location variable (`GIT_DIR`, `GIT_WORK_TREE`, …) set
      outside `/tmp` is denied; after each session the driver puts
      back HEAD, its branch and `.git/config` (`git_restored`).
-   - The user's `forbid_read` (reading a path, by any tool, a reader
-     command, or copying or archiving its directory, bar the whole
-     project into `/tmp`; running it stays allowed), `forbid_write` (a
-     path nobody may write, through any tool) and `forbid_text` (any
-     call containing the string; the audit's own record may quote it)
-     (`Goal.md`, or the project's `.claude/cdd.json`)
-     are denied to every session, the user's own included. A git
+   - The user's `forbid_read` (a path no tool reads or lists and no
+     command names; a program may run on it, and the whole project may
+     be copied into `/tmp`), `forbid_write` (a path nobody writes) and
+     `forbid_text` (any call containing the string; the audit's own
+     record may quote it) (`Goal.md`, or the project's
+     `.claude/cdd.json`) are denied to every session, the user's own
+     included. A git
      reader reads what its pathspecs do not exclude (`:!<path>`). Read
      and Grep reach the hook only if `.claude/settings.json`'s matcher
      names them (`machinery()` checks).
