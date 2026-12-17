@@ -2410,3 +2410,62 @@ fixed in the same release:
   five denied commands, replayed, pass.
 
 423 → 426 tests.
+
+### 8.4.0-preview.15 — the ruler first; exploring without a goal; five defects
+
+Source: the [retro] of twaiOcrV2's first seven goals
+(`journal/retro-20261217-twaiocrv2.md`), proposals 1 and 3 and its five
+defects; agreed with the user 2026-12-17 ("都照你建議，執行並完整測試"). Six goals
+signed off, $1,751, 183 driver-hours, 48 experiments — and the pipeline
+the first five built ($1,619) lost by 2.5 times on label values (0.240
+against 0.652) to sending the whole page to one untuned model, first
+measured on day fourteen, in a two-hour trial outside the loop.
+
+1. **The ruler** (`ruler.py`; `.claude/cdd.json` `"ruler"`; `loop.py
+   ruler`, `ruler set`, `ruler score`). Of 155 bars in the six goals'
+   contracts one was about output quality; the project had no ruler
+   until day ten. One command scores one output directory; the driver
+   runs it and books the row (`journal/scores.jsonl`), marked better,
+   same or worse than the best past the noise. Rows compare only under
+   the same key: the command, the deciding number, and the bytes of the
+   files it is made of — a scorer edited to win starts a new, empty
+   scoreboard. `simplest` and `ceiling` are the two rows every other is
+   read beside. A loop role sets and scores nothing.
+2. **A goal says what it `moves`** (`moves_problems()`, at `review-goal`
+   and a goal's first `start`; never of one already running). Four
+   answers, each checked against something written down: a `reached`
+   number the ruler prints, from a value the scoreboard holds, with the
+   simplest way already scored; words quoted from `Concept.md`; the
+   ruler itself (a project's first goal); or the user's own sentence.
+   Blocking with a one-sentence way out was the user's choice between
+   blocking and warning. The status page, `status` and the final
+   evaluation open with the line.
+3. **An exploration** (`pair start --explore "<question>" --hours=N`,
+   `pair run --try "<what is different>"`). The loop's unit is right for
+   an answer that must hold and wrong for "which way wins": goals 3–6
+   spent 14 % of their $652 on first-pass building and a median of two
+   hours before an experiment's first finished trial. The user refused a
+   seven-day goal and explored outside: 53 hours, about $100, 29 trials,
+   the GPU busy 70 % of the time, and the way that won — with no record
+   (scripts in a gitignored directory, one edited while it ran, two
+   rulers misread). Now the same work inside `[pair]`: the driver gives
+   each trial a fresh `trials/<n>/`, launches it detached at a commit,
+   scores it, books it, refuses a script git does not keep, refuses
+   anything before the simplest way has a number and anything after the
+   hours, and says when the tree changed under a running trial. The
+   session goes on by itself inside the list the user agreed. One audit
+   at the end scores the best and the simplest again and looks for a
+   reference answer in what the winner reads; the driver files the best
+   beside the simplest way and what did not win. What wins is a lead
+   until a short goal confirms it on data no trial was scored on. The
+   alternative — the driver running the trials unattended, a role
+   choosing each — waits until sessions prove too short for it.
+4. **The five defects** (the commit before this one carries the detail):
+   a forbidden path holds however it is spelled and for whatever
+   command, and a directory is read only where the entry is; nothing
+   `findings add` cuts is lost; a heading the ticket grammar does not
+   read is sent back; a stop is the report's own status line.
+
+Hook changes are now replayed over a project's real commands before they
+ship (MAINTENANCE.md): 18,148 of them here, which found four false
+denials no test had imagined, two in the new code's first draft.

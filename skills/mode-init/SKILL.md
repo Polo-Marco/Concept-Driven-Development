@@ -2,7 +2,7 @@
 name: mode-init
 description: Opens a project under CDD, once, with the user present. A new project gets its direction (Concept.md), its setup (.claude/cdd.json, CLI wiring) and an empty Findings.md. An existing CDD project gets its core documents migrated to the north-star shape — Concept back to a direction, what the journals learned into Findings.md, Architecture back to the shared system — with everything moved, nothing deleted. A non-CDD repo gets a direction and an Architecture of what exists.
 author: framework
-version: 8.4.0-preview.14
+version: 8.4.0-preview.15
 ---
 
 # Mode: Init — `[init]`
@@ -198,8 +198,13 @@ verified is an Open entry in Findings, not a claim in Architecture.
 ## Step 6 — close
 
 Commit what you wrote (`docs(init): open <project>` or the migration
-commit), and tell the user the next step: `[loop] <goal>` — a goal
-toward the direction, written with them.
+commit), and tell the user the next step: the **ruler**, before
+anything is built. Until a command scores an output, nobody can say
+which way is better, and the simplest one — the whole input to the best
+model — may already win. A project with such a script sets it now
+(`loop.py ruler set`, then `ruler score --as=simplest`); any other
+makes it the first `[loop]` goal (`"moves": {"ruler": ...}`). Every
+later goal names the number it moves.
 
 ## Hard rules
 

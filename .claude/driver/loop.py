@@ -72,6 +72,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from pathlib import Path
 
+import ruler                  # what scores an output (preview.15)
 import views                  # the owner's status page (preview.9)
 
 ROOT = Path(os.environ.get("CLAUDE_PROJECT_DIR", ".")).resolve()
@@ -288,7 +289,8 @@ OPS = {">=": operator.ge, ">": operator.gt, "<=": operator.le,
 PROJECT_KEYS = ("timezone", "models", "effort", "budgets",
                 "example_timeout_s",                    # preview.9
                 "language", "forbid_read", "forbid_write",
-                "forbid_text")                          # preview.14
+                "forbid_text",                          # preview.14
+                "ruler")                                # preview.15
 FORBID_KEYS = ("forbid_read", "forbid_write", "forbid_text")
 
 
@@ -343,6 +345,8 @@ def project_cfg_problems() -> list:
         if not isinstance(v, list) or not all(
                 isinstance(x, str) and x.strip() for x in v):
             out.append(f"{k}: a list of non-empty strings, or leave it out")
+    if "ruler" in d:                                        # preview.15
+        out += ruler.problems(d["ruler"])
     if "language" in d and not (isinstance(d["language"], str)
                                 and d["language"].strip()):
         out.append('language: a name such as "Traditional Chinese '
@@ -923,6 +927,7 @@ DRIVER_IGNORED = ("/loop-state.json", "/loop-state.json.tmp",
                   # preview.9: the owner's pages are rebuilt, not history.
                   "/views/",
                   "/pair-state.json",                  # preview.10
+                  "/trials/",                          # preview.15
                   "/next.jsonl")                       # preview.12
 
 
@@ -973,7 +978,9 @@ DIE_HEAD = "LOOP NOT STARTED"
 FLAGS = {"--here", "--no-push", "--yes", "--force", "--timezone", "--tools",
          "--source", "--accept", "--new", "--clear", "--json", "--no-audit",
          "--change", "--run", "--usd", "--language", "--forbid-read",
-         "--forbid-write", "--forbid-text", "--stall-min", "--min"}
+         "--forbid-write", "--forbid-text", "--stall-min", "--min",
+         "--main", "--noise", "--lower", "--files", "--as", "--try",
+         "--explore", "--hours"}
 
 USAGE = """python3 .claude/driver/loop.py <command>
 
@@ -995,10 +1002,16 @@ what you look at
   findings add known|ruled_out|open "<text>" [--source <record>]
   findings init                     an empty Findings.md
   view                              the owner's pages, now
+  ruler                             how good the output is, every score
+  ruler set --main=<key> --noise=<x> [--lower] [--files=a,b]
+            -- <command with {out}>     it prints a JSON object of numbers
+  ruler score [--as=simplest|ceiling] "<what>" <output directory>
 
 a pair session
-  pair start
+  pair start [--explore "<question>" --hours=N]
   pair run [--stall-min=N] -- <command>   the driver launches it, detached
+  pair run --try "<what is different>" [--as=simplest] -- <command with {out}>
+                                    the same, scored by the ruler
   pair wait [--min=N]               until it ends, at most 9 minutes a call
   pair kill
   pair end [--no-audit] "<what was decided, in the user's words>"
@@ -1741,6 +1754,223 @@ def goal_size_problems(g: dict) -> list:
             f"Design.md, a value you only want reported goes under one "
             f"`{{\"reports\": [...], \"source\": ...}}` criterion, and "
             f"`reached` keeps what you will hold at the end"]
+
+
+# ---------- what a goal moves, and the ruler (preview.15) ---------------
+#
+# journal/retro-20261217-twaiocrv2.md, problem 1: in six goals no one was
+# asked which number a goal was for, and 154 of 155 bars did not say how
+# good the output was. The four answers below are each checked against
+# something written down; the last one costs a sentence of the user's.
+
+MOVES = ("metric", "deliverable", "ruler", "none")
+MOVES_HOW = (
+    '"moves" holds one of: {"metric": "<a `reached` number the ruler '
+    'prints>", "from": <what the scoreboard reads now>} | {"deliverable": '
+    '"<words quoted from Concept.md>"} | {"ruler": "<what it will '
+    'measure>"} (a project\'s first goal) | {"none": "<the user\'s own '
+    'sentence: why this goal moves no number>"}')
+
+
+def ruler_cfg() -> dict:
+    """The project's ruler, or {} when it has none that is usable."""
+    r = project_cfg().get("ruler")
+    return r if r is not None and not ruler.problems(r) else {}
+
+
+def goal_moves(g: dict) -> tuple:
+    """(kind, its words), or ("", "")."""
+    m = g.get("moves")
+    kinds = [k for k in MOVES if k in m] if isinstance(m, dict) else []
+    return (kinds[0], str(m[kinds[0]]).strip()) if len(kinds) == 1 \
+        else ("", "")
+
+
+def moves_problems(g: dict) -> list:
+    """Why this goal does not say what it moves; [] when it does. Asked
+    when a goal is reviewed and first started, never of one running."""
+    kind, text = goal_moves(g)
+    if not kind:
+        return ["moves: a goal says which number it moves, or what it "
+                "delivers. " + MOVES_HOW]
+    if kind in ("ruler", "none"):
+        return [] if len("".join(text.split())) >= 6 else [
+            f"moves.{kind}: one whole sentence. " + MOVES_HOW]
+    if kind == "deliverable":
+        try:
+            concept = (ROOT / "Concept.md").read_text(errors="ignore")
+        except OSError:
+            concept = ""
+        want = "".join(text.split())
+        return [] if len(want) >= 2 and want in "".join(concept.split()) \
+            else [f"moves.deliverable: Concept.md does not say `{text}`. "
+                  f"Quote the words that name it, or change Concept.md in "
+                  f"[discuss]"]
+    r, was = ruler_cfg(), g["moves"].get("from")
+    if not r:
+        return [f"moves.metric: the project has no ruler, so nothing says "
+                f"where `{text}` stands. Its first goal builds one and "
+                f"scores the simplest way with it. " + MOVES_HOW]
+    if not any(isinstance(c, dict) and c.get("metric") == text
+               for c in g.get("reached") or []):
+        return [f"moves.metric: `{text}` is not one of `reached`"]
+    b = ruler.board(r, ROOT)
+    if not b["simplest"]:
+        return ["moves.metric: the scoreboard holds no simplest way to "
+                "compare with: `loop.py ruler score --as=simplest "
+                '"<what it is>" <its output directory>`']
+    seen = [x["scores"][text] for x in b["rows"]
+            if text in (x.get("scores") or {})]
+    near = r["noise"] if text == r["main"] else 0
+    if not seen:
+        return [f"moves.metric: the ruler prints no `{text}` (it prints "
+                f"{', '.join(b['simplest'].get('scores') or {})})"]
+    if not is_number(was) or not any(
+            abs(v - was) <= near + 0.01 * abs(v) for v in seen):
+        return [f"moves.from: {was!r} is not a number the scoreboard holds "
+                f"for `{text}` (it holds "
+                + ", ".join(f"{v:.4g}" for v in seen[-8:]) + ")"]
+    return []
+
+
+def moves_line(g: dict) -> str:
+    """What this goal moves and where that stands, read off the disk;
+    "" for a goal written before preview.15."""
+    kind, text = goal_moves(g)
+    if kind != "metric":
+        return {"": "", "deliverable": "delivers: ", "ruler": "builds the "
+                "ruler: ", "none": "moves no number: "}[kind] + text
+    c = next((c for c in g.get("reached") or []
+              if isinstance(c, dict) and c.get("metric") == text), None)
+    r = check_criteria({"criteria": [c]})[1][0] if c else {}
+    now_ = r.get("actual")
+    return (f"{text}: {g['moves'].get('from')} when the goal began -> "
+            f"{c['op'] if c else '?'} {c['value'] if c else '?'} wanted; "
+            + (f"{now_} now ({r['source']})" if is_number(now_)
+               else "not read yet"))
+
+
+def ruler_line() -> str:
+    """The project's number on one line, or what is missing."""
+    r = ruler_cfg()
+    return ruler.summary(r, ROOT) if r else (
+        "no ruler yet: nothing says how good the output is")
+
+
+def ruler_note() -> str:
+    """What the Strategist is told of it."""
+    r = ruler_cfg()
+    if not r:
+        return ""
+    return (f"\n\nThe project's ruler: `{r['command']}` -- {ruler_line()}. "
+            f"An experiment that produces output scores it with this "
+            f"command and says in its outcomes how it compares with the "
+            f"simplest way; {ruler.SCORES} holds every row.")
+
+
+def keep_scores() -> None:
+    """Have git hold the scoreboard before a row is written: an untracked
+    one reads as the session's uncommitted work."""
+    p = shlex.quote(ruler.SCORES)
+    if sh(f"git ls-files -- {p}").stdout.strip():
+        return
+    (ROOT / ruler.SCORES).parent.mkdir(parents=True, exist_ok=True)
+    (ROOT / ruler.SCORES).touch()
+    sh(f"git add -f -- {p} && git commit -m "
+       f"'chore(ruler): the scoreboard' -- {p}")
+
+
+def score_out(out: str, what: str, by: str, mark: str = "",
+              failed: str = "", **more) -> dict:
+    """Run the ruler on `out` and book the row: the driver's, never a
+    session's. `failed`: what made the output is why there is none."""
+    r = ruler_cfg()
+    best = ruler.board(r, ROOT)["best"]
+    nums, why = ({}, failed) if failed else ruler.run(r, out, ROOT)
+    value = nums.get(r["main"])
+    row = ruler.add({
+        "ts": now(), "by": by, "mark": mark, "what": " ".join(what.split()),
+        "out": str(out), "value": value, "scores": nums,
+        "verdict": "failed" if why else ruler.verdict(value, best, r),
+        "best_was": (best or {}).get("n"), "why": why,
+        "ruler": ruler.key(r, ROOT),
+        "commit": sh("git rev-parse --short HEAD").stdout.strip(),
+        **more}, ROOT)
+    event("scored", detail=ruler.line(row, r))
+    return row
+
+
+def phase_ruler(args: list, argv: list, tail) -> None:
+    """`loop.py ruler`: the scoreboard; `ruler set`: the user's ruler;
+    `ruler score`: an output that already exists."""
+    def opt(name):
+        return next((a.split("=", 1)[1] for a in argv
+                     if a.startswith(name + "=")), None)
+    sub = args[1] if len(args) > 1 else ""
+    if sub and os.environ.get("CDD_ROLE"):
+        die("the ruler is the user's and its rows are the driver's; a loop "
+            "role reads `loop.py ruler` and changes neither.")
+    if sub == "set":
+        if (load(ROOT / PAIR, {}) or {}).get("explore"):
+            die("an exploration is open: the ruler stands still while "
+                "trials are compared with it. `loop.py pair end` first.")
+        noise = opt("--noise")
+        r = {"command": ("" if not tail else tail[0] if len(tail) == 1
+                         else shlex.join(tail).replace("'{out}'", "{out}")),
+             "main": opt("--main") or "",
+             "better": "lower" if "--lower" in argv else "higher"}
+        with contextlib.suppress(ValueError, TypeError):
+            r["noise"] = float(noise)
+        if opt("--files"):
+            r["files"] = [x for x in opt("--files").split(",") if x]
+        gone = [x for x in r.get("files", []) if not (ROOT / x).is_file()]
+        bad = ruler.problems(r) + [f"--files: no file {x}" for x in gone]
+        if bad:
+            die("usage: loop.py ruler set --main=<key> --noise=<x> [--lower] "
+                "[--files=a,b] -- <command with {out}>\n  - "
+                + "\n  - ".join(bad))
+        path = ROOT / ".claude" / "cdd.json"
+        cfg = load(path, None) if path.exists() else {}
+        if not isinstance(cfg, dict):
+            die(".claude/cdd.json does not parse: fix it first")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        save(path, {**cfg, "ruler": r})
+        print(f"the ruler: `{r['command']}`, deciding on {r['main']} "
+              f"({r['better']} is better, noise {r['noise']:g})\n  made of: "
+              f"{', '.join(ruler.files(r, ROOT)) or 'the command alone'} -- "
+              f"change one and older scores no longer compare\n  commit "
+              f".claude/cdd.json, then score the simplest way:\n  python3 "
+              f".claude/driver/loop.py ruler score --as=simplest \"<what it "
+              f"is>\" <its output directory>")
+        return
+    r = ruler_cfg()
+    if not r:
+        die("this project has no ruler. `loop.py ruler set --main=<key> "
+            "--noise=<x> -- <command with {out}>`: a command that scores "
+            "one output directory and prints a JSON object of numbers.")
+    if sub == "score":
+        what, out = " ".join(args[2:-1]).strip(), args[-1]
+        mark = opt("--as") or ""
+        if len(args) < 4 or mark not in ("",) + ruler.MARKS:
+            die('usage: loop.py ruler score [--as=simplest|ceiling] "<what '
+                'was scored>" <output directory>')
+        src = inside_project(out)
+        if src is None or not src.exists():
+            die(f"no output at {out} inside this project")
+        row = score_out(out, what, "hand", mark)
+        print(ruler.line(row, r) + f"\n  booked in {ruler.SCORES}: commit it")
+        if row["why"]:
+            sys.exit(1)
+        return
+    if sub:
+        die("usage: loop.py ruler | ruler set ... | ruler score ...")
+    b = ruler.board(r, ROOT)
+    print(f"ruler    {r['command']}\n         {ruler_line()}")
+    for x in b["rows"][-30:]:
+        print(f"  {x.get('ts', '')[:16]}  {ruler.line(x, r)}")
+    old = len(ruler.rows(ROOT)) - len(b["rows"])
+    if old:
+        print(f"  ({old} row(s) of an earlier ruler do not compare)")
 
 
 # ---------- Findings.md: what the project knows (8.4.0-preview) ---------
@@ -3165,6 +3395,7 @@ def status_view_data(g: dict, gs: dict, example: dict) -> dict:
     return {
         "title": gs.get("goal") or g.get("goal") or ROOT.name,
         "framework": framework_label(), "generated": now(),
+        "ruler": ruler_view(g),
         "goal": {"waiting": waiting, "facts": [
             ("phase", gs.get("phase", "?")),
             ("spent / max_usd", f"${gs.get('spent_usd', 0.0):.2f} / "
@@ -3184,6 +3415,17 @@ def status_view_data(g: dict, gs: dict, example: dict) -> dict:
                        if k != "history"],
             "recent": [(i, rest) for _, _, i, rest in
                        sorted(dated, reverse=True)[:8]]}}
+
+
+def ruler_view(g: dict) -> dict:
+    """The page's first lines: what the goal moves, the ruler, its rows."""
+    r = ruler_cfg()
+    b = ruler.board(r, ROOT) if r else {}
+    return {"moves": moves_line(g) if g else "", "line": ruler_line(),
+            "set": bool(r), "main": r.get("main", ""),
+            "marks": [(k, b[k]["value"], b[k]["what"]) for k in
+                      ("simplest", "best", "ceiling") if b.get(k)],
+            "rows": b.get("rows", [])[-12:][::-1]}
 
 
 def write_views(g: dict, gs: dict, run: bool = True) -> dict:
@@ -7054,6 +7296,8 @@ def phase_status(cfg: dict) -> None:
         return
     if gs:                                          # 8.4.0-preview
         gb = g.get("budgets") or {}
+        if moves_line(g):                                   # preview.15
+            print(f"number    {moves_line(g)}\n          {ruler_line()}")
         print(f"goal      {gs.get('goal', '?')}   phase {gs.get('phase')}")
         print(f"          ${gs.get('spent_usd', 0.0):.2f} of max_usd "
               f"{gb.get('max_usd', '-')} · {len(gs.get('experiments', []))} "
@@ -7242,7 +7486,7 @@ def strategist_prompt(g: dict, gs: dict, objection: str) -> str:
         "your instructions -- OR strategy.json {\"decision\": \"reached\" | "
         "\"impossible\", \"evidence\": \"...\"} when the evidence on disk "
         "says the goal is met, or cannot be met within what is left. "
-        "Nothing else." + owner_lines(gs)
+        "Nothing else." + owner_lines(gs) + ruler_note()
         + (f"\n\nYour last attempt was refused:\n{objection}"
            if objection else ""))
 
@@ -7689,8 +7933,11 @@ def write_goal_packet(g: dict, gs: dict, v: dict) -> Path:
            f"_Final evaluation, written by the driver {now()}. Read it, "
            f"inspect the samples, then sign off at the bottom:_ "
            f"`python3 .claude/driver/loop.py signoff accept|caveats|reject "
-           f'"<your words>"`', "",
-           "## Answer",
+           f'"<your words>"`', ""]
+    if moves_line(g):                                       # preview.15
+        out += ["## What it moved", f"- {moves_line(g)}",
+                f"- the ruler: {ruler_line()}", ""]
+    out += ["## Answer",
            f"- Decision: **{DECISION_LABEL.get(gs.get('decision'), gs.get('decision'))}** — "
            f"{' '.join(str(gs.get('decision_reason', '')).split())[:600]}",
            f"- Answer: {v.get('answer', '(the goal-level audit wrote none)')}",
@@ -8224,7 +8471,7 @@ def phase_review_goal(argv: list) -> None:
     g = read_contract(GOAL_MD)
     if g is None:
         die(contract_error(GOAL_MD))
-    bad = goal_problems(g) + goal_size_problems(g)
+    bad = goal_problems(g) + goal_size_problems(g) + moves_problems(g)
     if bad:
         die("Goal.md's Contract is not usable:\n  - " + "\n  - ".join(bad))
     rec_path = ROOT / GOAL_REVIEW
@@ -8466,7 +8713,7 @@ def phase_signoff(args: list) -> None:
     words = " ".join(args[2:]).strip()
     if verdict not in ("accept", "caveats", "reject") or not words:
         die('usage: loop.py signoff accept|caveats|reject "<your words>"')
-    packet = ROOT / gs["packet"]
+    packet, g = ROOT / gs["packet"], goal_cfg()
     text = packet.read_text()
     asked = re.findall(r"^- (S\d+): (.*)$", text, re.M)       # preview.7
     unanswered = [(n, q) for n, q in asked
@@ -8494,6 +8741,10 @@ def phase_signoff(args: list) -> None:
           f"  primary   delete the Goal.md you wrote in the tree you started "
           f"from\n"
           f"  worktree  git worktree remove {ROOT}"
+          + ("\n  ruler     this goal built one: after the merge, with the "
+             "user, `loop.py ruler set`, then `loop.py ruler score "
+             "--as=simplest`" if goal_moves(g)[0] == "ruler"
+             and not ruler_cfg() else "")
           + ("\n\nYour words do not name these decisions; the record "
              "keeps your words as given:\n"
              + "\n".join(f"  {n}  {q[:200]}" for n, q in unanswered)
@@ -8593,7 +8844,124 @@ def pair_held() -> str:
             f"end \"<what was decided>\"")
 
 
-def pair_start() -> None:
+# ---------- an exploration (preview.15) -----------------------------------
+#
+# journal/retro-20261217-twaiocrv2.md, problem 4. Its loop goals spent
+# $652 on 20 experiments, 14 % of it on first-pass building, a median of
+# two hours from an experiment's start to its first finished trial. The
+# user refused a seven-day goal and went outside: 53 hours, about $100,
+# 29 trials, the GPU busy 70 % of the time, and the way that won. None of
+# it had a driver's record: the scripts sat in a gitignored directory, one
+# was edited while it ran, two rulers were read wrong. So the same work,
+# with the record: the user gives a question and hours; the session tries,
+# one thing at a time, each a command at a commit; the driver launches,
+# scores and books every one; one audit at the end. What wins is a lead
+# until a short goal confirms it on data no trial was scored on.
+
+def explore_open(ps: dict, question: str, argv: list) -> None:
+    """Open an exploration in this session, or give one more hours."""
+    hours = next((positive_number(a.split("=", 1)[1]) for a in argv
+                  if a.startswith("--hours=")), None)
+    if not question.strip() or hours is None:
+        die('usage: loop.py pair start --explore "<the question>" '
+            '--hours=<how long the user gives it>')
+    r = ruler_cfg()
+    if not r:
+        die("an exploration compares trials by the project's ruler, and "
+            "there is none: `loop.py ruler set --main=<key> --noise=<x> -- "
+            "<command with {out}>`")
+    had = ps.get("explore") or {}
+    ps["explore"] = {"question": " ".join(question.split()),
+                     "hours": had.get("hours", 0) + hours,
+                     "started": had.get("started") or now(),
+                     "until": time.time() + hours * 3600,
+                     "ruler": had.get("ruler") or ruler.key(r, ROOT)}
+    save(pair_file(), ps)
+    event("explore", detail=f"{hours:g} h for: {question[:200]}", by="user")
+
+
+def explore_left(ps: dict) -> str:
+    x = ps.get("explore")
+    if not x:
+        return ""
+    left = (x["until"] - time.time()) / 3600
+    return (f"{left:.1f} of {x['hours']:g} h left for: {x['question']}"
+            if left > 0 else
+            f"the {x['hours']:g} h the user gave are spent: close with `pair "
+            f"end`, or they give more (`pair start --explore \"<question>\" "
+            f"--hours=N`)")
+
+
+def explore_rows(ps: dict) -> list:
+    """This session's trials, as booked."""
+    ns = {r.get("trial") for r in ps.get("runs") or []} - {None}
+    return [x for x in ruler.rows(ROOT) if x.get("n") in ns]
+
+
+def explore_prompt(ps: dict, trials: list) -> str:
+    """What the closing audit is told of the trials, and must run."""
+    r = ruler_cfg()
+    if not trials or not r:
+        return ""
+    b = ruler.board(r, ROOT)
+    x = ps.get("explore") or {}
+    changed = x.get("ruler") and x["ruler"] != b["key"]
+    again = [(k, b[k]) for k in ("best", "simplest")
+             if b[k] and (k == "best" or b[k] is not b["best"])
+             and (ROOT / str(b[k].get("out"))).exists()]
+    return (
+        "\nThe session tried things and the driver scored each with the "
+        "project's ruler" + (f", on the question: {x['question']}" if x
+                             else "") + ".\n"
+        + "\n".join(f"  - {ruler.line(t, r)} -- `{t.get('command', '')[:200]}`"
+                    f" at {t.get('commit')}" + (
+                        f"; CHANGED while it ran: {', '.join(t['changed'])}"
+                        if t.get("changed") else "") for t in trials)
+        + "\nThe ruler's files (" + ", ".join(ruler.files(r, ROOT)) + ") "
+        + ("CHANGED during the session: earlier rows do not compare. "
+           if changed else "are what they were at the start. ")
+        + "Check, by running: "
+        + "; ".join(f"`{r['command'].replace('{out}', str(v['out']))}` "
+                    f"still gives the {k} its {v['value']:.4g}"
+                    for k, v in again)
+        + ("; and " if again else "") + "read what the best trial runs: "
+        "nothing that makes its output reads a reference answer or the "
+        "ruler's files. A number that does not come back, or a leak, is a "
+        "`defect:`.\n")
+
+
+def explore_findings(f: dict, ps: dict, trials: list, record: str) -> list:
+    """What the exploration leaves in Findings.md: the best beside the
+    simplest way, and what did not beat it. Written by the driver from
+    the rows; the session and the audit add the reasons."""
+    r, x = ruler_cfg(), ps.get("explore") or {}
+    if not r or not any(ruler.number(t.get("value")) for t in trials):
+        return []
+    b = ruler.board(r, ROOT)
+    best, simple = b["best"], b["simplest"]
+    if not best:
+        return []
+    ours = best["n"] in {t["n"] for t in trials}
+    top = f"{r['main']} {best['value']:.4g} (#{best['n']}: {best['what']})"
+    text = (f"{x.get('question') or 'trials'} -> "
+            + (f"{top}" if ours else f"no trial beat {top}")
+            + (f"; simplest way {simple['value']:.4g} (#{simple['n']}: "
+               f"{simple['what']})" if simple and simple is not best else "")
+            + f"; noise {r['noise']:g}; {len(trials)} trial(s), scored on "
+              f"the ruler's own data, not confirmed on unseen data "
+              f"({ruler.SCORES})")
+    out = [findings_add(f, "known", text, record)]
+    lost = [t for t in trials if t.get("verdict") in ("same", "worse")
+            and t["n"] != best["n"]]
+    if lost:
+        out.append(findings_add(
+            f, "ruled_out", f"no gain in {r['main']} over the best at the "
+            f"time: " + "; ".join(f"{t['what']} {t['value']:.4g} (#{t['n']})"
+                                  for t in lost), record))
+    return [i for i in out if i]
+
+
+def pair_start(question: str = "", argv: list = ()) -> None:
     held = driver_running(ROOT)
     if held:
         die(f"a driver is running here ({held}): `loop.py stop` first. A "
@@ -8623,8 +8991,15 @@ def pair_start() -> None:
                + " -- .gitignore")
         ps = {"kind": "pair", "started": now(), "spent_usd": 0.0,
               "base": sh("git rev-parse HEAD").stdout.strip()}
+        if "--explore" in argv:             # refused before it is opened
+            explore_open(ps, question, argv)
+            keep_scores()
+            ps["base"] = sh("git rev-parse HEAD").stdout.strip()
         save(pair_file(), ps)
         event("pair_start", detail=f"at {ps['base'][:7]}", by="user")
+    elif "--explore" in argv:
+        explore_open(ps, question, argv)
+        keep_scores()
     ex = write_views(read_contract(GOAL_MD) or {}, gs)
     pend = design_pending()
     print(f"pair session open in {ROOT} since {ps['started']} (from "
@@ -8635,6 +9010,9 @@ def pair_start() -> None:
              if (ROOT / EXAMPLE_VIEW).is_file() else "")
           + "\n  decided, not built: "
           + ("; ".join(r["component"] for r in pend) or "nothing")
+          + (f"\n  the number    {ruler_line()}" if ruler_cfg() else "")
+          + (f"\n  exploring     {explore_left(ps)}" if ps.get("explore")
+             else "")
           + "\n  held by the hook: the forbid lists (Goal.md, "
             ".claude/cdd.json); no write to "
             "Goal.md, Findings.md, journal/ or .claude/; no git push\n"
@@ -8761,7 +9139,7 @@ def pair_audit_prompt(base: str, commits: list, words: str = "",
 # closing audit's.
 
 PAIR_WAIT_MIN = 9           # one Bash call is capped at 600 s
-PAIR_POLL_S = 1.0
+PAIR_POLL_S = 0.25
 
 
 def pair_open() -> dict:
@@ -8772,7 +9150,10 @@ def pair_open() -> dict:
 
 
 def pair_dirty() -> list:
-    return [l for l in sh("git status --porcelain").stdout.splitlines()
+    """What is uncommitted and is not the driver's own (its scoreboard
+    grows under the session, preview.15)."""
+    return [l for l in sh("git status --porcelain -- . "
+                          f"':!{ruler.SCORES}'").stdout.splitlines()
             if l[3:].strip().strip('"') not in PAIR_UNTRACKED_OK]
 
 
@@ -8792,7 +9173,9 @@ def pid_runs(pid, word: str) -> bool:
 
 
 def pair_run_line(r: dict) -> str:
-    return (f"run {r['n']}: {r.get('how') or 'running'}"
+    return (f"run {r['n']}" + (f" (trial #{r['trial']}: {r['what']})"
+                               if r.get("trial") else "")
+            + f": {r.get('how') or 'running'}"
             + (f", {r['minutes']:g} min" if "minutes" in r else
                f", since {r.get('started', '?')}")
             + f" -- `{' '.join(str(r['command']).split())[:300]}` at "
@@ -8820,11 +9203,46 @@ def pair_run_live(ps: dict):
     return None
 
 
-def pair_run(command: str, argv: list) -> None:
-    """`loop.py pair run [--stall-min=N] -- <command>`"""
+def trial_of(ps: dict, command: str, what: str, argv: list) -> dict:
+    """`--try`: what makes this run a trial -- scored by the ruler when it
+    ends -- or why it is refused (preview.15)."""
+    mark = next((a.split("=", 1)[1] for a in argv
+                 if a.startswith("--as=")), "")
+    r = ruler_cfg()
+    if not r:
+        die("a trial is scored by the project's ruler, and there is none: "
+            "`loop.py ruler set` first, or run it without --try.")
+    if not what.strip() or "{out}" not in command \
+            or mark not in ("",) + ruler.MARKS:
+        die('usage: loop.py pair run --try "<what is different>" '
+            "[--as=simplest] -- <command with {out}>: the driver puts a "
+            "fresh directory in place of {out} and scores it")
+    loose = ruler.unkept_scripts(command, ROOT)
+    if loose:
+        die(f"git does not keep {', '.join(loose)}: a trial is a command AT "
+            f"a commit, so what it runs must be in git. Commit it outside "
+            f"the ignored directory.")
+    x = ps.get("explore")
+    if x and time.time() >= x["until"]:
+        die(explore_left(ps))
+    if mark != "simplest" and not ruler.board(r, ROOT)["simplest"]:
+        die("no score of the simplest way under this ruler: run it first "
+            "(`--as=simplest`). Every trial is read beside it.")
+    n = ruler.next_n(ROOT)
+    out = f"{ruler.TRIALS}/{n}"
+    (ROOT / out).mkdir(parents=True)
+    return {"trial": n, "what": " ".join(what.split()), "mark": mark,
+            "out": out, "command": command.replace("{out}", out)}
+
+
+def pair_run(command: str, argv: list, what: str = "") -> None:
+    """`loop.py pair run [--try "<what>"] [--stall-min=N] -- <command>`"""
     ps = pair_open()
     if not command.strip():
-        die("usage: loop.py pair run [--stall-min=N] -- <command>")
+        die('usage: loop.py pair run [--try "<what is different>"] '
+            "[--stall-min=N] -- <command>")
+    if "--try" in argv and ruler_cfg():
+        keep_scores()
     live = pair_run_live(ps)
     if live:
         die(f"{pair_run_line(live)}\nOne run at a time: `loop.py pair "
@@ -8847,6 +9265,8 @@ def pair_run(command: str, argv: list) -> None:
            "commit": sh("git rev-parse HEAD").stdout.strip(),
            "started": now(), "t0": time.time(),
            "log": f"logs/pair-run-{n}.log", "stall_min": stall}
+    if "--try" in argv:
+        run.update(trial_of(ps, command, what, argv))
     ps.setdefault("runs", []).append(run)
     save(pair_file(), ps)
     (ROOT / "logs").mkdir(exist_ok=True)
@@ -8868,7 +9288,7 @@ def pair_run(command: str, argv: list) -> None:
     else:
         die(f"run {n} did not start: see logs/pair-run-{n}.driver.log")
     event("pair_run", detail=f"run {n} at {run['commit'][:7]}: "
-                             f"{command[:200]}", by="user")
+                             f"{run['command'][:200]}", by="user")
     print(f"{pair_run_line(run)}\n"
           + (f"  killed if {run['log']} is silent for {stall:g} min\n"
              if stall else "  no stall clock (--stall-min=N sets one)\n")
@@ -8912,10 +9332,28 @@ def pair_supervise(n: int) -> None:
             if proc.poll() is None:
                 kill_trial(proc)
     rc = proc.returncode
-    run.update(ended=now(), rc=rc,
-               minutes=round((time.time() - run["t0"]) / 60, 1),
-               how=how or ("finished, exit code 0" if rc == 0
-                           else f"FAILED, exit code {rc}"))
+    end = {"rc": rc, "minutes": round((time.time() - run["t0"]) / 60, 1),
+           "how": how or ("finished, exit code 0" if rc == 0
+                          else f"FAILED, exit code {rc}")}
+    if run.get("trial"):                                   # preview.15
+        # "ended" is written after the score: `pair wait` returns on it
+        signal.signal(signal.SIGTERM, _terminated)
+        changed = [x for x in sh(f"git diff --name-only {run['commit']} -- . "
+                                 f"':!{ruler.SCORES}'").stdout.splitlines()]
+        try:
+            row = score_out(
+                run["out"], run["what"], "trial", run["mark"],
+                failed="" if rc == 0 else end["how"], n=run["trial"],
+                commit=run["commit"][:7], command=run["command"],
+                minutes=end["minutes"], **({"changed": changed[:8]}
+                                           if changed else {}))
+            end["score"] = ruler.line(row, ruler_cfg())
+            end["rc"] = rc or (1 if row["why"] else 0)
+        except KeyboardInterrupt:
+            end.update(rc=1, how="killed while it was scored")
+        if changed:
+            end["changed"] = changed[:8]
+    run.update(end, ended=now())
     save(pair_file(), ps)
     event("pair_run_end", detail=pair_run_line(run))
 
@@ -8946,6 +9384,14 @@ def pair_wait(argv: list) -> None:
             "<command>`).")
     run = runs[-1]
     print(pair_run_line(run))
+    if run.get("score"):                                   # preview.15
+        print(f"  {run['score']}\n  {ruler_line()}")
+    if run.get("changed"):
+        print(f"  !! changed in the tree while it ran: "
+              f"{', '.join(run['changed'])} -- if the trial loads one of "
+              f"them, run it again")
+    if ps.get("explore"):
+        print(f"  {explore_left(ps)}")
     log = ROOT / run["log"]
     idle = (time.time() - max(last_write(log, []), run["t0"])) / 60
     if log.exists():
@@ -9000,9 +9446,11 @@ def pair_end(words: str, audit: bool = True) -> None:
     record = f"{stamp[:8]}-{stamp[8:14]}-pair"
     v, built, filed = {}, [], []
     copies = forbidden_copies(base) if forbid_list("forbid_read") else None
-    if commits and audit:
+    trials = explore_rows(ps)                              # preview.15
+    if (commits or trials) and audit:
         evaluator_verdict(ps, pair_audit_prompt(base, commits, words,
-                                                 runs, copies))
+                                                 runs, copies)
+                          + explore_prompt(ps, trials))
         v = load(VERDICT, {}) or {}
         built = apply_design(v.get("design"), record)
         f = findings_read()
@@ -9022,9 +9470,15 @@ def pair_end(words: str, audit: bool = True) -> None:
         keep_raw(ROOT / "journal" / "raw" / record, ["Evaluation.md"])
         for name in ("Evaluation.md", "verdict.json"):
             (ROOT / name).unlink(missing_ok=True)
-    verdict = (str(v.get("verdict") or "no verdict written") if commits
-               and audit else "not audited ("
-               + ("nothing was committed" if not commits
+    if trials:                                             # preview.15
+        f = findings_read()
+        mine = explore_findings(f, ps, trials, record)
+        if mine:
+            findings_write(f)
+            filed = mine + filed
+    verdict = (str(v.get("verdict") or "no verdict written")
+               if (commits or trials) and audit else "not audited ("
+               + ("nothing was committed" if not commits and not trials
                   else "--no-audit, the user's choice") + ")")
     design = [l for l in sh(f"git diff {base}..HEAD -- Design.md")
               .stdout.splitlines() if re.match(r"^[+-]\|", l)]
@@ -9040,6 +9494,15 @@ def pair_end(words: str, audit: bool = True) -> None:
     if runs:                                               # preview.14
         out += ["", "## Runs (launched by the driver)"]
         out += [f"- {pair_run_line(r)}" for r in runs]
+    if trials:                                             # preview.15
+        x = ps.get("explore") or {}
+        out += ["", "## Trials (launched, scored and booked by the driver)",
+                f"- question: {x.get('question', '(none given)')}"
+                + (f" · {x['hours']:g} h given" if x else ""),
+                f"- {ruler_line()}"]
+        out += [f"- {ruler.line(t, ruler_cfg())} -- {t.get('minutes', '?')} "
+                f"min, `{str(t.get('command', ''))[:300]}` at "
+                f"{t.get('commit')}" for t in trials]
     out += ["", "## Audit", f"- verdict: {verdict}"]
     if v.get("summary"):
         out.append("- " + " ".join(str(v["summary"]).split())[:400])
@@ -9074,7 +9537,10 @@ def pair_end(words: str, audit: bool = True) -> None:
         save(GSTATE, gs)
     event("pair_end", detail=f"{len(commits)} commit(s); audit {verdict}; "
                              f"record journal/{record}.md", commit=sha)
-    print(f"pair session closed: {len(commits)} commit(s), audit {verdict}")
+    print(f"pair session closed: {len(commits)} commit(s), audit {verdict}"
+          + (f"\n  {ruler_line()}\n  what won is a lead: a short goal "
+             f"confirms it on data no trial was scored on" if trials
+             else ""))
     for x in v.get("findings") or []:
         print(f"  - {' '.join(str(x).split())[:300]}")
     print(f"  record        {rec}\n  status page   {ROOT / STATUS_VIEW}"
@@ -9089,13 +9555,15 @@ def pair_end(words: str, audit: bool = True) -> None:
 def phase_pair(args: list, argv: list, tail=None) -> None:
     sub = args[1] if len(args) > 1 else ""
     if sub == "start":
-        pair_start()
+        pair_start(" ".join(args[2:]), argv)
     elif sub == "end":
         pair_end(" ".join(args[2:]), audit="--no-audit" not in argv)
     elif sub == "run":                                      # preview.14
         # one token after `--` is a shell line; several are its words
         pair_run(" ".join(args[2:]) if tail is None else tail[0]
-                 if len(tail) == 1 else shlex.join(tail), argv)
+                 if len(tail) == 1 else shlex.join(tail).replace(
+                     "'{out}'", "{out}"), argv,
+                 "" if tail is None else " ".join(args[2:]))
     elif sub == "wait":
         pair_wait(argv)
     elif sub == "kill":
@@ -9103,9 +9571,11 @@ def phase_pair(args: list, argv: list, tail=None) -> None:
     elif sub == "_supervise":
         pair_supervise(int(args[2]))
     else:
-        die('usage: loop.py pair start | pair run [--stall-min=N] -- '
-            '<command> | pair wait [--min=N] | pair kill | pair end '
-            '"<what was decided, in the user\'s words>" [--no-audit]')
+        die('usage: loop.py pair start [--explore "<question>" --hours=N] | '
+            'pair run [--try "<what is different>" [--as=simplest]] '
+            '[--stall-min=N] -- <command> | pair wait [--min=N] | pair kill '
+            '| pair end "<what was decided, in the user\'s words>" '
+            '[--no-audit]')
 
 
 def phase_findings(args: list, source: str = "discussion") -> None:
@@ -9178,13 +9648,13 @@ def main() -> None:
     cmd = next((a for a in argv if not a.startswith("-")), "")
     if cmd in ("status", "stop", "note", "pause-after", "manifest", "init",
                "signoff", "findings", "review-goal", "approve", "reject",
-               "view", "pair", "next", "end-experiment"):
+               "view", "pair", "next", "end-experiment", "ruler"):
         DIE_HEAD = f"loop.py {cmd}: REFUSED"
     args = [a for a in argv if not a.startswith("-")]
 
     if args and args[0] in ("status", "stop", "note", "pause-after",
                             "signoff", "findings", "approve", "reject",
-                            "view", "next", "end-experiment"):
+                            "view", "next", "end-experiment", "ruler"):
         elsewhere = find_loop()
         if elsewhere != ROOT:
             print(f"(the goal is in {elsewhere})")
@@ -9252,6 +9722,9 @@ def main() -> None:
     if args and args[0] == "view":                          # preview.9
         phase_view()
         return
+    if args and args[0] == "ruler":                         # preview.15
+        phase_ruler(args, argv, tail)
+        return
     if args and args[0] == "pair":                          # preview.10
         phase_pair(args, argv, tail)
         return
@@ -9309,7 +9782,7 @@ def main() -> None:
             if why:
                 die(why)
         if not GSTATE.exists() and not unfinished_here():   # preview.2
-            big = goal_size_problems(g)                     # preview.12
+            big = goal_size_problems(g) + moves_problems(g)  # preview.12
             if big:
                 die("Goal.md's Contract is not usable:\n  - "
                     + "\n  - ".join(big))

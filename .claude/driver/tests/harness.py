@@ -72,6 +72,7 @@ def write_contracts(root: Path, cfg: dict) -> None:
     """Split one old-style goal.json dict into Goal.md (models, effort,
     goal-level budgets) and Experiment.md (everything else)."""
     goal = {"goal": cfg.get("goal", "test goal"),
+            "moves": {"none": "a toy goal of the suite"},
             "budgets": {"max_usd": 100, "max_experiments": 5},
             "models": dict(loop.DEFAULT_MODELS)}
     exp = {"answers": "U1", "builds_on": []}
@@ -372,6 +373,7 @@ class GoalWorld(DriverCase):
         loop.git_commit = lambda msg: "deadbee"
         loop.FINDINGS.write_text(FINDINGS_START)
         self.goal = {"goal": "raise acc", "human_effort": "inspect 2 files",
+                     "moves": {"none": "a toy goal of the suite"},
                      "budgets": {"max_usd": 100, "max_experiments": 4},
                      "reached": [{"metric": "acc", "op": ">=", "value": 0.4,
                                   "source": "results/best.json"}],

@@ -16,9 +16,8 @@ also come in by choice: `next` sets the next unit, `end-experiment`
 ends the running one, `stop` then `[pair]` changes the tree. No gate
 waits for a person — unless `Goal.md` asks for one (`"human_gate":
 "first-plan"`: the first plan waits for `approve` / `reject`). The
-other exception is a machine that cannot continue (a dead host, a
-lapsed login, a full disk, an outage): the driver alerts
-and stops; `start` resumes.
+other exception is a machine that cannot continue (a login, a disk, an
+outage): the driver alerts and stops; `start` resumes.
 
 ## Control principles
 
@@ -72,7 +71,7 @@ and stops; `start` resumes.
    parameter change is a new trial via REPLAN, recorded in the ledger.
 6. **Anything rule-bound is decided by code, not by a model.** Before
    anything is spent: `machinery()`, `goal_problems()`,
-   `require_isolation()`; per experiment `contract_problems()`,
+   `moves_problems()`, `require_isolation()`; per experiment `contract_problems()`,
    `experiment_problems()`, `preflight()`, `evidence_gate()` (nothing
    may already exist at a path a criterion reads). `plan_problems()`
    sends a plan back when more than one ticket can write a criterion's
@@ -176,10 +175,13 @@ names what to open first.
   word, a declaration. The final
   evaluation may pass `max_usd` by 10%. Goal budgets hot-reload from
   `Goal.md`. `max_wall_hours` meters driver runtime, not the calendar.
+- **The number first**: a goal says which number it `moves`, read from
+  the ruler's scoreboard (`journal/scores.jsonl`), what `Concept.md`
+  names that it delivers, or the user's sentence why neither. The status
+  page and final evaluation open with it.
 - **The owner's pages**: at each close-out the driver runs
   `scripts/example.sh` (one input end to end, writing
-  `views/example.html`) and rewrites `views/status.html`: `Design.md`'s
-  rows and which are built, the experiments, Findings. A missing or
+  `views/example.html`) and rewrites `views/status.html`. A missing or
   failing example is told to the next Strategist.
 
 ## User commands
@@ -189,15 +191,17 @@ python3 .claude/driver/loop.py review-goal    # Mode 0, with you
 python3 .claude/driver/loop.py review-goal --accept [G<n>] "<why>"
 python3 .claude/driver/loop.py start          # detached, or resume
 python3 .claude/driver/loop.py stop           # start resumes
-python3 .claude/driver/loop.py approve | reject "<why>"   # a human_gate
+python3 .claude/driver/loop.py approve | reject "<why>"
 python3 .claude/driver/loop.py status
 python3 .claude/driver/loop.py findings       # new since the last sign-off
-python3 .claude/driver/loop.py view           # the owner's pages
-python3 .claude/driver/loop.py pair start | pair end "<what was decided>"
-python3 .claude/driver/loop.py pair run -- <command> | pair wait | pair kill
+python3 .claude/driver/loop.py view
+python3 .claude/driver/loop.py ruler
+python3 .claude/driver/loop.py pair start [--explore "<question>" --hours=N]
+python3 .claude/driver/loop.py pair run [--try "<what>"] -- <command>
+python3 .claude/driver/loop.py pair wait | pair kill | pair end "<words>"
 python3 .claude/driver/loop.py next [--change | --run] [--usd=N] "<what>"
 python3 .claude/driver/loop.py end-experiment "<why>"
-python3 .claude/driver/loop.py pause-after "Phase N, Step M"  # after it PASSES; start resumes
+python3 .claude/driver/loop.py pause-after "Phase N, Step M"  # once it PASSES
 python3 .claude/driver/loop.py note "<what you changed and why>"
 python3 .claude/driver/loop.py signoff accept|caveats|reject "<your words>"
 ```
@@ -211,8 +215,8 @@ python3 .claude/driver/loop.py signoff accept|caveats|reject "<your words>"
 - `start` runs the driver detached (`logs/driver.log`); it refuses an
   unreviewed goal, a signed-off goal left unmerged, and no `notify.sh`
   (`--no-push`: you watch `status`).
-- `signoff` writes your words into the final evaluation, archives
-  `Goal.md`, commits, and prints the merge.
+- `signoff` writes your words down, archives `Goal.md`, commits, and
+  prints the merge.
 - `pair …`: `skills/mode-pair/SKILL.md`; `--help`: every option.
 
 **Push:** `.claude/driver/notify.sh` receives
@@ -235,5 +239,3 @@ every event; a person reads `experiment_done`, `goal_finished`,
 
 - One goal per worktree, its experiments one at a time; merge
   conflicts are the user's.
-- Five user commands (`[init]`, `[discuss]`, `[pair]`, `[loop]`,
-  `[retro]`). A sixth must be demanded by a retro, not anticipated.

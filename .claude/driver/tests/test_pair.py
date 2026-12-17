@@ -31,6 +31,15 @@ class PairCase(DriverCase):
         (self.tmp / "src" / "a.py").write_text(text)
         loop.sh(f"git add -A && git commit -qm '{msg}'")
 
+    def reap(self):
+        ps = loop.load(self.tmp / "pair-state.json", {}) or {}
+        for r in ps.get("runs") or []:
+            for key, kill in (("sup", os.kill), ("pgid", os.killpg)):
+                try:
+                    kill(int(r[key]), signal.SIGKILL)
+                except (OSError, KeyError, TypeError, ValueError):
+                    pass
+
     def audit(self, verdict):
         """Stub the audit session; returns the prompts it was given."""
         seen = []
@@ -224,15 +233,6 @@ class TestPairRun(PairCase):
         self.addCleanup(self.reap)
         self.run_cmd("pair", "start")
 
-    def reap(self):
-        ps = loop.load(self.tmp / "pair-state.json", {}) or {}
-        for r in ps.get("runs") or []:
-            for key, kill in (("sup", os.kill), ("pgid", os.killpg)):
-                try:
-                    kill(int(r[key]), signal.SIGKILL)
-                except (OSError, KeyError, TypeError, ValueError):
-                    pass
-
     def script(self, body):
         (self.tmp / "scripts").mkdir(exist_ok=True)
         (self.tmp / "scripts" / "sweep.sh").write_text(body)
@@ -341,6 +341,184 @@ class TestPairRun(PairCase):
         self.assertIsNone(self.the_run()["rc"])
         self.audit({"verdict": "PASS"})
         self.run_cmd("pair", "end")                   # nothing holds it
+
+
+SCORER = """import json, sys, time
+from pathlib import Path
+if Path("slow").exists():
+    time.sleep(60)
+print(json.dumps({"acc": float((Path(sys.argv[1]) / "acc.txt").read_text())}))
+"""
+WAY = """import sys, time
+from pathlib import Path
+acc, out = sys.argv[1], Path(sys.argv[2])
+time.sleep(float(sys.argv[3]) if len(sys.argv) > 3 else 0)
+(out / "acc.txt").write_text(str(float(acc)))
+"""
+TRY = ("python3", "scripts/way.py")
+
+
+class TestExplore(PairCase):
+    """preview.15 (journal/retro-20261217-twaiocrv2.md, problem 4): the
+    user gives a question and hours; the session tries, the driver
+    launches, scores and books each, one audit at the end."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(self.reap)
+        (self.tmp / "scripts").mkdir()
+        (self.tmp / "scripts" / "score.py").write_text(SCORER)
+        (self.tmp / "scripts" / "way.py").write_text(WAY)
+        (self.tmp / ".gitignore").write_text("logs/\nwork/\n__pycache__/\n")
+        self.set_ruler()
+
+    def set_ruler(self):
+        (self.tmp / ".claude" / "cdd.json").write_text(json.dumps(
+            {"ruler": {"command": "python3 scripts/score.py {out}",
+                       "main": "acc", "noise": 0.02}}))
+        loop.sh("git add -A && git commit -qm ruler")
+
+    def explore(self, hours="--hours=2"):
+        return self.run_cmd("pair", "start", "--explore",
+                            "how far does a prompt get?", hours)
+
+    def try_(self, what, acc, *more, mark=None):
+        self.run_cmd("pair", "run", "--try", what,
+                     *([f"--as={mark}"] if mark else []), "--", *TRY,
+                     str(acc), "{out}", *more)
+        return self.run_cmd("pair", "wait", "--min=1")
+
+    def rows(self):
+        return loop.ruler.rows(self.tmp)
+
+    def test_it_needs_a_question_hours_and_a_ruler(self):
+        head = loop.sh("git rev-parse HEAD").stdout
+        for args in (("--explore", "--hours=2"), ("--explore", "q"),
+                     ("--explore", "q", "--hours=0")):
+            self.assertIn("usage: loop.py pair start --explore",
+                          self.dies(self.run_cmd, "pair", "start", *args))
+        (self.tmp / ".claude" / "cdd.json").write_text("{}")
+        self.assertIn("there is none: `loop.py ruler set", self.dies(
+            self.run_cmd, "pair", "start", "--explore", "q", "--hours=2"))
+        self.assertFalse((self.tmp / "pair-state.json").exists())
+        self.assertNotIn("scoreboard", loop.sh("git log --format=%s").stdout)
+
+    def test_every_trial_is_launched_scored_and_booked(self):
+        out = self.explore()
+        self.assertIn("2.0 of 2 h left for: how far does a prompt get?", out)
+        self.assertIn("no simplest scored yet", out)
+        self.assertIn("no score of the simplest way", self.dies(
+            self.run_cmd, "pair", "run", "--try", "x", "--", *TRY, "0.3",
+            "{out}"))
+        out = self.try_("one call, no prompt", 0.24, mark="simplest")
+        self.assertIn("#1 acc 0.24 -- first (simplest): one call", out)
+        self.assertIn("2.0 of 2 h left", out)
+        self.assertIn("-- better: two examples",
+                      self.try_("two examples", 0.65))
+        self.assertIn("-- same: three examples",
+                      self.try_("three examples", 0.66))
+        with self.assertRaises(SystemExit):
+            self.try_("a broken one", "not-a-number")
+        r = self.rows()
+        self.assertEqual([x["verdict"] for x in r],
+                         ["first", "better", "same", "failed"])
+        self.assertEqual([x["n"] for x in r], [1, 2, 3, 4])
+        self.assertEqual((r[1]["out"], r[1]["command"], r[1]["by"]),
+                         ("trials/2", "python3 scripts/way.py 0.65 trials/2",
+                          "trial"))
+        self.assertIn("FAILED, exit code 1", r[3]["why"])
+        # its scoreboard is not the session's uncommitted work
+        self.assertEqual(loop.pair_dirty(), [])
+        self.assertIn("an exploration is open", self.dies(
+            self.run_cmd, "ruler", "set", "--main=acc", "--noise=0", "--",
+            "cat {out}"))
+        seen = self.audit({"verdict": "PASS", "summary": "numbers hold",
+                           "findings": ["fact: the model reads the examples"]})
+        out = self.run_cmd("pair", "end", "two examples it is")
+        self.assertIn("a short goal confirms it on data no trial", out)
+        prompt = seen[0][1]                 # no commit, and audited
+        for want in ("on the question: how far does a prompt get?",
+                     "#2 acc 0.65 -- better: two examples",
+                     "`python3 scripts/score.py trials/3` still gives the "
+                     "best its 0.66", "trials/1` still gives the simplest",
+                     "are what they were at the start"):
+            self.assertIn(want, prompt)
+        f = loop.findings_read()
+        known = " ".join(t for _, t in f["known"])
+        self.assertIn("how far does a prompt get? -> acc 0.66 (#3: three "
+                      "examples); simplest way 0.24 (#1: one call, no "
+                      "prompt)", known)
+        self.assertIn("the model reads the examples", known)
+        self.assertEqual(f["ruled_out"], [])      # #3 is the best row now
+        text = next((self.tmp / "journal").glob("*-pair.md")).read_text()
+        self.assertIn("## Trials (launched, scored and booked", text)
+        self.assertIn("#4 acc no score -- failed: a broken one", text)
+        self.assertEqual(loop.sh("git status --porcelain").stdout.strip(), "")
+        self.assertIn('"what": "two examples"', loop.sh(
+            "git show HEAD:journal/scores.jsonl").stdout)
+
+    def test_what_did_not_win_is_ruled_out(self):
+        self.explore()
+        self.try_("one call", 0.5, mark="simplest")
+        self.try_("bigger pages", 0.3)
+        self.try_("two passes", 0.51)
+        self.audit({"verdict": "PASS"})
+        self.run_cmd("pair", "end", "nothing beat it", "--no-audit")
+        f = loop.findings_read()
+        self.assertIn("bigger pages 0.3 (#2)", f["ruled_out"][0][1])
+        self.assertNotIn("two passes", f["ruled_out"][0][1])   # best, in noise
+        self.assertIn("-> acc 0.51 (#3: two passes)", f["known"][0][1])
+
+    def test_a_trial_is_a_command_at_a_commit(self):
+        self.explore()
+        self.try_("one call", 0.2, mark="simplest")
+        (self.tmp / "work").mkdir()
+        (self.tmp / "work" / "way.py").write_text(WAY)
+        for cmd, want in (
+                (("python3", "work/way.py", "1", "{out}"),
+                 "git does not keep work/way.py"),
+                (("python3", "scripts/way.py", "1", "trials/x"),
+                 "a fresh directory in place of {out}")):
+            self.assertIn(want, self.dies(self.run_cmd, "pair", "run",
+                                          "--try", "x", "--", *cmd))
+        self.assertIn("usage: loop.py pair run --try", self.dies(
+            self.run_cmd, "pair", "run", "--try", "--", *TRY, "1", "{out}"))
+        # what it runs was edited under it
+        self.run_cmd("pair", "run", "--try", "slow", "--", *TRY, "0.3",
+                     "{out}", "1.5")
+        (self.tmp / "scripts" / "way.py").write_text(WAY + "# edited\n")
+        self.assertIn("!! changed in the tree while it ran: scripts/way.py",
+                      self.run_cmd("pair", "wait", "--min=1"))
+        self.assertEqual(self.rows()[-1]["changed"], ["scripts/way.py"])
+
+    def test_the_hours_are_the_users(self):
+        self.explore()
+        ps = json.loads((self.tmp / "pair-state.json").read_text())
+        ps["explore"]["until"] = loop.time.time() - 1
+        (self.tmp / "pair-state.json").write_text(json.dumps(ps))
+        self.assertIn("the 2 h the user gave are spent", self.dies(
+            self.run_cmd, "pair", "run", "--try", "x", "--as=simplest", "--",
+            *TRY, "1", "{out}"))
+        self.assertIn("3.0 of 5 h left", self.explore("--hours=3"))
+        self.assertIn("first (simplest)",
+                      self.try_("one call", 0.2, mark="simplest"))
+
+    def test_a_kill_reaches_the_ruler_too(self):
+        (self.tmp / "slow").write_text("")
+        loop.sh("git add -A && git commit -qm slow")
+        self.explore()
+        self.run_cmd("pair", "run", "--try", "x", "--as=simplest", "--", *TRY,
+                     "1", "{out}")
+        for _ in range(100):                # it has run and is being scored
+            if (self.tmp / "trials" / "1" / "acc.txt").exists():
+                break
+            loop.time.sleep(0.1)
+        loop.time.sleep(1.5)
+        self.assertIn("STILL RUNNING",
+                      self.run_cmd("pair", "wait", "--min=0"))
+        self.assertIn("killed while it was scored",
+                      self.run_cmd("pair", "kill"))
+        self.assertEqual(self.rows(), [])
 
 
 class TestPairRecord(PairCase):

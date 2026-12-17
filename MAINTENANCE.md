@@ -73,7 +73,13 @@ direct framework edit), the agent acts as the **Framework Maintainer**:
 - Core Principles still bind: the smallest change that addresses the
   logged feedback, surgical edits, assumptions stated first.
 - Every change must trace to a journal entry, an inbox item, or an
-  explicit user request — cite it in the commit message.
+  explicit user request — cite it in the commit message. The user's
+  commands are five (`[init]`, `[discuss]`, `[pair]`, `[loop]`,
+  `[retro]`); a sixth must be demanded by a retro, not anticipated.
+- **Replay a hook change over real commands before it ships**
+  (8.4.0-preview.15): the tool inputs in a project's
+  `journal/traces/*.jsonl`, through the old and the new hook, and read
+  every verdict that changed. Inputs only, never a tool's output.
 - **Rules state the rule; the register keeps the why** (8.1.21). A
   rule file or agent file carries the imperative, what the driver does
   about it, and at most a pointer. No version tags, no dates, no
@@ -95,9 +101,8 @@ direct framework edit), the agent acts as the **Framework Maintainer**:
   them). Each rule file ≤ 1,200 words, except `loop-protocol.md` ≤ 2,000 and
   `task-ticket-format.md` ≤ 1,550 (raised from 1,500 in 8.2.1 for the
   one-Trial-per-decision rule); `CLAUDE.md` ≤ 1,200; each agent file
-  ≤ 1,000 except `cdd-evaluator.md` ≤ 1,850 (1,800 until 8.2.6, which
-  added the carry ids and the backlog; 1,700 until 8.1.21, which added
-  four Mode 1/2 checks; 8.4.0-preview added Modes 4–6 within it);
+  ≤ 1,000 except `cdd-evaluator.md` ≤ 2,000 (1,850 until
+  8.4.0-preview.7, which added Mode 7);
   `skills/mode-loop/SKILL.md`
   ≤ 3,500, every other `skills/*/SKILL.md` ≤ 2,000. A rule that needs more
   words than the cap allows is two rules, or one rule and a register

@@ -2,7 +2,7 @@
 name: mode-loop
 description: The Goal Setter + loop launcher. Verifies the loop machinery is installed, opens with what Findings.md learned since the last sign-off, writes the user's goal with them into Goal.md (what counts as reached and as impossible, budgets, models, the human-effort budget), and hands off to the driver, which chains experiments until the goal is reached or shown impossible. Its second part is the experiment-contract rules the Strategist follows. The only "do" command.
 author: framework
-version: 8.4.0-preview.1
+version: 8.4.0-preview.15
 ---
 
 # Mode: Loop — `[loop] <goal>`
@@ -50,6 +50,8 @@ degraded loop produces a false record of how the work was done.
    A signed-off goal's `Findings.md` lives on its `loop/<goal>` branch:
    if `git branch --no-merged` lists it, merge it first, or this
    discussion starts from stale ground (`start` refuses until then).
+   If that goal built the ruler, set it with them now: `loop.py ruler
+   set`, then `ruler score --as=simplest`.
    **A goal in phase `redirected`** waits for the user the same way:
    read the Strategist's question and its evidence with them, change
    `Goal.md` in the worktree together, `review-goal`, then `start`.
@@ -58,8 +60,9 @@ degraded loop produces a false record of how the work was done.
    Open. This is where the next goal starts from; a Ruled out entry is
    money already spent.
 3. **Show the pages.** `python3 .claude/driver/loop.py view`, then
-   `views/status.html` (the design and what of it is built) and
-   `views/example.html` (one input end to end) with the user.
+   `views/status.html` (the project's number first, then the design and
+   what of it is built) and `views/example.html` (one input end to end)
+   with the user.
 
 ### 2. Check the goal against the direction
 
@@ -71,10 +74,8 @@ the user changes the direction in `[discuss]` first. Do not edit
 ### 3. Write the goal with the user
 
 A goal is what the user wants reached toward the direction — "raise
-PinchBench by 0.02", "verify this paper's claim on Gemma-4-e2b-it",
-"convert these 100 PDFs to structured markdown as accurately as
-possible, I will check 3". You write it WITH them; the experiments that
-get there are the Strategist's, later.
+PinchBench by 0.02", "verify this paper's claim on Gemma-4-e2b-it". You
+write it WITH them; the experiments are the Strategist's, later.
 
 **HOW is not a goal.** What the user has decided about how the system
 works — which models, which rule, what a screen shows — is a `decided`
@@ -86,24 +87,33 @@ freeze, a rehearsal) as a choice with its cost, not as a default.
 
 Ask, until each is answered:
 
+- **Which number it moves** (`moves`; the driver checks the answer): a
+  number the ruler prints (`loop.py ruler`), from where the scoreboard
+  reads now; or the thing `Concept.md` names that it delivers. **No
+  ruler yet → the first goal builds it and nothing else**: a script that
+  scores one output directory, the references it reads, proof that a
+  damaged output scores lower, how far two scores of the same thing lie
+  apart, and the number of the simplest way — one call to the best
+  model, untuned. Part of the references stays out of it, for the goal
+  that confirms a winner. A goal that moves nothing needs the user's own
+  sentence (`none`): ask for it, never write it. "Which way wins?" is
+  not a goal: `[pair]` explores it in hours.
 - **What counts as reached.** A number → a `reached` criterion
   (`metric op value @ source`) the driver checks after every
   experiment; its `source` is a path the experiments will write (e.g.
   `results/best.json`). Not a number ("a conclusive answer, either
   way"; "every PDF converted and my samples pass") → say it in words
   for the Evaluator; the Strategist declares it and an Evaluator must
-  confirm. A verification goal is reached by a clear NO as much as by
-  a YES.
+  confirm. A clear NO reaches a verification goal as a YES does.
 - **What counts as impossible.** What evidence would show the goal
   cannot be reached — and the budget past which it stops anyway.
 - **Budgets for the whole goal**: `max_usd` and `max_experiments`
   (required), `max_gpu_hours`, `max_wall_hours`,
   `max_network_wait_min` (default 120). Each experiment is clamped to
   what the goal has left. Propose; the user confirms.
-- **A time or a cost you quote is measured, or you say it is not.** It
-  decides which path the user takes. Read it off this project's
-  `journal/` records and name the record; with none, say "not measured
-  here" and give no figure of your own. When the user already knows
+- **A time or a cost you quote is measured, or you say it is not.**
+  Read it off this project's `journal/` records and name the record;
+  with none, say "not measured here". When the user already knows
   the steps — measurements, changes they have decided — propose
   queueing them before `start` (`next --run`, `next --change`, below):
   no Strategist session and no contract review stands in front of
@@ -207,9 +217,10 @@ inspect at the end.]
 ```json
 {
   "goal": "raise PinchBench by 0.02",
+  "moves": {"metric": "pinchbench", "from": 0.412},
   "budgets": {"max_usd": 400, "max_experiments": 10,
               "max_gpu_hours": 60, "max_network_wait_min": 120},
-  "reached": [{"metric": "delta", "op": ">=", "value": 0.02,
+  "reached": [{"metric": "pinchbench", "op": ">=", "value": 0.432,
                "source": "results/best.json"}],
   "human_effort": "inspect 3 transcripts the audit picks",
   "human_display": ["the transcript beside the task it answers"],
@@ -224,10 +235,11 @@ inspect at the end.]
 
 The prose is the source of truth; the Contract block mirrors it. Read
 the contract back by the JSON's semantics and end with: *"The goal is
-reached when `delta` in `results/best.json` is `>= 0.02`, or when the
-Strategist declares it and an Evaluator confirms; it stops, NOT
-reached (which is not "impossible"), at $400 or 10 experiments. At the end I will ask you to
-inspect 3 transcripts. **Nothing else decides it.** Correct?"*
+reached when `pinchbench` in `results/best.json` is `>= 0.432` (0.412
+now), or when the Strategist declares it and an Evaluator confirms; it
+stops, NOT reached (which is not "impossible"), at $400 or 10
+experiments. At the end I will ask you to inspect 3 transcripts.
+**Nothing else decides it.** Correct?"*
 
 **Then review it, with the user still here**: `python3
 .claude/driver/loop.py review-goal`. An Evaluator blocks only on seven
@@ -396,8 +408,8 @@ DO:
 - Refuse to run if the machinery, `Concept.md` or `Findings.md` is
   missing (step 0). Never degrade to a manual relay.
 - Open with the pending sign-off and the new Findings (step 1).
-- Write the goal WITH the user: reached, impossible, budgets, human
-  effort, constraints, models — and read it back by the JSON.
+- Write the goal WITH the user: what it moves, reached, impossible,
+  budgets, human effort, constraints, models — read back by the JSON.
 - Run `loop.py start` yourself after confirmation.
 
 DO NOT:

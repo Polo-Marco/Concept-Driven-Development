@@ -9,8 +9,8 @@ Think Before Coding), which are equally always-on.
 
 **Git history is the changelog.** There is no `CHANGELOG.md`. Any
 session may read history (`git log --oneline`, `git log -p <file>`,
-`git diff <planner-commit>..HEAD`). Because history replaces a curated
-changelog, commit messages MUST be detailed.
+`git diff <planner-commit>..HEAD`), so commit messages MUST be
+detailed.
 
 ### Commit Conventions
 - Semantic prefixes: `plan:`, `feat:`, `fix:`, `refactor:`, `migrate:`,
@@ -66,13 +66,9 @@ code MUST emit **structured stage logs**:
   not `print`. INFO for stage boundaries, ERROR on failure.
 - Never log secrets or full sensitive payloads (see §2).
 
-Scope guard: this is **logging only** — no checkpointing, no result
-caching, no bespoke log framework — and only for pipelines the Planner
-explicitly flags.
-
-**Run Logging is separate.** Capturing the stdout/stderr of executed
-commands to `logs/latest.log` is governed by
-`.claude/rules/run-logging.md` and applies to every run.
+Logging only — no checkpointing, caching or log framework. **Run
+Logging is separate** (`.claude/rules/run-logging.md`): it captures
+every run's output in `logs/latest.log`.
 
 ## 4. Test-Driven Development
 
@@ -92,9 +88,10 @@ commands to `logs/latest.log` is governed by
 | File | Lifecycle | Purpose |
 |---|---|---|
 | `Concept.md` | Persistent; the user's, changed in `[init]`/`[discuss]` | The direction: vague and aspirational on purpose. No status, no experiments |
-| `Findings.md` | Persistent; the driver writes it at each close-out | What the project knows now: Known / Ruled out / Open / History |
+| `Findings.md` | Persistent; the driver writes it at each close-out | What the project knows now: Known / Ruled out / Open / History; a long entry is whole in `journal/findings/` |
 | `Design.md` | Persistent; the user's, changed in `[init]`/`[discuss]` | The decided design, one page: a row per component (`open` / `decided` / `deferred`) |
 | `journal/design.json` | Persistent; driver-written | Which `decided` rows a close-out showed built |
+| `journal/scores.jsonl` | Persistent; driver-written | Every score the ruler gave; `trials/<n>/` (gitignored) is what a trial wrote |
 | `views/` | Rebuilt at each close-out, gitignored | The user's pages: `status.html` (driver), `example.html` (`scripts/example.sh`) |
 | `Architecture.md` | Persistent; the current SHARED system, rewritten not appended | System design source of truth. A component enters when a second experiment reuses it |
 | `README.md` | Persistent, evolving | User-facing: install, run, test, use the shared system |

@@ -1,4 +1,4 @@
-# Concept-Driven Development (CDD) 8.4.0-preview.14
+# Concept-Driven Development (CDD) 8.4.0-preview.15
 
 A session-based AI development pipeline that runs itself. You set a
 **direction**, agree a **goal** toward it, and a deterministic driver
@@ -8,7 +8,7 @@ shown impossible. Then it hands you one page to judge. Every line of
 code traces back to a **Concept**; everything learned on the way is in
 **Findings**. Git is the checkpoint system and the changelog.
 
-> **Preview.** 8.4.0-preview.14 changes how a project is driven (a goal
+> **Preview.** 8.4.0-preview.15 changes how a project is driven (a goal
 > runs as a chain of experiments with no human gate between). It lives
 > on the `cdd-8.4-preview` branch; deployments stay on 8.3.x until it
 > is promoted.
@@ -35,7 +35,7 @@ no session can move its own goalposts.
 |---|---|---|
 | `[init]` | The Opener | Once per project: the direction (`Concept.md`), the setup, an empty `Findings.md` — or the migration of an existing project's core documents. |
 | `[discuss]` | The Thinking Partner | Think. Change the direction with you; no code. |
-| `[pair]` | The Pair | Change or measure it with you, now. You say what you want; one session records the decision in `Design.md`, changes the tree and shows you the pages; a long run goes through the driver (`pair run`); the driver audits what the session committed. |
+| `[pair]` | The Pair | Change or measure it with you, now. You say what you want; one session records the decision in `Design.md`, changes the tree and shows you the pages; a long run goes through the driver (`pair run`); the driver audits what the session committed. Give it a question and hours and it explores: one trial after another, each launched, scored and booked by the driver. |
 | `[loop] <goal>` | The Goal Setter | Do. A goal written with you → experiments until reached or impossible → you sign off. |
 | `[retro]` | The Coach | Improve. Review journals; tune the framework and your habits. |
 
@@ -55,12 +55,55 @@ no session can move its own goalposts.
 Two pages in `views/`, rebuilt at every experiment's close-out and by
 `python3 .claude/driver/loop.py view`:
 
-- **`views/status.html`** — where the goal stands, your design and
-  which rows are built, the experiments, what Findings holds.
+- **`views/status.html`** — how good the output is now beside the
+  simplest way to make it, where the goal stands, your design and which
+  rows are built, the experiments, what Findings holds.
 - **`views/example.html`** — one real input going through the system
   end to end, written by the project's own `scripts/example.sh`: what
   each stage did, where sources disagree, what reaches you. A user
   interface is shown as its user would see it, a screenshot per step.
+
+## The Ruler Comes First
+
+Until a command scores an output, nobody can say which way is better —
+you only learn that the work was done. So a project's first goal builds
+its **ruler** and nothing else, and puts the simplest way's number on it
+(the whole input to the best model, untuned). Every later number is read
+beside that one.
+
+```bash
+python3 .claude/driver/loop.py ruler set --main=label_acc --noise=0.01 \
+    -- python3 scripts/score.py {out}
+python3 .claude/driver/loop.py ruler score --as=simplest "one call, no prompt" out/simple
+python3 .claude/driver/loop.py ruler          # every score, and what it meant
+```
+
+The command gets one output directory in place of `{out}` and prints a
+JSON object of numbers. `--main` is the one that decides, `--noise` how
+far two scores of the same thing lie apart. Change the script or its
+references and older scores no longer compare. The rows are the
+driver's, in `journal/scores.jsonl`.
+
+A **goal says which number it moves** (`"moves"` in its Contract): a
+number the ruler prints, from where it reads now; the thing `Concept.md`
+names that it delivers; the ruler itself; or one sentence of yours for
+why it moves nothing. The driver checks the answer before it buys a
+review, and the final evaluation opens with it.
+
+**"Which way wins?" is not a goal.** As one, every idea pays for a plan,
+tickets and audits. Give a pair session the question and the hours:
+
+```
+You:     [pair] explore: does a second look at each page help? 4 hours,
+         Qwen and Opus, at most $20
+Agent:   [pair start --explore … --hours=4; runs the simplest way, then
+          one difference at a time: pair run --try "…" -- … {out}]
+         "#7 two looks: 0.655, same as #5 (noise 0.01). Next: the
+          second look sees the first one's answer."
+```
+
+It ends with one audit that scores the best and the simplest again.
+What won is a lead; a short goal confirms it on data no trial saw.
 
 ## How a Goal Runs
 
@@ -156,6 +199,7 @@ hook and say which one holds nothing.
   "timezone": "Europe/Berlin",
   "language": "Traditional Chinese (Taiwan)",
   "forbid_read": ["data", "private"],
+  "ruler": {"command": "python3 scripts/score.py {out}", "main": "label_acc", "better": "higher", "noise": 0.01},
   "models": {"evaluator": "claude-opus-5-5", "evaluator_audit": "claude-sonnet-5-5"},
   "effort": {"generator": "medium"},
   "budgets": {"max_wall_hours": 24, "max_iterations": 20}
@@ -216,9 +260,10 @@ You:     [read the page, inspect the 2 transcripts it chose]
 
 Driver commands: `review-goal` (`--accept G<n> "<why>"`), `start`,
 `stop`, `status`, `check`,
-`findings`, `view`, `next [--change | --run] "<what>"`, `end-experiment
-"<why>"`, `pair start` / `pair run -- <command>` / `pair wait` /
-`pair kill` / `pair end`, `pause-after "<ticket>"`,
+`findings`, `view`, `ruler` (`set`, `score`), `next [--change | --run]
+"<what>"`, `end-experiment "<why>"`, `pair start [--explore]` / `pair
+run [--try "<what>"] -- <command>` / `pair wait` / `pair kill` / `pair
+end`, `pause-after "<ticket>"`,
 `note "<text>"`, `signoff`, and
 `approve` / `reject "<why>"` for a goal that asked for a human gate on
 its first plan (`"human_gate": "first-plan"` — for constraints no
@@ -233,6 +278,8 @@ notifications: `experiment_done`, `goal_finished`, `machine_stopped`
 and `goal_redirect` (the Strategist found the direction wrong, an
 Evaluator agreed: change `Goal.md`, `review-goal`, `start`) are the ones
 you read; `start` refuses without it unless you pass `--no-push`.
+**Upgrading from an earlier 8.4 preview:** a goal already running goes
+on as it was; the next one needs `moves`.
 
 ## File Structure
 
@@ -242,7 +289,7 @@ your-project/
 ├── .claude/
 │   ├── settings.json         ← PreToolUse (authority) + SessionEnd (trace) hooks
 │   ├── agents/cdd-*.md       ← Strategist / Planner / Generator / Evaluator
-│   ├── driver/loop.py        ← The deterministic driver (+ tests/, test_loop.py runs them)
+│   ├── driver/loop.py        ← The deterministic driver (ruler.py, views.py; tests/, run by test_loop.py)
 │   ├── hooks/                ← enforce_authority.py, archive_transcript.py
 │   └── rules/                ← loop-protocol, principles, governance,
 │                                phase-authority, task-ticket-format, …
@@ -261,7 +308,7 @@ The framework repo is itself a CDD project: retros and feedback from
 real projects go into `journal/`, `[retro] all` surfaces patterns, and a
 Maintainer session applies accepted recommendations, bumps the version
 and tags a release. Deployed projects upgrade by diffing tags
-(`git diff v8.3.3..v8.4.0-preview.14 -- CLAUDE.md .claude/ skills/`) and
+(`git diff v8.3.3..v8.4.0-preview.15 -- CLAUDE.md .claude/ skills/`) and
 re-copying — never by patching template files in place. Git history is
 the changelog. Playbook: [`MAINTENANCE.md`](MAINTENANCE.md).
 

@@ -1,7 +1,7 @@
 ---
 name: mode-pair
-description: The Pair persona. The user is present, or coming back every little while, and wants the system changed or measured with them, now. One session decides with the user, records the decision in Design.md, changes code and tests, re-runs the example and shows the pages. A long run is launched through the driver (pair run), never from the session's own shell. The driver opens and closes the session and audits what it committed.
-version: 8.4.0-preview.14
+description: The Pair persona. The user is present, or coming back every little while, and wants the system changed, measured or explored with them, now. One session decides with the user, records the decision in Design.md, changes code and tests, re-runs the example and shows the pages. Given a question and hours it explores, trying one thing after another while the driver scores each. A long run is launched through the driver (pair run), never from the session's own shell. The driver opens and closes the session and audits what it committed.
+version: 8.4.0-preview.15
 ---
 
 # Mode: Pair — `[pair] [what the user wants]`
@@ -68,8 +68,8 @@ For each thing the user wants:
    `pair: <the decision>`. One decision, one commit. Never push.
 
 Keep going while the user is deciding. When they stop answering, stop:
-finish the change in hand, commit it, and wait. Nothing in a pair
-session runs ahead of the user.
+finish the change in hand, commit it, and wait. Nothing but an
+exploration runs ahead of the user.
 
 ## Step 3 — a long run
 
@@ -102,7 +102,7 @@ python3 .claude/driver/loop.py pair kill
 
 What does not belong here at all:
 
-- **A question the user will not wait for.** Record it — `python3
+- **A question the user gives no hours.** Record it — `python3
   .claude/driver/loop.py findings add open "<the question>"` — and a
   `[loop]` answers it; inside a goal, `loop.py next --run "<what>"`.
 - **What counts as reached.** `Goal.md` is frozen while its goal runs;
@@ -111,6 +111,42 @@ What does not belong here at all:
 A fact for `Findings.md` goes in with its evidence through `loop.py
 findings add known "<fact, with the file and number>"`; never by
 editing the file.
+
+## Exploring — the user gives a question and hours
+
+"How far does X get?", "which way wins?": as a goal, every idea would
+pay for a plan, tickets and audits. Agree on four things and say them
+back: the **question**; the **hours**; the **list** of what you may try
+(models, data, what they cost); the project's **ruler** (`loop.py
+ruler` — none yet, set one with them first). Then:
+
+```bash
+python3 .claude/driver/loop.py pair start --explore "<question>" --hours=N
+python3 .claude/driver/loop.py pair run --try "<what is different>" \
+    [--as=simplest] -- <command with {out}>
+python3 .claude/driver/loop.py pair wait
+```
+
+The driver puts a fresh `trials/<n>/` in place of `{out}`, scores it
+with the ruler when the command ends, and books the row in
+`journal/scores.jsonl`: better, same or worse than the best, past the
+noise. You neither score nor write rows.
+
+- **The simplest way first** (`--as=simplest`): one call to the best
+  model, untuned. Nothing else runs until it has a number.
+- **One difference per trial**, named in `--try`. Commit its script
+  first; do not edit what a running trial loads.
+- **Go on by yourself inside the list.** After each trial tell them in
+  one line what it was, its number and what you try next; then start
+  it. Open the outputs, not only the score, before you choose.
+- **Stop and ask** when the hours or the list are spent, when three
+  trials in a row gain nothing, or when the next idea is not on it.
+- What wins is a **lead**: a short `[loop]` goal confirms it once, on
+  data no trial was scored on. Never score a trial there. It enters
+  `Design.md` as `decided` when the user says so.
+
+`pair end` files the best beside the simplest way, and what did not
+win; its audit scores both again.
 
 ## Step 4 — close the session
 

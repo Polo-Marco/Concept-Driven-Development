@@ -63,13 +63,41 @@ def pill(kind: str, label: str) -> str:
     return f'<span class="pill {kind}">{e(label)}</span>'
 
 
+VERDICT_PILL = {"better": "ok", "worse": "bad", "failed": "bad"}
+
+
+def number_html(r: dict) -> str:
+    """The first thing on the page (preview.15): what the goal moves and
+    how good the output is, beside the simplest way."""
+    out = ["<section><h2>The number</h2>"]
+    if r.get("moves"):
+        out.append(f'<p class="you">{e(r["moves"])}</p>')
+    if not r.get("set"):
+        return "".join(out) + f'<p class="wait">{e(r["line"])}</p></section>'
+    out.append('<div class="facts">' + "".join(
+        f'<div><b>{v:.4g}</b><span class="mut">{e(k)}: {e(what[:80])}'
+        f"</span></div>" for k, v, what in r["marks"])
+        + f'</div><p class="mut">{e(r["line"].split(": ")[0])}</p>')
+    out.append(table(["#", "What was tried", r["main"], ""], [
+        [e(x.get("n")), e(x.get("what")) + (
+            f' <span class="mut">{e(x["why"])}</span>' if x.get("why")
+            else ""),
+         f'{x["value"]:.4g}' if isinstance(x.get("value"), (int, float))
+         else "–",
+         pill(VERDICT_PILL.get(x.get("verdict"), "off"),
+              x.get("mark") or x.get("verdict", ""))] for x in r["rows"]]))
+    return "".join(out) + "</section>"
+
+
 def status_html(d: dict) -> str:
-    """One page: where the goal stands, the design and what of it is
-    built, the example, the experiments, what Findings holds."""
+    """One page: the number, where the goal stands, the design and what
+    of it is built, the example, the experiments, what Findings holds."""
     goal = d.get("goal") or {}
     out = [f"<h1>{e(d.get('title') or 'Status')}</h1>",
            f'<p class="mut">{e(d.get("framework", ""))} · written '
            f'{e(d.get("generated", ""))} by the driver; do not edit.</p>']
+    if d.get("ruler"):
+        out.append(number_html(d["ruler"]))
     if goal:
         out.append(
             '<section><h2>Where the goal stands</h2><div class="facts">'
