@@ -8927,7 +8927,8 @@ def explore_prompt(ps: dict, trials: list) -> str:
         + ("; and " if again else "") + "read what the best trial runs: "
         "nothing that makes its output reads a reference answer or the "
         "ruler's files. A number that does not come back, or a leak, is a "
-        "`defect:`.\n")
+        "`defect:`. The driver files the best beside the simplest way, and "
+        "what did not win, itself: no `fact:` repeats them.\n")
 
 
 def explore_findings(f: dict, ps: dict, trials: list, record: str) -> list:

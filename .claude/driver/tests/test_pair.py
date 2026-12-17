@@ -441,7 +441,8 @@ class TestExplore(PairCase):
                      "#2 acc 0.65 -- better: two examples",
                      "`python3 scripts/score.py trials/3` still gives the "
                      "best its 0.66", "trials/1` still gives the simplest",
-                     "are what they were at the start"):
+                     "are what they were at the start",
+                     "no `fact:` repeats them"):
             self.assertIn(want, prompt)
         f = loop.findings_read()
         known = " ".join(t for _, t in f["known"])
@@ -456,6 +457,9 @@ class TestExplore(PairCase):
         self.assertEqual(loop.sh("git status --porcelain").stdout.strip(), "")
         self.assertIn('"what": "two examples"', loop.sh(
             "git show HEAD:journal/scores.jsonl").stdout)
+        # the page says what a trial's number is, and is not
+        self.assertIn("a goal on data no trial saw confirms it",
+                      (self.tmp / "views" / "status.html").read_text())
 
     def test_what_did_not_win_is_ruled_out(self):
         self.explore()

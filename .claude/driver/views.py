@@ -77,7 +77,11 @@ def number_html(r: dict) -> str:
     out.append('<div class="facts">' + "".join(
         f'<div><b>{v:.4g}</b><span class="mut">{e(k)}: {e(what[:80])}'
         f"</span></div>" for k, v, what in r["marks"])
-        + f'</div><p class="mut">{e(r["line"].split(": ")[0])}</p>')
+        + f'</div><p class="mut">{e(r["line"].split(": ")[0])}'
+        + (". A trial is scored on the ruler's own data, which it was "
+           "chosen on: a goal on data no trial saw confirms it."
+           if any(x.get("by") == "trial" for x in r["rows"]) else "")
+        + "</p>")
     out.append(table(["#", "What was tried", r["main"], ""], [
         [e(x.get("n")), e(x.get("what")) + (
             f' <span class="mut">{e(x["why"])}</span>' if x.get("why")

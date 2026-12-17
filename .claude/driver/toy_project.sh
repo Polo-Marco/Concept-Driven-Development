@@ -145,6 +145,7 @@ probe: `python3 -V` -> Python 3.12 or later on this host.
 ```json
 {
   "goal": "wordfreq CLI with tests, end to end",
+  "moves": {"deliverable": "command-line tool that counts word frequencies"},
   "budgets": {"max_usd": 20, "max_experiments": 3, "max_wall_hours": 3},
   "reached": [
     {"metric": "tests_passed", "op": ">=", "value": 3,

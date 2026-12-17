@@ -304,6 +304,7 @@ probe: `python3 -V` -> Python 3.12 or later on this host.
 ```json
 {
   "goal": "verify the toybench claim: final_loss <= 0.05 at some lr",
+  "moves": {"none": "it checks a claim about a shipped harness; nothing of ours gets better"},
   "budgets": {"max_usd": 12, "max_experiments": 3, "max_wall_hours": 4, "max_iterations": 12},
   "human_effort": "read the final evaluation and the one trial log the audit picks, about two minutes",
   "human_display": ["the config's lr", "the step count", "final_loss"],
