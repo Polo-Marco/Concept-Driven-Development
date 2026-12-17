@@ -52,11 +52,10 @@ outage): the driver alerts and stops; `start` resumes.
    - The user's `forbid_read` (a path no tool reads or lists and no
      command names; a program may run on it, and the whole project may
      be copied into `/tmp`), `forbid_write` (a path nobody writes) and
-     `forbid_text` (any call containing the string; the audit's own
-     record may quote it) (`Goal.md`, or the project's
-     `.claude/cdd.json`) are denied to every session, the user's own
-     included. A git
-     reader reads what its pathspecs do not exclude (`:!<path>`). Read
+     `forbid_text` (any call containing the string; a contract, plan or
+     audit may name it) (`Goal.md`, or the project's
+     `.claude/cdd.json`) bind every session, the user's own included. A
+     git reader reads what its pathspecs do not exclude (`:!<path>`). Read
      and Grep reach the hook only if `.claude/settings.json`'s matcher
      names them (`machinery()` checks).
    - Denials go to `logs/denials.log` and surface as `hook_denials`.
@@ -130,7 +129,7 @@ no tracked file.
   rest is carried. A deterministic refusal costs no round. After round
   two an open K3 (irreversible or forbidden spend) ends the
   experiment; any other blocker rides as carry.
-- **A retry carries WHY**: the last rejecting verdict.
+- **A retry carries** the last rejecting verdict.
 - **Output gate**: before any audit, every **Output:** path exists, a
   ticket with a Run Command left a log written during this dispatch, a
   ticket with a Test Contract left `logs/tdd-red-<n>.log`, and no
@@ -160,7 +159,7 @@ no tracked file.
   `defect:` is carried instead, `fact:` becomes Known, `question:` Open,
   `debt:` (or none) stays in the record. Open carry becomes Open.
 - **Adjudication (Mode 3)** for a stop, an exhausted retry cap or a
-  trial dying twice alike: REPLAN / RETRY / ESCALATE.
+  trial dying twice: REPLAN / RETRY / ESCALATE.
 - **Dead sessions**: re-dispatched once. Connectivity deaths stop the
   clock and probe every 60 s up to `budgets.max_network_wait_min`
   (default 120). An Evaluator that wrote no verdict is asked once more.
@@ -169,12 +168,12 @@ no tracked file.
   `stall_min` (none, no stall kill) — and on a `kill_on:` string of the
   Monitor Profile appearing in the log tail; a kill is a crash-class
   RETRY. `Deadline:` only sizes the poll and warns at 1.5×.
-- **Budgets**: an experiment's are clamped to what the goal has left;
-  the goal's (`max_usd`, `max_experiments`, optional `max_gpu_hours`)
-  end the chain — with money left, the Strategist first gets one last
-  word, a declaration. The final
+- **Budgets**: an experiment's are clamped to what the goal has left,
+  which its final audit may spend; the goal's (`max_usd`,
+  `max_experiments`, optional `max_gpu_hours`) end the chain — with
+  money left, the Strategist first gets one last declaration. The final
   evaluation may pass `max_usd` by 10%. Goal budgets hot-reload from
-  `Goal.md`. `max_wall_hours` meters driver runtime, not the calendar.
+  `Goal.md`. `max_wall_hours` meters driver runtime.
 - **The number first**: a goal says which number it `moves`, read from
   the ruler's scoreboard (`journal/scores.jsonl`), what `Concept.md`
   names that it delivers, or the user's sentence why neither. The status

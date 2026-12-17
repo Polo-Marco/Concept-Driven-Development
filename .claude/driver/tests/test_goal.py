@@ -382,6 +382,20 @@ class TestGoalChain(GoalWorld):
                      "## Sign-off (yours)"):
             self.assertIn(part, text)
 
+    def test_only_the_closing_audit_may_spend_the_goals_money(self):
+        """preview.16: an experiment's own cap killed the audit that
+        would have closed it, its bar met."""
+        seen, real = {}, self.evaluator
+
+        def evaluator(st, prompt):
+            k = "FINAL" if "FINAL evaluation" in prompt else prompt[:6]
+            seen.setdefault(k, set()).add(loop._CLOSING[0])
+            real(st, prompt)
+        self.evaluator = evaluator
+        self.run_goal()
+        self.assertEqual(seen.pop("FINAL"), {True})
+        self.assertEqual(set().union(*seen.values()), {False})
+
     def test_signoff_in_your_own_words_closes_the_goal(self):
         gs = self.run_goal()
         with contextlib.redirect_stderr(io.StringIO()), \

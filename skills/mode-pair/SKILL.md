@@ -130,7 +130,9 @@ python3 .claude/driver/loop.py pair wait
 The driver puts a fresh `trials/<n>/` in place of `{out}`, scores it
 with the ruler when the command ends, and books the row in
 `journal/scores.jsonl`: better, same or worse than the best, past the
-noise. You neither score nor write rows.
+noise. The ruler is the driver's until the session closes (the hook
+refuses it by hand): a quick fix is a trial too. `pair wait` prints
+every number; which items failed, you read in `trials/<n>/`.
 
 - **The simplest way first** (`--as=simplest`): one call to the best
   model, untuned. Nothing else runs until it has a number.
@@ -139,8 +141,10 @@ noise. You neither score nor write rows.
 - **Go on by yourself inside the list.** After each trial tell them in
   one line what it was, its number and what you try next; then start
   it. Open the outputs, not only the score, before you choose.
-- **Stop and ask** when the hours or the list are spent, when three
-  trials in a row gain nothing, or when the next idea is not on it.
+- **The hours are theirs: use them.** Three in a row without a gain ask
+  for a different idea, not a finer step and not the end. Stop when the
+  hours or the list are spent, or nothing untried on it could still win:
+  say what you left, and why.
 - What wins is a **lead**: a short `[loop]` goal confirms it once, on
   data no trial was scored on. Never score a trial there. It enters
   `Design.md` as `decided` when the user says so.

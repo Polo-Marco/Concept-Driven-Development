@@ -88,7 +88,9 @@ A **goal says which number it moves** (`"moves"` in its Contract): a
 number the ruler prints, from where it reads now; the thing `Concept.md`
 names that it delivers; the ruler itself; or one sentence of yours for
 why it moves nothing. The driver checks the answer before it buys a
-review, and the final evaluation opens with it.
+review, and the final evaluation opens with it. When the scoreboard
+already holds the number you want, it asks what the goal adds — the same
+number on unseen data, or a way you keep for a reason of your own.
 
 **"Which way wins?" is not a goal.** As one, every idea pays for a plan,
 tickets and audits. Give a pair session the question and the hours:

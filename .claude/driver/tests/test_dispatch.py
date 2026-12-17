@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import types
 
-from harness import DriverCase, FakeClock, loop
+from harness import DriverCase, FakeClock, loop, md_contract
 
 
 # DriverCase stubs require_cli to keep the suite offline; keep a
@@ -136,6 +136,14 @@ class TestDispatch(SessionCase):
         loop.claude({"spent_usd": 10.0}, "planner", "p")
         self.assertEqual(seen[-1][0][seen[-1][0].index(
             "--max-budget-usd") + 1], "0.01")
+        # preview.16: the audit that closes an experiment spends what the
+        # goal has left, and only that one
+        loop.save(loop.GSTATE, {"kind": "goal", "caps": {"max_usd": 18}})
+        with loop.closing_audit():
+            loop.claude({"spent_usd": 10.5}, "evaluator", "p")
+        loop.claude({"spent_usd": 10.5}, "evaluator", "p")
+        self.assertEqual([c[c.index("--max-budget-usd") + 1]
+                          for c, _k in seen[-2:]], ["7.50", "0.01"])
         self.assertEqual(cmd[cmd.index("--effort") + 1], "high")
         cmd = seen[1][0]
         self.assertEqual(cmd[cmd.index("--effort") + 1], "xhigh")
@@ -377,3 +385,22 @@ class TestLanguage(SessionCase):
                                         "Traditional Chinese (Taiwan)."))
         for kept in ("`**Boundary:**`", "JSON keys", "`defect:`", "PASS"):
             self.assertIn(kept, sent)
+
+    def test_the_prompt_names_what_the_user_forbade(self):
+        """preview.16: a session is told, not left to a denial."""
+        self.write_goal()
+        seen = self.stub_run(lambda n, cmd, k: envelope())
+        (self.tmp / ".claude" / "cdd.json").write_text(json.dumps(
+            {"forbid_read": ["data/heldout"], "forbid_text": ["curl "]}))
+        loop.GOAL_MD.write_text(md_contract("G", {
+            "forbid_read": ["data/heldout"],
+            "forbid_write": [f"w{k}" for k in range(15)]}))
+        loop.claude({}, "planner", "plan this")
+        sent = seen[0][1]["input"]
+        self.assertIn("- `data/heldout`: nobody opens, searches or lists it",
+                      sent)
+        self.assertIn("`w11` and 3 more (Goal.md, .claude/cdd.json): nobody "
+                      "writes it", sent)
+        self.assertNotIn("w12", sent)
+        self.assertIn("- `curl `: in no command, and in no file but a "
+                      "contract, a plan or an audit", sent)

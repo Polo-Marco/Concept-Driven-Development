@@ -578,6 +578,30 @@ def language_note() -> str:
             "commands and code.")
 
 
+FORBID_SAID = {
+    "forbid_read": "nobody opens, searches or lists it; a program may run "
+                   "on it",
+    "forbid_write": "nobody writes it",
+    "forbid_text": "in no command, and in no file but a contract, a plan "
+                   "or an audit"}
+
+
+def forbid_note() -> str:
+    """preview.16: told at the start, not found out by a denial. In one
+    toy goal the Strategist, the Planner, the Generator and an Evaluator
+    each listed the held-out directory and were refused."""
+    out = []
+    for k in FORBID_KEYS:
+        v = forbid_list(k)
+        if v:
+            out.append(f"- {', '.join(f'`{x}`' for x in v[:12])}"
+                       + (f" and {len(v) - 12} more (Goal.md, "
+                          f".claude/cdd.json)" if len(v) > 12 else "")
+                       + f": {FORBID_SAID[k]}")
+    return ("\n\nForbidden by the user; the hook refuses any call that "
+            "tries:\n" + "\n".join(out)) if out else ""
+
+
 def experiment_cfg() -> dict:
     """The running experiment's contract, as the inner loop reads it.
 
@@ -1771,7 +1795,8 @@ def goal_size_problems(g: dict) -> list:
 MOVES = ("metric", "deliverable", "ruler", "none")
 MOVES_HOW = (
     '"moves" holds one of: {"metric": "<a `reached` number the ruler '
-    'prints>", "from": <what the scoreboard reads now>} | {"deliverable": '
+    'prints>", "from": <what the scoreboard reads now>[, "why": "<the '
+    'user\'s sentence, when a row is there already>"]} | {"deliverable": '
     '"<words quoted from Concept.md>"} | {"ruler": "<what it will '
     'measure>"} (a project\'s first goal) | {"none": "<the user\'s own '
     'sentence: why this goal moves no number>"}')
@@ -1835,7 +1860,37 @@ def moves_problems(g: dict) -> list:
         return [f"moves.from: {was!r} is not a number the scoreboard holds "
                 f"for `{text}` (it holds "
                 + ", ".join(f"{v:.4g}" for v in seen[-8:]) + ")"]
-    return []
+    there = already_there(g)                                # preview.16
+    return [f"moves.why: the scoreboard already holds what this goal wants: "
+            f"{ruler.line(there, r)}. What does the goal add -- the same "
+            f"number on data no trial saw, or another way the user keeps "
+            f"for a reason of their own? Their sentence goes in moves.why; "
+            f"if that row is simply to become the system, it is a change, "
+            f"not a goal"] if there else []
+
+
+def already_there(g: dict, gs: dict = None) -> dict:
+    """The scoreboard's best row, when it meets the bar this goal sets on
+    its number, no experiment of the goal made it, and Goal.md does not
+    say why another way is wanted; else {}.
+
+    preview.16: with one way at 1.0 and the decided design at 0.15, the
+    Strategist of a toy planned the repair of the design, and said it had
+    weighed asking. One project did that for five goals.
+    """
+    kind, text = goal_moves(g)
+    r = ruler_cfg()
+    if kind != "metric" or not r or text != r["main"] \
+            or len("".join(str(g["moves"].get("why") or "").split())) >= 6:
+        return {}
+    best = ruler.board(r, ROOT)["best"]
+    mine = {Path(e["record"]).stem for e in (gs or {}).get("experiments")
+            or [] if e.get("record")}
+    bars = [c for c in g.get("reached") or []
+            if isinstance(c, dict) and c.get("metric") == text
+            and c.get("op") in OPS and is_number(c.get("value"))]
+    return best if best and bars and best.get("by") not in mine and all(
+        OPS[c["op"]](best["value"], c["value"]) for c in bars) else {}
 
 
 def moves_line(g: dict) -> str:
@@ -1849,10 +1904,12 @@ def moves_line(g: dict) -> str:
               if isinstance(c, dict) and c.get("metric") == text), None)
     r = check_criteria({"criteria": [c]})[1][0] if c else {}
     now_ = r.get("actual")
+    why = " ".join(str(g["moves"].get("why") or "").split())
     return (f"{text}: {g['moves'].get('from')} when the goal began -> "
             f"{c['op'] if c else '?'} {c['value'] if c else '?'} wanted; "
             + (f"{now_} now ({r['source']})" if is_number(now_)
-               else "not read yet"))
+               else "no finished experiment holds it yet")
+            + (f". Why, when a row had it already: {why}" if why else ""))
 
 
 def ruler_line() -> str:
@@ -1876,7 +1933,21 @@ def ruler_note() -> str:
             f"that compares with the simplest way. A way SIMPLER than the "
             f"design may be measured at any time; a `decided` row binds "
             f"what is built, not what is measured. One that beats the "
-            f"design past the noise is a `redirect`, with both rows.")
+            f"design past the noise is a `redirect` with both rows, "
+            f"unless Goal.md already chose between them.")
+
+
+def rival_note(g: dict, gs: dict) -> str:
+    """What the Strategist is told when a row of the scoreboard has done
+    what the goal wants and Goal.md does not say why that is not it."""
+    there = already_there(g, gs)
+    return (f"\n\n!! The scoreboard already holds what this goal wants, by "
+            f"another way than yours: {ruler.line(there, ruler_cfg())} "
+            f"(`{str(there.get('command') or there.get('out'))[:200]}`). "
+            f"Goal.md gives no reason to want a different one. Spending the "
+            f"goal on bringing another way up to it is the user's choice, "
+            f"not yours: write the `redirect` that asks which of the two "
+            f"becomes the system, with both numbers.") if there else ""
 
 
 # preview.16 (journal/retro-20261217-twaiocrv2.md, problem 5): 66 % of one
@@ -2623,7 +2694,7 @@ def claude(st: dict, role: str, prompt: str, boundary: str = "",
     if panel_model:                          # preview.3: a panel member
         key, model = f"{role}_panel", panel_model
     sys_prompt = (AGENTS / f"cdd-{role}.md").read_text()
-    prompt += language_note()                              # preview.14
+    prompt += language_note() + forbid_note()              # preview.14, .16
     env = {**os.environ, "CDD_ROLE": role, "CDD_BOUNDARY": boundary}
     if cwd:
         env["CLAUDE_PROJECT_DIR"] = str(cwd)
@@ -2650,6 +2721,9 @@ def claude(st: dict, role: str, prompt: str, boundary: str = "",
         cap = PAIR_AUDIT_USD if st.get("kind") == "pair" else (
             goal_cfg() if st.get("kind") == "goal"
             else cfg).get("budgets", {}).get("max_usd")
+        goal_left = ((load(GSTATE, {}) or {}).get("caps") or {}).get("max_usd")
+        if _CLOSING[0] and is_number(cap) and is_number(goal_left):
+            cap = max(cap, goal_left)                      # preview.16
         if is_number(cap):
             left = max(0.01, cap * (1 + _FINAL_RESERVE[0])
                        - st.get("spent_usd", 0.0))
@@ -6488,10 +6562,11 @@ def phase_final(cfg: dict, st: dict) -> None:
         save(STATE, st)
         return
 
-    evaluator_verdict(
-        st, final_prompt(cfg, st)
-           + carry_text(st, audit=True)
-           + " Write Evaluation.md and verdict.json.")
+    with closing_audit():
+        evaluator_verdict(
+            st, final_prompt(cfg, st)
+            + carry_text(st, audit=True)
+            + " Write Evaluation.md and verdict.json.")
     v = load(VERDICT, {})
     absorb_carry(st, v, "final audit")          # 8.2.6: resolved, backlog
     if v.get("verdict") == "PASS":
@@ -7682,7 +7757,7 @@ def strategist_prompt(g: dict, gs: dict, objection: str) -> str:
         "your instructions -- OR strategy.json {\"decision\": \"reached\" | "
         "\"impossible\", \"evidence\": \"...\"} when the evidence on disk "
         "says the goal is met, or cannot be met within what is left. "
-        "Nothing else." + owner_lines(gs) + ruler_note()
+        "Nothing else." + owner_lines(gs) + ruler_note() + rival_note(g, gs)
         + (f"\n\nYour last attempt was refused:\n{objection}"
            if objection else ""))
 
@@ -8266,6 +8341,20 @@ def write_goal_packet(g: dict, gs: dict, v: dict) -> Path:
 # leave a later session holding the reserve.
 FINAL_RESERVE = 0.1
 _FINAL_RESERVE = [0.0]
+# preview.16: an experiment's own cap is the Strategist's guess. One with
+# every ticket done and its bar met died in its final audit on a $3 cap,
+# $0.15 in, with $4.7 of the goal's unspent, and was closed as a failure.
+# The audit that closes an experiment spends what the GOAL has left.
+_CLOSING = [False]
+
+
+@contextlib.contextmanager
+def closing_audit():
+    _CLOSING[0] = True
+    try:
+        yield
+    finally:
+        _CLOSING[0] = False
 
 
 @contextlib.contextmanager
@@ -9619,6 +9708,7 @@ def pair_supervise(n: int) -> None:
                 minutes=end["minutes"], **({"changed": changed[:8]}
                                            if changed else {}))
             end["score"] = ruler.line(row, ruler_cfg())
+            end["scores"] = row["scores"]                  # preview.16
             end["rc"] = rc or (1 if row["why"] else 0)
         except KeyboardInterrupt:
             end.update(rc=1, how="killed while it was scored")
@@ -9656,7 +9746,10 @@ def pair_wait(argv: list) -> None:
     run = runs[-1]
     print(pair_run_line(run))
     if run.get("score"):                                   # preview.15
-        print(f"  {run['score']}\n  {ruler_line()}")
+        print(f"  {run['score']}\n  "
+              + " · ".join(f"{k} {v:.4g}" for k, v in
+                           (run.get("scores") or {}).items())
+              + f"\n  its output: {run.get('out', '')}/\n  {ruler_line()}")
     if run.get("changed"):
         print(f"  !! changed in the tree while it ran: "
               f"{', '.join(run['changed'])} -- if the trial loads one of "

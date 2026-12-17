@@ -795,6 +795,30 @@ def run_kind(word: str, args: list, root: str, cwd=None) -> tuple:
     return "program" if i < len(args) and args[i] != "-" else "inline", -1
 
 
+def ruler_by_hand(cmd: str, root: str) -> str:
+    """The ruler's script, when an exploration is open and this shell
+    text runs it. preview.16: the first exploration whose answer did not
+    come at once scored its drafts in /tmp, and its record showed one
+    try. What was tried is the driver's to know."""
+    try:
+        with open(os.path.join(root, "pair-state.json")) as fh:
+            if not json.load(fh).get("explore"):
+                return ""
+        with open(os.path.join(root, ".claude", "cdd.json")) as fh:
+            words = shlex.split(json.load(fh)["ruler"]["command"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ""
+    own = next((project_path(w, root)[1] for w in words
+                if os.path.isfile(os.path.join(root, w))), "")
+    seen = []
+    if own:
+        forbid_shell(cmd, [], [], root, seen=seen)
+    return own if any(
+        run_kind(w, args, root, at)[0] == "program"
+        and own in [project_path(x, root, at)[1] for x in [w] + args]
+        for w, args, at in seen) else ""
+
+
 def grep_words(exe: str, args: list) -> tuple:
     """(the files a grep reads, its include globs, its excludes)."""
     files, inc, exc, i, pattern, deep = [], [], [], 0, False, exe in (
@@ -826,10 +850,11 @@ def grep_words(exe: str, args: list) -> tuple:
 
 
 def forbid_shell(cmd: str, fr: list, user_fr: list, root: str,
-                 cwd=None, env=None, depth: int = 0) -> str:
+                 cwd=None, env=None, depth: int = 0, seen=None) -> str:
     """Why this shell text reads what forbid_read names, or "". Each
     command is decided where it stands: the directory a `cd` left it in,
-    the assignments before it, the wrappers in front of it."""
+    the assignments before it, the wrappers in front of it. `seen`
+    collects them: (word, args, directory)."""
     if depth > 4:
         return ""
     env = dict(env or {})
@@ -855,8 +880,9 @@ def forbid_shell(cmd: str, fr: list, user_fr: list, root: str,
                       re.sub(r"&>>?", " >", masked))
     scopes = []
 
-    def again(text):
-        return forbid_shell(text, fr, user_fr, root, cwd, env, depth + 1)
+    def again(text, watch=seen):
+        return forbid_shell(text, fr, user_fr, root, cwd, env, depth + 1,
+                            watch)
 
     def named(words, dirs=False, entries=None, there=None, skip=(),
               at=None):
@@ -887,13 +913,16 @@ def forbid_shell(cmd: str, fr: list, user_fr: list, root: str,
     def decide(words, fed, body):
         word, args = plain(words[0]), words[1:]
         exe = os.path.basename(word)
+        if seen is not None:
+            seen.append((word, [plain(a) for a in args], cwd))
         if "$" in word:
             return ""                   # unresolved: fails OPEN
         if "--" in args and any(os.path.basename(plain(a)) == "loop.py"
                                 for a in [word] + args[:args.index("--")]):
             tail = args[args.index("--") + 1:]      # `loop.py pair run --`
             return again(tail[0][1:-1] if len(tail) == 1
-                         and tail[0][:1] in "'\"" else " ".join(tail))
+                         and tail[0][:1] in "'\"" else " ".join(tail),
+                         watch=None)    # the driver runs it, not the session
         if exe == "eval":
             return again(" ".join(map(plain, args)))
         kind, at = run_kind(word, list(map(plain, args)), root, cwd)
@@ -1040,6 +1069,40 @@ def is_file(entry: str, root: str) -> bool:
     return any(os.path.isfile(os.path.join(t, entry)) for t in trees(root))
 
 
+# What the loop's sessions write for each other to read: it is never run,
+# and it names a forbidden thing in order to keep it (preview.16: seven of
+# one toy's eight refusals were a contract, a plan, a declaration and four
+# audits saying which path they had left alone).
+PAPERS = ("Evaluation.md", "verdict.json", "Experiment.md", "strategy.json",
+          "Plan.md", "Triage.md")
+_PAPER = (r">>?\s*['\"]?(?:[^\s'\"<>|;&]*/)?(?:"
+          + "|".join(map(re.escape, PAPERS)) + r")['\"]?")
+_DOC = r"<<-?\s*['\"]?\w+['\"]?"
+TO_PAPER = re.compile(rf"(?:^|[;&(])\s*cat\s*(?:{_PAPER}\s*{_DOC}|"
+                      rf"{_DOC}\s*{_PAPER})\s*(?:[;&)][^|]*)?$")
+
+
+def without_papers(cmd: str) -> str:
+    """The shell text less the heredoc bodies a plain `cat` writes into
+    PAPERS. What may run stays in: a body another command reads, one the
+    shell expands (`$(...)` under an unquoted word), a line that pipes."""
+    lines, out, i = cmd.split("\n"), [], 0
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        i += 1
+        docs = list(HEREDOC_OP.finditer(line))
+        for m in docs:
+            body = []
+            while i < len(lines) and lines[i].strip() != m.group(3):
+                body.append(lines[i])
+                i += 1
+            if len(docs) > 1 or not TO_PAPER.search(line) or (
+                    not m.group(2) and SUBSTITUTED.search("\n".join(body))):
+                out += body
+    return "\n".join(out)
+
+
 def forbid_problem(name: str, args, root: str, record: bool = False,
                    traces: bool = True) -> str:
     """Why the user forbids this call, or "" (8.4.0-preview.2).
@@ -1054,17 +1117,19 @@ def forbid_problem(name: str, args, root: str, record: bool = False,
     (forbid_shell) -- while running a program on it stays allowed. Best
     effort like everything here. Real confinement is the VM.
 
-    `record`: the call writes the audit's own record (`Evaluation.md`,
-    `verdict.json`), which is never run, so `forbid_text` does not apply
-    to it (preview.6: an Evaluator's record quoted the `git clone` the
-    hook had denied it, and the record was denied too).
+    `record`: the call writes one of PAPERS, so `forbid_text` does not
+    apply to it (preview.6: an Evaluator's record quoted the `git clone`
+    the hook had denied it, and the record was denied too).
     """
     fr, ft = goal_forbid(root)
     if not fr and not ft:
         return ""
     texts = strings_in(args)
+    said = texts
+    if (name == "Bash" or name in SHELL_TOOLS) and isinstance(args, dict):
+        said = [without_papers(x) for x in texts]
     for t in ([] if record else ft):
-        if any(t in x for x in texts):
+        if any(t in x for x in said):
             return f"The project forbids `{t}` (forbid_text)"
     if not fr:
         return ""
@@ -1967,7 +2032,7 @@ def main() -> None:
     tool, tin = as_claude_call(call)                       # 8.3.0
     record = tool in ("Write", "Edit", "MultiEdit") and isinstance(tin, dict) \
         and os.path.basename(str(tin.get("file_path", ""))) \
-        in ("Evaluation.md", "verdict.json")               # preview.6
+        in PAPERS                                          # preview.6
     why = forbid_problem(raw_name, raw_args, os.environ.get(
         "CLAUDE_PROJECT_DIR", os.getcwd()), record)        # preview.2
     if why:
@@ -2061,6 +2126,15 @@ def main() -> None:
         if sub and role != "pair":
             deny("Git write commands are driver-only in loop mode.",
                  net="git", token=sub)
+        own = ruler_by_hand(cmd, root) if role == "pair" else ""
+        if own:                                             # preview.16
+            deny(f"An exploration is open: the driver runs the ruler "
+                 f"(`{own}`) and books every try, a quick fix too. Commit "
+                 f"the script, then `python3 .claude/driver/loop.py pair "
+                 f"run --try \"<what is different>\" -- <command with "
+                 f"{{out}}>`; `pair wait` prints every number, and the "
+                 f"outputs stay in trials/<n>/ to compare.",
+                 net="ruler", token=own)
         var = git_env_denied(cmd)                          # preview.7
         if var:
             deny(f"Setting {var} points git -- and every program this "

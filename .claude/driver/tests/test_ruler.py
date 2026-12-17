@@ -424,6 +424,62 @@ class TestMoves(RulerCase):
                                   [("cells", 60)]), "")
 
 
+    def test_a_number_a_row_already_holds_needs_the_users_reason(self):
+        """preview.16: one way stood at 1.0 and a goal was repairing the
+        design, at 0.15. The user says what the goal adds, or it is not
+        one."""
+        self.set()
+        for name, acc, mark in (("a", 0.24, "simplest"), ("b", 0.9, ""),
+                                ("c", 0.3, ""), ("d", 0.95, "ceiling")):
+            loop.score_out(self.out(name, acc), f"way {name}", "trial", mark)
+        m = {"metric": "acc", "from": 0.3}
+        self.assertIn("already holds what this goal wants: #2 acc 0.9 -- "
+                      "better: way b. What does the goal add",
+                      self.bad(m, [("acc", 0.8)]))
+        self.assertIn("way b", self.bad(m, [("acc", 0.8), ("acc", 0.9)]))
+        self.assertEqual(self.bad(m, [("acc", 0.8), ("acc", 0.92)]), "")
+        self.assertEqual(self.bad(m, [("acc", 0.92)]), "")  # not the ceiling
+        self.assertIn("way b", self.bad({**m, "why": "no"}, [("acc", 0.8)]))
+        self.assertEqual(self.bad(
+            {**m, "why": "在沒看過的資料上再量一次"}, [("acc", 0.8)]), "")
+        self.assertEqual(self.bad({"metric": "cells", "from": 40},
+                                  [("cells", 0.5)]), "")    # not the decider
+
+
+class TestARivalTurnsUp(GoalWorld):
+
+    def test_the_strategist_is_told_to_ask(self):
+        (self.tmp / "scripts").mkdir()
+        (self.tmp / "scripts" / "score.py").write_text(SCORER)
+        (self.tmp / ".claude" / "cdd.json").write_text(json.dumps(
+            {"ruler": R}))
+        for name, acc, mark in (("a", 0.1, "simplest"), ("b", 0.9, "")):
+            (self.tmp / "outs" / name).mkdir(parents=True)
+            (self.tmp / "outs" / name / "acc.txt").write_text(str(acc))
+            loop.score_out(f"outs/{name}", f"way {name}", "trial", mark,
+                           command=f"run {name}")
+        self.goal["moves"] = {"metric": "acc", "from": 0.1}
+
+        def told(**gs):
+            return loop.strategist_prompt(self.goal, {
+                "spent_usd": 0, "experiments": [], **gs}, "")
+        self.assertIn("!! The scoreboard already holds what this goal wants, "
+                      "by another way than yours: #2 acc 0.9 -- better: way "
+                      "b (`run b`)", told())
+        self.assertIn("write the `redirect` that asks", told())
+        self.goal["moves"]["why"] = "the stages can be debugged one by one"
+        self.assertNotIn("!!", told())
+        self.assertIn("a row had it already: the stages can be debugged",
+                      loop.moves_line(self.goal))
+        self.goal["moves"].pop("why")
+        # the goal's own experiment made it: nothing to ask
+        loop.score_out("outs/b", "ours", "20260101-000000-modify",
+                       nums={"acc": 0.95})
+        self.assertNotIn("!!", told(experiments=[
+            {"n": 1, "title": "t", "outcome": "done",
+             "record": "journal/20260101-000000-modify.md"}]))
+
+
 class TestTheNumberIsReadFirst(GoalWorld):
 
     def test_a_goal_that_says_nothing_is_not_reviewed_or_started(self):

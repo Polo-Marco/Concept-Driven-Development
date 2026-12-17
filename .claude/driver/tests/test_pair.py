@@ -412,6 +412,7 @@ class TestExplore(PairCase):
             "{out}"))
         out = self.try_("one call, no prompt", 0.24, mark="simplest")
         self.assertIn("#1 acc 0.24 -- first (simplest): one call", out)
+        self.assertIn("\n  acc 0.24\n  its output: trials/1/\n", out)
         self.assertIn("2.0 of 2 h left", out)
         self.assertIn("-- better: two examples",
                       self.try_("two examples", 0.65))
@@ -511,6 +512,35 @@ class TestExplore(PairCase):
         self.assertIn("!! changed in the tree while it ran: scripts/way.py",
                       self.run_cmd("pair", "wait", "--min=1"))
         self.assertEqual(self.rows()[-1]["changed"], ["scripts/way.py"])
+
+    def test_the_ruler_by_hand_is_refused_while_it_is_open(self):
+        """preview.16: what was tried is the driver's to know."""
+        def verdict(cmd, role=None):
+            return hook_verdict(role, "Bash", {"command": cmd}, None,
+                                root=str(self.tmp))
+        by_hand = "python3 scripts/score.py /tmp/o"
+        self.assertEqual(verdict(by_hand), "allow")     # no exploration yet
+        self.run_cmd("pair", "start")
+        self.assertEqual(verdict(by_hand), "allow")
+        self.explore()
+        for cmd in (by_hand, "cd scripts && python3 score.py ../trials/1",
+                    "python3 scripts/way.py 1 /tmp/o && python3 "
+                    "./scripts/score.py /tmp/o | tail -1",
+                    "for i in 1 2; do timeout 60 python3 "
+                    "scripts/score.py trials/$i; done",
+                    f"python3 {self.tmp}/scripts/score.py x",
+                    "bash -c 'python3 scripts/score.py x'",
+                    'echo "$(python3 scripts/score.py x)"'):
+            self.assertEqual(verdict(cmd), "deny", cmd)
+        for cmd in ("cat scripts/score.py", "git add scripts/score.py",
+                    "python3 scripts/way.py 1 /tmp/o",
+                    "grep -n acc scripts/score.py; ls trials",
+                    "echo python3 scripts/score.py x",
+                    "python3 .claude/driver/loop.py ruler",
+                    "python3 .claude/driver/loop.py pair run --try x -- "
+                    "bash -c 'python3 scripts/score.py {out}'"):
+            self.assertEqual(verdict(cmd), "allow", cmd)
+        self.assertEqual(verdict(by_hand, "evaluator"), "allow")  # the audit
 
     def test_the_hours_are_the_users(self):
         self.explore()

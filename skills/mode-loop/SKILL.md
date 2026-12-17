@@ -69,7 +69,7 @@ degraded loop produces a false record of how the work was done.
 Read `Concept.md` and `Design.md`. Show the user every sentence of the
 one this goal departs from and every `decided` row of the other it
 leaves behind, and settle each before the goal is written: either the
-goal is wrong, or the line goes. A dead row is deleted here, with them;
+goal is wrong, or the line goes. A dead row is deleted, with them;
 the direction itself turns in `[discuss]`, first. Do not write
 experiments into `Concept.md`.
 
@@ -77,7 +77,7 @@ experiments into `Concept.md`.
 
 A goal is what the user wants reached toward the direction — "raise
 PinchBench by 0.02", "verify this paper's claim on Gemma-4-e2b-it". You
-write it WITH them; the experiments are the Strategist's, later.
+write it WITH them; the experiments are the Strategist's.
 
 **HOW is not a goal.** What the user has decided about how the system
 works — which models, which rule, what a screen shows — is a `decided`
@@ -91,12 +91,14 @@ Ask, until each is answered:
 
 - **Which number it moves** (`moves`; the driver checks the answer): a
   number the ruler prints (`loop.py ruler`), from where the scoreboard
-  reads now; or the thing `Concept.md` names that it delivers. **No
+  reads now — and, where a row already has what they want, their
+  sentence for what this goal adds (`why`); or the thing `Concept.md`
+  names that it delivers. **No
   ruler yet → the first goal builds it and nothing else**: a script that
   scores one output directory, the references it reads, proof that a
   damaged output scores lower, how far two scores of the same thing lie
   apart, and the number of the simplest way — one call to the best
-  model, untuned. Part of the references stays out of it, for the goal
+  model, untuned. Part of the references stays out, for the goal
   that confirms a winner. A goal that moves nothing needs the user's own
   sentence (`none`): ask for it, never write it. "Which way wins?" is
   not a goal: `[pair]` explores it in hours.
@@ -115,9 +117,8 @@ Ask, until each is answered:
   (required), `max_gpu_hours`, `max_wall_hours`,
   `max_network_wait_min` (default 120). Each experiment is clamped to
   what the goal has left. Propose; the user confirms.
-- **A time or a cost you quote is measured, or you say it is not.**
-  Read it off this project's `journal/` records and name the record;
-  with none, say "not measured here". When the user already knows
+- **A time or a cost you quote is measured**, off a `journal/` record
+  you name, or you say "not measured here". When the user already knows
   the steps — measurements, changes they have decided — propose
   queueing them before `start` (`next --run`, `next --change`, below):
   no Strategist session and no contract review stands in front of
@@ -180,7 +181,7 @@ Ask, until each is answered:
   it), `forbid_write` (paths no role may change, e.g. a shipped
   harness), and
   `forbid_text` (a host, a dataset path, `curl` — any tool call
-  containing it is denied; an Evaluator's record may quote it). The
+  containing it is denied; a contract, plan or audit may name it). The
   project's own lists in `.claude/cdd.json` (`[init]`) already bind
   every session, this one included; `Goal.md` adds to them and cannot
   remove from them. `loop.py check` tries every path on the hook. Say
@@ -311,10 +312,10 @@ Relay its output, then stay available:
   1.1). Never sign off yourself.
 
 Tell the user: nothing waits for them until the goal is reached or
-shown impossible, or the direction needs them; each experiment ends
-with a one-line digest (`experiment_done`). `start` refuses without
+impossible, or the direction needs them; each experiment ends
+with a digest (`experiment_done`). `start` refuses without
 `notify.sh` unless the user says they will watch `status`
-(`start --no-push`); `max_wall_hours` is driver runtime, not calendar.
+(`start --no-push`); `max_wall_hours` is driver runtime.
 
 ## Experiment contracts — the rules the Strategist follows
 

@@ -383,6 +383,36 @@ class TestForbid(unittest.TestCase):
         self.assertEqual(self.decide("Bash", {"command": "git clone . /tmp/x"},
                                      "evaluator"), "deny")
 
+    def test_the_loops_own_papers_may_name_a_forbidden_text(self):
+        """preview.16: a contract, a plan and four audits were refused
+        for saying which path they had left alone. A body that runs is
+        not a paper."""
+        self.goal(forbid_text=["git clone"])
+        say = "keep off `git clone`\nEOF"
+        for path, role in (("Experiment.md", "strategist"),
+                           ("strategy.json", "strategist"),
+                           ("Plan.md", "planner")):
+            self.assertEqual(self.decide("Write", {
+                "file_path": f"{self.root}/{path}", "content": say}, role),
+                "allow", path)
+        for cmd, want in (
+                (f"cat > Evaluation.md <<'EOF'\n{say}", "allow"),
+                (f"cd {self.root}; cat >> ./Evaluation.md <<EOF\n{say}; ls",
+                 "deny"),                   # its backticks run
+                (f"cat <<\"EOF\" > verdict.json && ls\n{say}", "allow"),
+                ("cat > Evaluation.md <<EOF\nkeep off git clone\nEOF\nls",
+                 "allow"),
+                (f"cat > Evaluation.md <<'EOF'\n{say}\ngit clone . /tmp/x",
+                 "deny"),
+                (f"bash > Evaluation.md <<'EOF'\n{say}", "deny"),
+                (f"cat > Evaluation.md <<'EOF' | bash\n{say}", "deny"),
+                (f"cat > Evaluation.md <<'A'; bash <<'EOF'\nx\nA\n{say}",
+                 "deny"),
+                (f"cat > /tmp/run.sh <<'EOF'\n{say}", "deny"),
+                ("git clone . x > Evaluation.md <<'EOF'\nx\nEOF", "deny")):
+            self.assertEqual(self.decide("Bash", {"command": cmd},
+                                         "evaluator"), want, cmd)
+
     def test_the_full_record_keeps_a_long_denied_command_whole(self):
         cmd = "echo " + "x" * 2000 + "; cat bench/train.py # THE-END"
         self.assertEqual(self.decide("Bash", {"command": cmd}), "deny")

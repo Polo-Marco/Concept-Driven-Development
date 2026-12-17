@@ -2530,6 +2530,39 @@ proposals 2, 4 and 5, agreed with the user 2026-12-17.
     several replans were about how to count a refused call. The final
     evaluation lists them; they are never a bar.
 
+Found by the live runs of 2026-12-17 and fixed in the same release:
+
+- **A number that is already there** (`already_there()`). A toy put a way
+  at 1.0 beside a decided pipeline at 0.15 and asked for 0.9 without
+  saying which of the two it meant. Its goal review asked, and did not
+  block; its Strategist, told that a rival past the noise is a
+  `redirect`, weighed that in writing and planned the repair of the
+  pipeline. What a model weighs, code can decide: a goal whose number the
+  scoreboard already holds is refused until the user says in `moves.why`
+  what it adds, and a Strategist who meets such a row mid-goal is told
+  the choice is not its own.
+- **The ruler by hand** (`ruler_by_hand()` in the hook). The first
+  exploration whose answer did not come at once scored its drafts in
+  /tmp and booked one try. While an exploration is open the session may
+  not run the ruler; `pair wait` prints every number instead.
+- **Three in a row is not the end.** A session given an hour stopped
+  after six minutes and fifteen trials, 0.599 to 0.854, with neighbours
+  untried; its audit said so. Three without a gain now ask for a
+  different idea.
+- **The audit that closes an experiment spends what the goal has left**
+  (`closing_audit()`): one with its bar met died $0.15 into that audit
+  on the $3 its Strategist had guessed, $4.7 of the goal unspent.
+- **The loop's own papers may name a forbidden text** (`PAPERS`): seven
+  of eight refusals in one goal were a contract, a plan, a declaration
+  and four audits that said which path they had left alone. Only a plain
+  `cat` heredoc or a
+  Write is a paper; what another command reads, or the shell expands,
+  still runs. Replayed over 18,186 real commands: ten freed, all of them
+  papers, none newly refused.
+- **Sessions are told what is forbidden** (`forbid_note()`): in one goal
+  the Strategist, the Planner, the Generator and an Evaluator each listed
+  the held-out directory and were refused.
+
 Not done: counting private paths, outside connections or left-over
 containers for an experiment (a project's own rules decide what those
 are); a score on held-out data booked beside the ruler's.
