@@ -367,6 +367,60 @@ class TestForbid(unittest.TestCase):
                 ("Grep", {"pattern": "x", "path": copy, "glob": "*.md"}, A)):
             self.assertEqual(self.decide(tool, tin, "evaluator"), want, tin)
 
+    def test_packing_is_held_however_its_options_are_written(self):
+        """preview.16: `tar cf` was held and `tar -cf` was not, nor
+        `cp -rf`, `rsync -x`, `7z l`: one list of value options stood for
+        every tool. Found by trying goal 7's 660 forbidden strings on the
+        rule that was to replace them."""
+        self.goal(forbid_read=["data/private", "data/p.tar", "*_owner*"])
+        self.put("data/private/a.txt")
+        self.put("data/p.tar")
+        self.put("data/pub/b.txt")
+        P, X, r = "data/private", "/tmp/x.tar", self.root
+        held = [f"tar {o} {P}" for o in (
+                    f"cf {X}", f"-cf {X}", f"-czf {X}", f"-c -f {X}",
+                    f"-cf{X}", f"--create --file={X}", f"-c --file {X}",
+                    f"-rf {X}", f"--append --file={X}", f"-cf {X} src")]
+        held += [f"tar {o}" for o in (
+                    f"-cf {X} -C data private", f"-cf {X} -C {P} .",
+                    f"-C{P} -cf {X} .", f"-cC {P} -f {X} .",
+                    f"--create --directory={P} --file={X} .",
+                    f"-cf {X} data", f"-Af {X} data/p.tar",
+                    "-xf data/p.tar", "-f data/p.tar -x", "-tvf data/p.tar",
+                    "--list --file=data/p.tar", "--get --file data/p.tar")]
+        held += [f"cp {o} {P} /tmp/y" for o in (
+                    "-r", "-rf", "-r -f", "-r -x", "-r -i", "--recursive")]
+        held += [f"cp {o} {P}" for o in (
+                    "-rt /tmp/y", "-r -t /tmp/y",
+                    "-r --target-directory=/tmp/y",
+                    "--target-directory /tmp/y -r")]
+        held += [f"cp {o} {P}/a.txt" for o in (
+                    "-t /tmp/y", "-ft /tmp/y", "--target-directory=/tmp/y")]
+        held += [f"rsync {o} {P} /tmp/y" for o in (
+                    "-a", "-t", "-x", "-a -C", "-a -X", "-a -i", "-a -e ssh")]
+        held += [f"rsync {P}/", f"zip -r - {P}", "7z l data/p.tar",
+                 "7z x data/p.tar -o/tmp/y", f"7z a /tmp/x.7z {P}",
+                 f"git add -f {P}/a.txt", f"git add src {P}"]
+        free = [f"tar -cf {X} src", f"tar -cf {X} .", f"tar -cf {X} -C {r} .",
+                f"tar -cf {X} -C data pub", f"tar -C data -cf {X} pub",
+                f"tar -cC data -f {X} pub", f"tar -rf {X} .",
+                f"tar --create --file={X} .", f"tar --append --file={X} .",
+                "tar -xf /tmp/z.tar -C data", "tar -xC data -f /tmp/z.tar",
+                "tar -xf /tmp/z.tar --directory=data", "tar -tf /tmp/z.tar",
+                f"tar -czf {X} --exclude {P} --exclude=data/p.tar data",
+                "cp -rf src /tmp/y", "cp -rt /tmp/y src", "cp -rt /tmp/y .",
+                "cp -r --target-directory=/tmp/y .",
+                "cp -r -f . /tmp/y", "cp -f src/a.py data/pub/",
+                "rsync -t src/ /tmp/y", "rsync -x . /tmp/y", "zip -r - src",
+                "7z l /tmp/z.7z", "7z a /tmp/x.7z src", "git add -A",
+                "git add src", f"git add . ':!{P}'",
+                "git add . ':!notes_owner'"]
+        for cmds, want in ((held, "deny"), (free, "allow")):
+            for cmd in cmds:
+                # as the user's own session: no role's git rule in the way
+                self.assertEqual(self.decide("Bash", {"command": cmd}, ""),
+                                 want, cmd)
+
     def test_the_audit_record_may_quote_a_forbidden_text(self):
         self.goal(forbid_text=["git clone"], forbid_write=["verdict.json"])
         r, quote = self.root, {"content": "denied: `git clone . /tmp/x`"}

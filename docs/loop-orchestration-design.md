@@ -2559,6 +2559,16 @@ Found by the live runs of 2026-12-17 and fixed in the same release:
   Write is a paper; what another command reads, or the shell expands,
   still runs. Replayed over 18,186 real commands: ten freed, all of them
   papers, none newly refused.
+- **Packing had a door of its own** (`copy_reach()`, `tar_packs()`).
+  preview.15 said a forbidden path holds whatever command names it, and
+  left `tar`, `cp -r`, `rsync`, `zip` and `7z` to the older rule, which
+  knew `tar cf` and not `tar -cf`, and read `cp -r -f <dir>` and `rsync
+  -x <dir>` as naming no source. Found by trying the 660 strings one goal
+  had to list on the rule meant to replace them: 36 of 86 spellings went
+  through. Now each tool has its own options, and `git add` names a path
+  too. All 647 of those strings that hold a path are refused by that
+  goal's `forbid_read` alone; the replay refused nothing new, so no
+  recorded session had used one.
 - **Sessions are told what is forbidden** (`forbid_note()`): in one goal
   the Strategist, the Planner, the Generator and an Evaluator each listed
   the held-out directory and were refused.

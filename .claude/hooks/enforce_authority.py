@@ -523,9 +523,35 @@ def git_held(entries: list, root: str) -> str:
     return next((f for f in entries if held([f])), "")
 
 
-COPY_VALUE_OPTS = {"-f", "--file", "-C", "--directory", "-o", "--output",
-                   "--prefix", "--format", "--remote", "-T", "-X", "-t",
-                   "--exclude", "-x", "-i", "--include"}
+# What takes the next word, tool by tool. One list for all of them read
+# `cp -r -f data/x /tmp/y` and `rsync -x data/x /tmp/y` as naming no source
+# (preview.16).
+COPY_VALUE_OPTS = {
+    "tar": {"-f", "--file", "-C", "--directory", "--exclude", "-T", "-X",
+            "--files-from", "--exclude-from"},
+    "cp": {"-t", "--target-directory"},
+    "rsync": {"--exclude", "--include", "--exclude-from", "--include-from",
+              "--files-from", "--filter", "-f", "-e", "-T"},
+    "zip": {"-x", "-i"},
+    "git": {"-o", "--output", "--prefix", "--format", "--remote"}}
+
+
+def tar_packs(words: list) -> bool:
+    """Does this `tar` write an archive, in any spelling: `cf`, `-czf`,
+    `-c -f`, `--create`? preview.16: only the first was looked at, so
+    `tar -cf /tmp/x.tar <a forbidden directory>` went through."""
+    short = "".join(w for i, w in enumerate(words) if re.match(
+        r"^-[A-Za-z]+$" if i else r"^-?[A-Za-z]+$", w))
+    return bool(set(short) & set("cruA")) or any(
+        w in ("--create", "--append", "--update", "--concatenate",
+              "--catenate") for w in words)
+
+
+def cp_into(words: list) -> bool:
+    """Does this `cp` name its destination by an option, so that every
+    other word is read?"""
+    return any(re.match(r"^-[A-Za-z]*t$|^--target-directory\b", w)
+               for w in words)
 
 
 def copy_reach(exe: str, args: list, fr: list, user_fr: list,
@@ -544,14 +570,16 @@ def copy_reach(exe: str, args: list, fr: list, user_fr: list,
     then guards."""
     import fnmatch
     words = [w.strip("'\"") for w in args]
-    excl, srcs, dest, i = [], [], "", 0
-    mode = ""
+    excl, srcs, dest, into, base, i = [], [], "", "", "", 0
     if exe == "git":
         if not words or words[0] != "archive":
             return ""
         words, fr = words[1:], user_fr          # git cannot show the traces
-    elif exe == "tar" and words and not words[0].startswith("-"):
-        mode, words = words[0], ["-" + words[0]] + words[1:]
+    elif exe == "tar":
+        if not tar_packs(words):
+            return ""                   # its members are read: named below
+        words[0] = "-" + words[0].lstrip("-") \
+            if not words[0].startswith("--") else words[0]
     elif exe not in ("cp", "rsync", "zip", "7z", "find"):
         return ""
     if exe == "7z":
@@ -563,7 +591,7 @@ def copy_reach(exe: str, args: list, fr: list, user_fr: list,
         w = words[i]
         i += 1
         if pending:
-            if pending in ("--exclude", "-x", "-X"):
+            if pending in ("--exclude", "-x"):
                 excl.append(w)
                 if exe == "zip":        # zip -x takes every pattern after it
                     while i < len(words) and not words[i].startswith("-"):
@@ -571,6 +599,10 @@ def copy_reach(exe: str, args: list, fr: list, user_fr: list,
                         i += 1
             elif pending in ("-f", "--file", "-o", "--output"):
                 dest = w
+            elif pending in ("-C", "--directory"):
+                base = os.path.join(base, w)
+            elif pending in ("-t", "--target-directory"):
+                into = w
             pending = ""
             continue
         if w.startswith("--exclude="):
@@ -581,26 +613,29 @@ def copy_reach(exe: str, args: list, fr: list, user_fr: list,
             excl.append(w[2:])
         elif w.startswith(("--file=", "--output=")):
             dest = w.split("=", 1)[1]
-        elif w in COPY_VALUE_OPTS:
+        elif w.startswith("--target-directory="):
+            into = w.split("=", 1)[1]
+        elif w in COPY_VALUE_OPTS.get(exe, ()):
             pending = w
+        elif exe == "tar" and re.match(r"^-C.|^--directory=", w):
+            base = os.path.join(base, re.sub(r"^-C|^--directory=", "", w))
         elif exe == "tar" and re.match(r"^-[A-Za-z]+$", w):
-            mode += w[1:]
-            if "f" in w[1:]:
-                pending = "-f"
+            pending = "-f" if "f" in w else "-C" if w[-1] == "C" else ""
+        elif exe == "cp" and re.match(r"^-[A-Za-z]+t$", w):
+            pending = "-t"
         elif exe == "find" and w.startswith(("-", "(", "!")):
             break
-        elif not w.startswith("-"):
-            srcs.append(w)
-    if exe == "tar" and not set(mode) & set("cru"):
-        return ""                       # tar x / t: members, read below
+        elif w == "-" or not w.startswith("-"):
+            srcs.append(os.path.join(base, w))
     if exe in ("cp", "rsync"):
         if exe == "cp" and not any(re.match(r"^-[A-Za-z]*[rRa]", w)
                                    or w in ("--recursive", "--archive")
                                    for w in words):
             return ""                   # a file copy: named, or not read
-        if len(srcs) < 2:
-            return ""
-        srcs, dest = srcs[:-1], srcs[-1]
+        if into:
+            dest = into
+        elif len(srcs) > 1:
+            srcs, dest = srcs[:-1], srcs[-1]
     if exe in ("zip", "7z"):
         srcs = srcs[1:]                 # the first is the archive
     names = []
@@ -955,6 +990,10 @@ def forbid_shell(cmd: str, fr: list, user_fr: list, root: str,
                                       rest[1])
                 rest = rest[2 if two else 1:]
             sub, rest = (rest[0], rest[1:]) if rest else ("", [])
+            if sub == "add":                               # preview.16
+                return no(named([w for w in rest if not EXCLUDED.match(w)],
+                                entries=user_fr, at=at),
+                          "`git add` puts it into the repository")
             if sub not in GIT_READERS:
                 return ""
             # A summary is not a read (the T2' audit checked the harness
@@ -1005,18 +1044,20 @@ def forbid_shell(cmd: str, fr: list, user_fr: list, root: str,
                     return no(hit, f"`{exe}` lists what is in it",
                               "`ls -d` shows that it is there")
             return ""
-        if exe in ("rsync", "zip", "7z") or (exe == "tar" and not (
-                re.match(r"^-?[A-Za-z]*[xt]", plain(args[0]) if args else "")
-                or "--extract" in args)):
+        said = [plain(a) for a in args]
+        if exe in ("rsync", "zip") or (exe == "tar" and tar_packs(said)) \
+                or (exe == "7z" and said[:1] in (["a"], ["u"])) \
+                or (exe == "cp" and any(re.match(
+                    r"^-[A-Za-z]*[rRa]|^--(?:recursive|archive)$", x)
+                    for x in said)):
             return ""                   # copy_reach() decided
-        if exe == "cp" and "-t" not in args:
-            if any(re.match(r"^-[A-Za-z]*[rRa]|^--(?:recursive|archive)$",
-                            plain(x)) for x in args):
-                return ""               # copy_reach() decided
+        if exe == "cp" and not cp_into(said):
             args = args[:-1]            # the last word is written, not read
         if exe in ("tar", "unzip"):     # nor is where it unpacks to
-            args = [a for i, a in enumerate(args) if not i or args[i - 1]
-                    not in ("-C", "--directory", "-d")]
+            args = [a for i, a in enumerate(args)
+                    if not plain(a).startswith("--directory=")
+                    and not (i and re.match(r"^(-[A-Za-z]*C|--directory|-d)$",
+                                            args[i - 1]))]
         deep = any(re.match(r"^-[A-Za-z]*[rR]|^--recursive$", plain(a))
                    for a in args) or exe in ("tar", "unzip")
         return no(named(args + fed, dirs=deep), f"`{exe}` names it")
