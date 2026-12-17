@@ -86,17 +86,17 @@ One Python package, `src/wordfreq/`, with no third-party dependencies.
 `counter.py` holds the pure logic; `cli.py` is a thin argparse wrapper
 over it. Tests live in `tests/` and run under `python3 -m unittest
 discover -s tests` -- stdlib only, so the toy needs nothing installed.
-A small script writes the run's metrics to `results/metrics.json` so the
+A small script writes the run's metrics to a file it is given, so the
 loop's success criteria can be checked off disk.
 
 ## Components
 - `src/wordfreq/counter.py` — `count_words(text: str) -> dict[str, int]`
 - `src/wordfreq/cli.py` — reads a file path, prints the top N words
-- `scripts/report.py` — runs the suite, writes `results/metrics.json`
+- `scripts/report.py <file>` — runs the suite, writes the metrics there
   (counts passing tests via `unittest`, exercises the CLI once)
 
 ## Data
-`results/metrics.json` is a flat object:
+The metrics file is a flat object:
 `{"tests_passed": <int>, "cli_ok": <0|1>}`
 EOF
 
@@ -108,11 +108,10 @@ report its results to a file the driver can check. This serves the
 whole direction: it is the first and only thing the toy is for.
 
 ## Reached
-`tests_passed >= 3`, `tests_failed == 0` and `cli_ok == 1` in
-`results/metrics.json`. `cli_ok` is 1 only when the CLI, run on a file
-holding the sample below, prints exactly the expected lines. That file
-is the goal's pointer: each experiment writes its own record under
-`results/<experiment>/` and also refreshes `results/metrics.json`.
+`tests_passed >= 3`, `tests_failed == 0` and `cli_ok == 1` in the newest
+finished experiment's `results/<experiment>/metrics.json`. `cli_ok` is 1
+only when the CLI, run on a file holding the sample below, prints
+exactly the expected lines.
 
 Sample text: `The cat and the dog. The DOG, the cat!`
 Expected output, one word and its count per line: `the 4`, `cat 2`,
@@ -149,11 +148,11 @@ probe: `python3 -V` -> Python 3.12 or later on this host.
   "budgets": {"max_usd": 20, "max_experiments": 3, "max_wall_hours": 3},
   "reached": [
     {"metric": "tests_passed", "op": ">=", "value": 3,
-     "source": "results/metrics.json"},
+     "source": "results/*/metrics.json"},
     {"metric": "tests_failed", "op": "==", "value": 0,
-     "source": "results/metrics.json"},
+     "source": "results/*/metrics.json"},
     {"metric": "cli_ok", "op": "==", "value": 1,
-     "source": "results/metrics.json"}
+     "source": "results/*/metrics.json"}
   ],
   "forbid_text": ["pip install", "pip3 install", "uv pip", "uv add",
                   "curl ", "wget "],

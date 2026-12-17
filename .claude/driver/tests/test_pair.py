@@ -461,6 +461,23 @@ class TestExplore(PairCase):
         self.assertIn("a goal on data no trial saw confirms it",
                       (self.tmp / "views" / "status.html").read_text())
 
+    def test_a_number_the_audit_found_unearned_comes_off(self):
+        self.explore()
+        self.try_("one call", 0.2, mark="simplest")
+        self.try_("too good", 1.0)
+        self.try_("two examples", 0.6)
+        self.audit({"verdict": "FINDINGS", "findings": [
+            "defect: trial 2 reads the references"],
+            "void": [{"n": 2, "why": "reads the references"}]})
+        out = self.run_cmd("pair", "end", "done")
+        self.assertIn("best 0.6 (#3 two examples)", out)
+        known = loop.findings_read()["known"][0][1]
+        self.assertIn("acc 0.6 (#3: two examples)", known)
+        self.assertEqual(loop.findings_read()["ruled_out"], [])
+        text = next((self.tmp / "journal").glob("*-pair.md")).read_text()
+        self.assertIn("#2 acc no score -- void: too good [reads the", text)
+        self.assertIn("#3 acc 0.6 -- better: two examples", text)
+
     def test_what_did_not_win_is_ruled_out(self):
         self.explore()
         self.try_("one call", 0.5, mark="simplest")

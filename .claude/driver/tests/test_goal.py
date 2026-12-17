@@ -233,6 +233,115 @@ class TestPreview7Goal(GoalWorld):
         self.assertNotIn("S1  accept", out.getvalue())
 
 
+    def test_three_questions_at_most_the_rest_is_disclosed(self):
+        real = self.evaluator
+
+        def evaluator(st, prompt):
+            real(st, prompt)
+            if prompt.startswith("Mode 6"):
+                self.assertIn("at most 3 questions", prompt)
+                v = json.loads(loop.VERDICT.read_text())
+                v["decisions"] = [f"question {k}?" for k in range(1, 6)]
+                v["disclosed"] = ["n counts retries once"]
+                loop.VERDICT.write_text(json.dumps(v))
+        self.evaluator = evaluator
+        (self.tmp / "logs" / "denials.log").write_text(
+            "2020-01-01T00:00:00+08:00\tplanner\told\tx\tnet=forbid token=a\n"
+            + "".join(f"2099-01-01T00:00:00+08:00\t{r}\tno\tx\tnet={n} "
+                      f"token=a\n" for r, n in (("evaluator", "forbid"),
+                                                ("planner", "forbid"),
+                                                ("evaluator", "core"))))
+        gs = self.run_goal()
+        text = (self.tmp / gs["packet"]).read_text()
+        asked = text[text.index("## Decisions only"):
+                     text.index("## Disclosed (nothing to answer)")]
+        self.assertEqual(asked.count("\n- S"), 3)
+        told = text[text.index("## Disclosed"):text.index("## The chain")]
+        for want in ("- question 4?", "- question 5?",
+                     "- n counts retries once",
+                     "the hook refused 3 call(s) while this goal ran "
+                     "(evaluator 2, planner 1), 2 of them on what you "
+                     "forbade"):
+            self.assertIn(want, told)
+        self.assertIn("refused nothing", loop.refusals("3000"))
+
+
+class TestWhatReachedReads(DriverCase):
+    """preview.16: a `source` with a wildcard is the newest finished
+    experiment's own file, as its contract names it."""
+
+    def experiment(self, n, outcome, source, **extra):
+        rec = f"2026010{n}-000000-modify"
+        raw = self.tmp / "journal" / "raw" / rec
+        raw.mkdir(parents=True)
+        (raw / "Experiment.md").write_text(md_contract("E", {"criteria": [
+            {"metric": "acc", "op": ">", "value": 0, "source": source}],
+            **extra}))
+        return {"n": n, "outcome": outcome, "record": f"journal/{rec}.md"}
+
+    def read(self, exps, *reached):
+        return loop.goal_criteria({"reached": list(reached) or [
+            {"metric": "acc", "op": ">=", "value": 0.4,
+             "source": "results/*/score.json"}]}, {"experiments": exps})
+
+    def test_the_newest_finished_experiment_that_holds_the_number(self):
+        for k, body in ((1, {"acc": 0.5}), (2, {"acc": 0.6}),
+                        (3, {"acc": 0.7}), (4, {"f1": 1}), (9, {"acc": 1})):
+            self.results(body, f"results/e{k}/score.json")
+        exps = [self.experiment(1, "done", "results/e1/score.json"),
+                self.experiment(2, "answered", "results/e2/score.json"),
+                self.experiment(3, "ended", "results/e3/score.json"),
+                self.experiment(4, "done", "results/e4/score.json"),
+                self.experiment(5, "done", "results/e5/other.json")]
+        # 3 ended on a defect, 4 measured something else, nobody answers
+        # for e9's file
+        c = self.read(exps)[0]
+        self.assertEqual((c["source"], c["experiment"]),
+                         ("results/e2/score.json", 2))
+        self.assertTrue(loop.check_criteria({"criteria": [c]})[0])
+        self.assertEqual(self.read([])[0]["source"], "results/*/score.json")
+        self.assertFalse(loop.check_criteria({"criteria": self.read([])})[0])
+        # a plain path is read as it always was
+        fixed = {"metric": "acc", "op": ">=", "value": 0.4,
+                 "source": "results/e9/score.json"}
+        self.assertEqual(self.read(exps, fixed), [fixed])
+
+    def test_reported_values_come_from_a_file_that_holds_them_all(self):
+        self.results({"a": 1, "b": "x"}, "results/e1/s.json")
+        self.results({"a": 1}, "results/e2/s.json")
+        exps = [self.experiment(1, "done", "results/e1/s.json"),
+                self.experiment(2, "done", "results/e2/s.json")]
+        c = self.read(exps, loop.norm_criterion(
+            {"reports": ["a", "b"], "source": "results/*/s.json"}))[0]
+        self.assertEqual(c["experiment"], 1)
+
+    def test_numbers_of_two_experiments_are_asked_about(self):
+        self.results({"acc": 0.5}, "results/e1/score.json")
+        self.results({"speed": 9}, "results/e2/speed.json")
+        exps = [self.experiment(1, "done", "results/e1/score.json"),
+                self.experiment(2, "done", "results/e2/speed.json")]
+        g = {"reached": [
+            {"metric": "acc", "op": ">=", "value": 0.4,
+             "source": "results/*/score.json"},
+            {"metric": "speed", "op": "<=", "value": 10,
+             "source": "results/*/speed.json"}]}
+        self.assertIn("come from experiments 1 (results/e1/score.json), 2 ("
+                      "results/e2/speed.json): say whether they describe ONE",
+                      loop.one_system(g, {"experiments": exps}))
+        self.assertEqual(loop.one_system(
+            {"reached": g["reached"][:1]}, {"experiments": exps}), "")
+
+    def test_an_experiment_whose_file_matches_is_counted(self):
+        loop.GOAL_MD.write_text(md_contract("Goal", {"reached": [
+            {"metric": "acc", "op": ">=", "value": 0.4,
+             "source": "results/*/score.json"}]}))
+        for cfg, want in (
+                ({"criteria": [{"source": "results/e1/score.json"}]}, True),
+                ({"score": "results/e1/score"}, True),
+                ({"criteria": [{"source": "results/e1/x.json"}]}, False)):
+            self.assertEqual(loop.is_counted(cfg), want)
+
+
 class TestGoalChain(GoalWorld):
     """A frozen goal runs as a chain of experiments to its sign-off,
     with no human between."""

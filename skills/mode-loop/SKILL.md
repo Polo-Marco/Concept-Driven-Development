@@ -2,7 +2,7 @@
 name: mode-loop
 description: The Goal Setter + loop launcher. Verifies the loop machinery is installed, opens with what Findings.md learned since the last sign-off, writes the user's goal with them into Goal.md (what counts as reached and as impossible, budgets, models, the human-effort budget), and hands off to the driver, which chains experiments until the goal is reached or shown impossible. Its second part is the experiment-contract rules the Strategist follows. The only "do" command.
 author: framework
-version: 8.4.0-preview.15
+version: 8.4.0-preview.16
 ---
 
 # Mode: Loop — `[loop] <goal>`
@@ -44,9 +44,9 @@ degraded loop produces a false record of how the work was done.
    the answer, the conclusion audit, what Findings learned, and the
    samples it chose for them to inspect. Their verdict goes in their own
    words: `python3 .claude/driver/loop.py signoff accept|caveats|reject
-   "<their words>"`. Never sign off for them. If the packet lists
-   `## Decisions only you can make`, ask each one by its number
-   (`S1`…) and put the answers in their words.
+   "<their words>"`. Never sign off for them. Ask each of its
+   `## Decisions only you can make` (three at most) by number (`S1`…),
+   in their words; `## Disclosed` is read out and asks nothing.
    A signed-off goal's `Findings.md` lives on its `loop/<goal>` branch:
    if `git branch --no-merged` lists it, merge it first, or this
    discussion starts from stale ground (`start` refuses until then).
@@ -66,10 +66,12 @@ degraded loop produces a false record of how the work was done.
 
 ### 2. Check the goal against the direction
 
-Read `Concept.md`. It is the direction, vague on purpose — not a spec.
-The goal must serve it. If it does not — the project has turned — stop:
-the user changes the direction in `[discuss]` first. Do not edit
-`Concept.md` here, and do not write experiments into it.
+Read `Concept.md` and `Design.md`. Show the user every sentence of the
+one this goal departs from and every `decided` row of the other it
+leaves behind, and settle each before the goal is written: either the
+goal is wrong, or the line goes. A dead row is deleted here, with them;
+the direction itself turns in `[discuss]`, first. Do not write
+experiments into `Concept.md`.
 
 ### 3. Write the goal with the user
 
@@ -100,8 +102,10 @@ Ask, until each is answered:
   not a goal: `[pair]` explores it in hours.
 - **What counts as reached.** A number → a `reached` criterion
   (`metric op value @ source`) the driver checks after every
-  experiment; its `source` is a path the experiments will write (e.g.
-  `results/best.json`). Not a number ("a conclusive answer, either
+  experiment. Its `source` is a pattern over the experiments' own files
+  (`results/*/score.json`): the driver reads the newest finished one
+  whose contract names it; nothing is published. Never a count of
+  refused calls: the driver lists those. Not a number ("a conclusive answer, either
   way"; "every PDF converted and my samples pass") → say it in words
   for the Evaluator; the Strategist declares it and an Evaluator must
   confirm. A clear NO reaches a verification goal as a YES does.
@@ -221,7 +225,7 @@ inspect at the end.]
   "budgets": {"max_usd": 400, "max_experiments": 10,
               "max_gpu_hours": 60, "max_network_wait_min": 120},
   "reached": [{"metric": "pinchbench", "op": ">=", "value": 0.432,
-               "source": "results/best.json"}],
+               "source": "results/*/score.json"}],
   "human_effort": "inspect 3 transcripts the audit picks",
   "human_display": ["the transcript beside the task it answers"],
   "forbid_read": ["data/private"], "forbid_text": ["api.openai.com"],
@@ -235,8 +239,8 @@ inspect at the end.]
 
 The prose is the source of truth; the Contract block mirrors it. Read
 the contract back by the JSON's semantics and end with: *"The goal is
-reached when `pinchbench` in `results/best.json` is `>= 0.432` (0.412
-now), or when the Strategist declares it and an Evaluator confirms; it
+reached when the newest experiment's `score.json` has `pinchbench`
+`>= 0.432` (0.412 now), or when the Strategist declares it and an Evaluator confirms; it
 stops, NOT reached (which is not "impossible"), at $400 or 10
 experiments. At the end I will ask you to inspect 3 transcripts.
 **Nothing else decides it.** Correct?"*
@@ -271,7 +275,7 @@ python3 .claude/driver/loop.py check    # the gates, for $0
 python3 .claude/driver/loop.py start    # worktree, detached driver
 ```
 
-Relay `start`'s output, then stay available:
+Relay its output, then stay available:
 
 - `status` → `python3 .claude/driver/loop.py status`, relayed. The
   driver's output is `logs/driver.log` in the worktree (`tail -f`).
@@ -299,11 +303,10 @@ Relay `start`'s output, then stay available:
   .claude/driver/loop.py end-experiment "<why>"`: it ends at the next
   safe point (a running trial within a minute) and is closed out.
   Never cut a budget to end one.
-- **Any manual change under a running goal gets a note the moment it is
-  made**: `python3 .claude/driver/loop.py note "<what and why>"`.
+- **Any manual change under a running goal gets a note at once**:
+  `python3 .claude/driver/loop.py note "<what and why>"`.
 - **A `machine_stopped` alert** needs a person: say what the machine
-  needs (a login, disk, the network); after it is fixed, `start`
-  resumes. **A `goal_redirect` alert** is the direction itself: step 1.
+  needs (a login, disk, the network); then `start` resumes. **A `goal_redirect` alert** is the direction itself: step 1.
 - **At the end**, `goal_finished`: open the packet with the user (step
   1.1). Never sign off yourself.
 
@@ -322,23 +325,25 @@ it. These rules decide whether its numbers mean anything.
 `results/<experiment>/…`. `check_criteria()` reads a file, not a run;
 a path an earlier experiment wrote reads its number as this one's. ✗
 `results/mmmu/latest.json`; ✓ `results/e12-lora/mmmu.json`. The
-driver refuses a source that already exists. (The Goal's `reached`
-source is the one stable pointer, and its provenance is audited.)
+driver refuses a source that already exists.
+
+**The ruler's number is the driver's.** `"score": "results/<exp>/out"`
+names the directory the experiment fills; the driver scores it into
+`results/<exp>/out.json`.
 
 **Never point a criterion at the answer.** A criterion is a gate: the
 experiment STOPS on it. *If this number came back just under the bar,
 would we want to stop — or record it and read it?* If *record*, it is
-named under the experiment's one `reports` criterion (in the file as a
-number, or it fails closed) and the reading goes in the direction
-section's outcomes. A quantity an
+named under the experiment's one `reports` criterion (a value in the
+file; `null` fails) and the reading goes in the direction section's
+outcomes. A quantity an
 experiment exists to MEASURE is never also its gate. A tripwire is a
 separate criterion far from the measurement.
 
 **Every outcome is pre-registered.** The direction section says what
 each result would mean — the negative included — and what it makes
-Known or Ruled out. An outcome the contract pre-registered as a stop
-ends the experiment as ANSWERED (`escalation_kind: result`), not
-failed.
+Known or Ruled out. One pre-registered as a stop ends the experiment as
+ANSWERED (`escalation_kind: result`), not failed.
 
 **A number's provenance is a probe someone ran — and so is a fact's.**
 Every number and fact a criterion, Test Contract, routing rule or
@@ -407,10 +412,10 @@ and the final pass are always audited), `monitor.kill_grace_s`
 DO:
 - Refuse to run if the machinery, `Concept.md` or `Findings.md` is
   missing (step 0). Never degrade to a manual relay.
-- Open with the pending sign-off and the new Findings (step 1).
+- Open with the pending sign-off and new Findings (step 1).
 - Write the goal WITH the user: what it moves, reached, impossible,
   budgets, human effort, constraints, models — read back by the JSON.
-- Run `loop.py start` yourself after confirmation.
+- Run `loop.py start` yourself once confirmed.
 
 DO NOT:
 - Sign off, or answer a sign-off, for the user.

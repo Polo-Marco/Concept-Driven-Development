@@ -117,6 +117,8 @@ def run(r: dict, out: str, root: Path) -> tuple:
 
 
 def rows(root: Path) -> list:
+    """Every row of the scoreboard. One an audit took off (`void`, a line
+    of its own: the file is only ever added to) has no number any more."""
     try:
         text = (root / SCORES).read_text()
     except OSError:
@@ -129,24 +131,34 @@ def rows(root: Path) -> list:
             continue
         if isinstance(d, dict):
             out.append(d)
-    return out
+    void = {d["void"]: str(d.get("why", "")) for d in out if "void" in d}
+    return [{**d, "value": None, "scores": {}, "verdict": "void",
+             "why": void[d["n"]]} if d.get("n") in void else d
+            for d in out if "void" not in d]
 
 
 def board(r: dict, root: Path) -> dict:
     """The rows that compare with each other now, and the ones that
-    matter: the simplest way, the best so far, the ceiling."""
+    matter: the simplest way, the best so far, the ceiling. Each verdict
+    is read off the numbers again, so a row taken off stops being what
+    the later ones were worse than."""
     k = key(r, root)
-    mine = [x for x in rows(root) if x.get("ruler") == k]
+    mine = [dict(x) for x in rows(root) if x.get("ruler") == k]
     scored = [x for x in mine if number(x.get("value"))]
     sign = -1 if r.get("better") == "lower" else 1
+    top = None
+    for x in scored:
+        x["verdict"] = verdict(x["value"], top, r)
+        if x.get("mark") != "ceiling" and (
+                top is None or sign * (x["value"] - top["value"]) > 0):
+            top = x
 
     def last(mark):
         return next((x for x in reversed(scored) if x.get("mark") == mark),
                     None)
     return {"key": k, "rows": mine, "simplest": last("simplest"),
             "ceiling": last("ceiling"),
-            "best": max((x for x in scored if x.get("mark") != "ceiling"),
-                        key=lambda x: sign * x["value"], default=None)}
+            "best": top}
 
 
 def verdict(value, best, r: dict) -> str:
@@ -167,8 +179,10 @@ def next_n(root: Path) -> int:
 
 
 def add(row: dict, root: Path) -> dict:
-    """Append one row, numbered across the project."""
-    row = {"n": row.get("n") or next_n(root), **row}
+    """Append one line: a row, numbered across the project, or the
+    `void` of one."""
+    if "void" not in row:
+        row = {"n": row.get("n") or next_n(root), **row}
     p = root / SCORES
     p.parent.mkdir(parents=True, exist_ok=True)
     with p.open("a") as fh:
@@ -193,8 +207,10 @@ def summary(r: dict, root: Path) -> str:
 
     def one(k):
         x = b[k]
-        return f"{k} {x['value']:.4g} (#{x['n']} {x['what'][:60]})" if x \
-            else f"no {k} scored yet"
+        if not x:
+            return f"no {k} scored yet"
+        what = x["what"] if len(x["what"]) <= 60 else x["what"][:59] + "…"
+        return f"{k} {x['value']:.4g} (#{x['n']} {what})"
     return (f"{r['main']} ({r.get('better', 'higher')} is better, noise "
             f"{r['noise']:g}): " + " · ".join(
                 [one("simplest"), one("best")]

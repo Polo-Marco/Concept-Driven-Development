@@ -1,7 +1,7 @@
 ---
 name: mode-pair
 description: The Pair persona. The user is present, or coming back every little while, and wants the system changed, measured or explored with them, now. One session decides with the user, records the decision in Design.md, changes code and tests, re-runs the example and shows the pages. Given a question and hours it explores, trying one thing after another while the driver scores each. A long run is launched through the driver (pair run), never from the session's own shell. The driver opens and closes the session and audits what it committed.
-version: 8.4.0-preview.15
+version: 8.4.0-preview.16
 ---
 
 # Mode: Pair — `[pair] [what the user wants]`
@@ -146,7 +146,8 @@ noise. You neither score nor write rows.
   `Design.md` as `decided` when the user says so.
 
 `pair end` files the best beside the simplest way, and what did not
-win; its audit scores both again.
+win; its audit scores both again and takes a number that was not earned
+off the scoreboard.
 
 ## Step 4 — close the session
 

@@ -2469,3 +2469,67 @@ measured on day fourteen, in a two-hour trial outside the loop.
 Hook changes are now replayed over a project's real commands before they
 ship (MAINTENANCE.md): 18,148 of them here, which found four false
 denials no test had imagined, two in the new code's first draft.
+
+### 8.4.0-preview.16 — the driver keeps the books; a design that can be beaten
+
+Source: the same retro (`journal/retro-20261217-twaiocrv2.md`),
+proposals 2, 4 and 5, agreed with the user 2026-12-17.
+
+1. **HOW leaves `Concept.md`** (`mode-init`, `mode-discuss`). From
+   2026-12-05 the direction named a layered pipeline, three models a
+   layer, an arbiter that only picks. Forty-four experiment contracts
+   never put one model reading the whole page beside it; an audit cited
+   the layer count as the spec. The direction holds what is wanted and
+   what must never happen; a method is a `Design.md` row.
+2. **A `decided` row binds what is built, not what is measured**
+   (`cdd-strategist`, `cdd-evaluator` Mode 1, K4). The Strategist was
+   told "build it if it is not built, never contradict it", which left
+   no way to spend one experiment on a rival. Now a simpler way may be
+   measured at any time, and one that beats the design past the ruler's
+   noise is a `redirect` with both rows: the design is the user's, so
+   only they change it.
+3. **A turn retires the old rows** (`mode-discuss`, `mode-loop` §2,
+   `design_problems()`, the goal review's questions). Ten of 22 decided
+   rows described a pipeline nobody ran any more, and six of 21 edits of
+   the page only cut words to meet its cap. The Goal Setter lists what a
+   goal departs from; the cap's message says delete before shorten.
+4. **The goal reads the experiments' own files** (`goal_criteria()`). A
+   `reached` source may be a pattern. The driver reads the newest
+   experiment that finished (`done` or `answered`: its files were
+   audited) whose own contract names a matching file that holds the
+   metric; a file nobody answers for is never evidence. Six experiments
+   of one project did nothing but write the one file `reached` named
+   ($103, 7.5 h). Numbers that come from two experiments may describe
+   two systems: the conclusion audit is asked.
+5. **The driver scores an experiment** (`"score"`,
+   `score_experiment()`, `book_score()`). 66 % of that project's source
+   sat in packages named after experiments, half of it summaries and
+   checks, and four of its last eight replans were defects there. The
+   directory is scored after the ticket that changed it, so a red bar
+   still reaches an Evaluator that can replan; the numbers file is
+   written from the driver's own copy each time the criteria are read;
+   the row is booked once, at close-out, and an experiment that ended on
+   a defect leaves no number to compare with.
+6. **The ruler stands still** (`plan_problems()`): a ticket whose
+   Boundary reaches a file the ruler is made of is refused, unless the
+   goal `moves` the ruler itself. An experiment that may edit the scorer
+   measures itself.
+7. **An audit can take a row off** (`void`). The closing audit of an
+   exploration is the only one its numbers get; a `defect:` in Findings
+   left the number standing as the best. The line is added, never
+   removed, and every later verdict is read off the numbers again.
+8. **A reported value need not be a number.** Two lists
+   (`screen_models_used`, `scoreboard_methods`) read red for not being
+   one. Nothing is compared with a reported value; `null`, an empty
+   string and NaN still say there is none.
+9. **Three questions at sign-off** (`DECISIONS_MAX`, `disclosed`). Five
+   sign-offs asked 41, of which 27 were counting rules and disclosures,
+   and were answered "as you suggest". A question is one whose answer
+   changes what happens next; a fourth is listed, not asked.
+10. **The driver counts refusals** (`refusals()`): two redirects and
+    several replans were about how to count a refused call. The final
+    evaluation lists them; they are never a bar.
+
+Not done: counting private paths, outside connections or left-over
+containers for an experiment (a project's own rules decide what those
+are); a score on held-out data booked beside the ruler's.

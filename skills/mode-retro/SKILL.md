@@ -1,7 +1,7 @@
 ---
 name: mode-retro
 description: The Coach persona. Reads the session journal across loops, surfaces patterns in what went well and what didn't (grounded in logged feedback, not feelings), and recommends concrete framework/skill/rule improvements. Changes no code.
-version: 8.2.6
+version: 8.4.0-preview.16
 ---
 
 # Mode: Retro (The Coach)
@@ -41,6 +41,10 @@ User types `[retro]` — optionally scoped:
   with evidence (a commit, a `file:line`, or the loop where it showed).
   This table opens your summary. A recommendation that did not land is
   a finding in its own right.
+- **The number next.** `python3 .claude/driver/loop.py ruler`: what
+  each goal and exploration moved, what that cost, and where the best
+  stands beside the simplest way. Goals that moved nothing, or a system
+  the simplest way beats, come before any finding about process.
 - Read the relevant `journal/*.md` **summaries** (Tier 1): one record
   per experiment (Outcome, tickets, iterations, notable events), and
   per goal a `journal/goal-*.md` final evaluation — the answer, the

@@ -26,19 +26,26 @@ class TestReports(DriverCase):
         ok, r = loop.check_criteria(cfg)
         self.assertFalse(ok)
         self.assertEqual(r[1]["why"], "source file does not exist")
-        self.results({"metrics": {"n_runs": 3, "loss": 0.1, "acc": None}},
-                     "results/e1/summary.json")
-        ok, r = loop.check_criteria(cfg)
-        self.assertFalse(ok)
-        self.assertEqual(r[1]["actual"], 2)
-        self.assertIn("not in the file as a number: acc, seconds",
-                      r[1]["why"])
+        for none in (None, "", float("nan")):
+            self.results({"metrics": {"n_runs": 3, "loss": 0.1,
+                                      "acc": none}},
+                         "results/e1/summary.json")
+            ok, r = loop.check_criteria(cfg)
+            self.assertFalse(ok)
+            self.assertEqual(r[1]["actual"], 2)
+            self.assertIn("the file holds no value for: acc, seconds",
+                          r[1]["why"])
         self.assertIn("FAIL values_not_reported == 0", loop.criteria_line(r[1]))
         self.results({"metrics": {"n_runs": 3, "loss": 0.1, "acc": 0.0,
                                   "seconds": 12}}, "results/e1/summary.json")
         ok, r = loop.check_criteria(cfg)
         self.assertTrue(ok)
         self.assertEqual(len(r), 2)
+        # nothing is compared with it, so it need not be a number
+        self.results({"metrics": {"n_runs": 3, "loss": ["a", "b"],
+                                  "acc": "refused", "seconds": False}},
+                     "results/e1/summary.json")
+        self.assertTrue(loop.check_criteria(cfg)[0])
 
     def test_a_malformed_reports_list_is_refused(self):
         for bad in ([], "loss", ["loss", "loss"], ["loss", 3]):

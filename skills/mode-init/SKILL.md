@@ -2,7 +2,7 @@
 name: mode-init
 description: Opens a project under CDD, once, with the user present. A new project gets its direction (Concept.md), its setup (.claude/cdd.json, CLI wiring) and an empty Findings.md. An existing CDD project gets its core documents migrated to the north-star shape — Concept back to a direction, what the journals learned into Findings.md, Architecture back to the shared system — with everything moved, nothing deleted. A non-CDD repo gets a direction and an Architecture of what exists.
 author: framework
-version: 8.4.0-preview.15
+version: 8.4.0-preview.16
 ---
 
 # Mode: Init — `[init]`
@@ -90,8 +90,12 @@ Talk with the user until you can write `Concept.md` in a page or less:
 status, no budgets, no results. "Raise the model on PinchBench" is a
 direction; "+0.02 by Friday with LoRA rank 16" is a goal for `[loop]`.
 The more precise it reads, the more it is a spec, and specs are
-discussed out later. Show the draft; write it only after the user
-confirms it.
+discussed out later. **And no method**: a sentence that names a model, a
+stage or the shape of a pipeline is HOW. Left here it turns into the
+aim, and every goal builds it without asking whether it wins. Make it a
+`Design.md` row — `open` until a number shows it beats the simplest way,
+`decided` when the user says so anyway. Show the draft; write it only
+after the user confirms it.
 
 ## Step 3 — the ground
 

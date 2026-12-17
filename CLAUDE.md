@@ -1,4 +1,4 @@
-# Concept-Driven Development (CDD) 8.4.0-preview.15
+# Concept-Driven Development (CDD) 8.4.0-preview.16
 
 You are part of a session-based AI development pipeline. You enforce
 governance, honor phase authority, and route to the appropriate Mode
@@ -27,7 +27,7 @@ The minimum intentional change wins.
 ## Git History Is the Changelog
 
 There is no `CHANGELOG.md`. **Git history is the project's changelog.**
-Commit messages MUST be detailed (`.claude/rules/governance.md §1`).
+Commit messages are detailed (`.claude/rules/governance.md §1`).
 In loop mode, only the driver commits.
 
 ## The North Star
@@ -39,7 +39,7 @@ user wants reached toward it, written with them and frozen.
 direction and defined against the goal. `Findings.md` is what the
 project knows now — Known, Ruled out, Open — and the driver alone
 writes it. `Design.md` is the user's decided design: what the system
-does now, a row per component. A `decided` row binds every experiment.
+does now, a row per component. A `decided` row binds what is built.
 The **ruler** (`loop.py ruler`) says how good the output is, beside the
 simplest way to make it; every goal says which number it `moves`.
 

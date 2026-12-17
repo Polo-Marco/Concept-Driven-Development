@@ -80,10 +80,12 @@ outage): the driver alerts and stops; `start` resumes.
    `reports` criterion (`budgets.max_*`). `check_criteria()` reads every criterion off disk. All
    fail CLOSED.
 7. **Deterministic is necessary, not sufficient.** `check_criteria()`
-   proves a number met its bar, not that it was earned; provenance is
-   the Evaluator's, which must EXECUTE rather than read. A criterion is
+   proves a number met its bar, not that it was earned: the Evaluator
+   must EXECUTE rather than read. A criterion is
    `metric@source`; it is evidence once its owning ticket ran
-   (`criteria_due()`), and its FIRST green always buys an audit.
+   (`criteria_due()`), and its FIRST green always buys an audit. A
+   goal's `source` may hold `*`: the driver reads the newest finished
+   experiment whose contract names the file (`goal_criteria()`).
 
 ## The goal
 
@@ -118,8 +120,8 @@ out and the chain goes on. Only **machine** stops the driver.
 is, on what they name) come only from `next --change | --run` and skip the
 Strategist and the contract review: the driver writes `Experiment.md`
 from their words, `Plan.md` opens with the `## Contract` block, the
-deterministic gate reads it, one closing audit follows. A run changes no tracked file; its close-out
-names what to open first.
+deterministic gate reads it, one closing audit follows. A run changes
+no tracked file.
 
 ## What the driver guarantees
 
@@ -136,11 +138,10 @@ names what to open first.
 - **Audit cadence**: first green and the final pass are always audited
   on `models.evaluator`. `evaluation_cadence` `milestone` (the default)
   audits a ticket that runs a trial, writes a criterion's `source`,
-  precedes a Trial ticket or says `Audit: required`; the others wait
-  for that audit, which covers them (`per-iteration`: every ticket;
-  `final-pass`: none between). A per-ticket audit is skipped for
-  `Audit: deferred`, a Trial ticket whose Generator changed nothing,
-  and a run; it uses `models.evaluator_audit` when named. An audit leaves
+  precedes a Trial ticket or says `Audit: required`; it covers the
+  others (`per-iteration`: every ticket; `final-pass`: none between). A per-ticket audit is skipped for
+  `Audit: deferred`, a Trial ticket whose Generator changed nothing and
+  a run; it uses `models.evaluator_audit` when named. An audit leaves
   no trace: files it changed besides `Evaluation.md`/`verdict.json` are
   restored.
 - **A panel of evaluators** (`models.panel` in `Goal.md` or
@@ -148,22 +149,21 @@ names what to open first.
   reviews the goal, a declaration and the conclusion, and the contract
   and first green of a **counted** experiment (`"counted": true`, or a
   criterion whose `source` the goal's `reached` reads) — each member blind,
-  in its own snapshot of the tree, in parallel. The driver combines:
+  in its own snapshot. The driver combines:
   a review or a first green is blocked only by a `blockers` entry whose
   evidence it reproduces (a quote in a file, a command whose output
-  contains `expect`); an unbacked concern is carried as advice. A declaration
+  contains `expect`); an unbacked one is carried as advice. A declaration
   goes by majority (a tie rejects). The conclusion shows every member's
-  audit. One usable verdict decides alone, disclosed.
+  audit. One usable verdict decides, disclosed.
 - **Carry**: `carry` lines reach every later dispatch until a verdict
   lists their id as `resolved`. A `backlog` line opens with its kind:
   `defect:` is carried instead, `fact:` becomes Known, `question:` Open,
   `debt:` (or none) stays in the record. Open carry becomes Open.
-- **Adjudication (Mode 3)** for a Generator stop, an exhausted retry
-  cap or a trial dying twice alike: REPLAN / RETRY / ESCALATE.
+- **Adjudication (Mode 3)** for a stop, an exhausted retry cap or a
+  trial dying twice alike: REPLAN / RETRY / ESCALATE.
 - **Dead sessions**: re-dispatched once. Connectivity deaths stop the
   clock and probe every 60 s up to `budgets.max_network_wait_min`
-  (default 120), then the machine cannot continue. An Evaluator that
-  wrote no verdict is asked once more.
+  (default 120). An Evaluator that wrote no verdict is asked once more.
 - **Trial checks**: no model watches a trial. The driver kills on its
   own clock — `stall` is `now − max(mtime(log), mtime(writes:))` against
   `stall_min` (none, no stall kill) — and on a `kill_on:` string of the
@@ -178,7 +178,9 @@ names what to open first.
 - **The number first**: a goal says which number it `moves`, read from
   the ruler's scoreboard (`journal/scores.jsonl`), what `Concept.md`
   names that it delivers, or the user's sentence why neither. The status
-  page and final evaluation open with it.
+  page and final evaluation open with it. The driver scores an
+  experiment's `score` directory and books the row; no ticket may write
+  what the ruler is made of.
 - **The owner's pages**: at each close-out the driver runs
   `scripts/example.sh` (one input end to end, writing
   `views/example.html`) and rewrites `views/status.html`. A missing or
@@ -208,10 +210,9 @@ python3 .claude/driver/loop.py signoff accept|caveats|reject "<your words>"
 
 - `review-goal` blocks only on seven fixed checks (C1–C7), each blocker
   with the wrong ending it would cause and evidence the driver
-  reproduces; items get ids, the user accepts one with a reason, and
-  at most five questions come back. Two rounds are bought: the goal,
-  then the change; after that each open item is the user's to close.
-  What they accepted is listed in the final evaluation.
+  reproduces; the user accepts an item with a reason, and at most five
+  questions come back. Two rounds are bought: the goal, then the
+  change; after that each open item is the user's to close.
 - `start` runs the driver detached (`logs/driver.log`); it refuses an
   unreviewed goal, a signed-off goal left unmerged, and no `notify.sh`
   (`--no-push`: you watch `status`).
@@ -219,9 +220,9 @@ python3 .claude/driver/loop.py signoff accept|caveats|reject "<your words>"
   prints the merge.
 - `pair …`: `skills/mode-pair/SKILL.md`; `--help`: every option.
 
-**Push:** `.claude/driver/notify.sh` receives
-every event; a person reads `experiment_done`, `goal_finished`,
-`goal_redirect` and `machine_stopped`.
+**Push:** `.claude/driver/notify.sh` receives every event; a person
+reads `experiment_done`, `goal_finished`, `goal_redirect` and
+`machine_stopped`.
 
 ## Machine-readable artifacts
 

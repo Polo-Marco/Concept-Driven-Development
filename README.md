@@ -1,4 +1,4 @@
-# Concept-Driven Development (CDD) 8.4.0-preview.15
+# Concept-Driven Development (CDD) 8.4.0-preview.16
 
 A session-based AI development pipeline that runs itself. You set a
 **direction**, agree a **goal** toward it, and a deterministic driver
@@ -8,7 +8,7 @@ shown impossible. Then it hands you one page to judge. Every line of
 code traces back to a **Concept**; everything learned on the way is in
 **Findings**. Git is the checkpoint system and the changelog.
 
-> **Preview.** 8.4.0-preview.15 changes how a project is driven (a goal
+> **Preview.** 8.4.0-preview.16 changes how a project is driven (a goal
 > runs as a chain of experiments with no human gate between). It lives
 > on the `cdd-8.4-preview` branch; deployments stay on 8.3.x until it
 > is promoted.
@@ -43,8 +43,8 @@ no session can move its own goalposts.
 
 | File | What it is | Who writes it |
 |---|---|---|
-| `Concept.md` | The direction — vague and aspirational on purpose. "Raise the model on PinchBench." | You, in `[init]` / `[discuss]` |
-| `Design.md` | What the system does now, as you decided it: one page, a row per component (`open` / `decided` / `deferred`). A decided row binds every experiment; the driver marks which are built. | You, in `[init]` / `[discuss]` |
+| `Concept.md` | The direction — vague and aspirational on purpose. "Raise the model on PinchBench." What you want and what must never happen; how it works is `Design.md`. | You, in `[init]` / `[discuss]` |
+| `Design.md` | What the system does now, as you decided it: one page, a row per component (`open` / `decided` / `deferred`). A decided row binds what is built, never whether a simpler way may be measured beside it; the driver marks which are built. | You, in `[init]` / `[discuss]` |
 | `Goal.md` | What you want reached now, and how you will know: "+0.02", "verify this claim either way", "100 PDFs converted, I check 3". Frozen. | You, with the Goal Setter |
 | `Experiment.md` | One experiment toward the goal: the unknown it answers, what each outcome would mean, its criteria. | The Strategist |
 | `Findings.md` | What the project knows now: Known, Ruled out, Open, History. | The driver, from each experiment's close-out |
@@ -102,8 +102,19 @@ Agent:   [pair start --explore … --hours=4; runs the simplest way, then
           second look sees the first one's answer."
 ```
 
-It ends with one audit that scores the best and the simplest again.
-What won is a lead; a short goal confirms it on data no trial saw.
+It ends with one audit that scores the best and the simplest again, and
+takes a number that was not earned off the scoreboard. What won is a
+lead; a short goal confirms it on data no trial saw.
+
+**Inside a goal the driver keeps the books.** An experiment names the
+directory it fills (`"score": "results/e3/out"`): the driver runs the
+ruler on it, writes `results/e3/out.json` and books the row, and no
+ticket may touch what the ruler is made of. `Goal.md` reads the
+experiments' own files (`"source": "results/*/out.json"`, the newest
+finished one), so nothing has to gather and publish. The final
+evaluation asks you at most three questions — the ones whose answer
+changes what happens next — and lists the rest, the hook's refusals
+among them, as disclosed.
 
 ## How a Goal Runs
 
@@ -279,7 +290,10 @@ and `goal_redirect` (the Strategist found the direction wrong, an
 Evaluator agreed: change `Goal.md`, `review-goal`, `start`) are the ones
 you read; `start` refuses without it unless you pass `--no-push`.
 **Upgrading from an earlier 8.4 preview:** a goal already running goes
-on as it was; the next one needs `moves`.
+on as it was; the next one needs `moves`. Before it, set the ruler,
+delete the `Design.md` rows that no longer hold, move any method out of
+`Concept.md`, and write each forbidden path once, plainly: the hook
+holds every spelling of it.
 
 ## File Structure
 
@@ -308,7 +322,7 @@ The framework repo is itself a CDD project: retros and feedback from
 real projects go into `journal/`, `[retro] all` surfaces patterns, and a
 Maintainer session applies accepted recommendations, bumps the version
 and tags a release. Deployed projects upgrade by diffing tags
-(`git diff v8.3.3..v8.4.0-preview.15 -- CLAUDE.md .claude/ skills/`) and
+(`git diff v8.3.3..v8.4.0-preview.16 -- CLAUDE.md .claude/ skills/`) and
 re-copying — never by patching template files in place. Git history is
 the changelog. Playbook: [`MAINTENANCE.md`](MAINTENANCE.md).
 

@@ -53,6 +53,7 @@ CLI on PATH, git. Python 3.9+, stdlib only. A role may run on Cursor's
 import contextlib
 import glob
 import fcntl
+import fnmatch
 import hashlib
 import importlib.util
 import json
@@ -442,8 +443,11 @@ def contract_error(path: Path) -> str:
 # reviewer read, a line of `status` and an event per check (8,534
 # `criterion` events in one goal). One criterion now carries them all:
 # `{"reports": ["a", "b"], "source": "<file>"}`, green when the file
-# holds every one as a number. Read as `values_not_reported == 0`, so
-# every function that takes a criterion takes this one.
+# holds a value for every one. Read as `values_not_reported == 0`, so
+# every function that takes a criterion takes this one. (preview.16: any
+# value, where it had to be a number: a list of the methods compared
+# read red in one project -- nothing is compared with a reported value,
+# and `null` still says there is none.)
 REPORTS = "values_not_reported"
 MAX_CRITERIA = 12        # bars per experiment; a reports criterion is free
 MAX_TICKETS = 8          # tickets still to run in one plan
@@ -453,7 +457,7 @@ MAX_REACHED = 15         # bars in a goal's `reached`
 def norm_criterion(c):
     if isinstance(c, dict) and "reports" in c and "metric" not in c:
         return {"probe": "by construction: the count of listed values the "
-                         "file does not hold as a number", **c,
+                         "file does not hold", **c,
                 "metric": REPORTS, "op": "==", "value": 0}
     return c
 
@@ -1525,6 +1529,7 @@ def contract_problems(cfg: dict) -> list:
             if all(k in c for k in ("metric", "op", "value")):
                 problems += probe_problems(c, where)
             problems += reports_problem(c, where)
+    problems += score_problems(cfg)                         # preview.16
     budgets = cfg.get("budgets")
     if not budgets or not isinstance(budgets, dict):
         problems.append("budgets: missing -- caps are circuit breakers, "
@@ -1735,7 +1740,7 @@ def criteria_shape_problems(cfg: dict) -> list:
             f": keep the bars it stops on, and name every value it only "
             f"reports under ONE criterion, `{{\"reports\": [\"<name>\", "
             f"...], \"source\": \"<file>\"}}` (green when the file holds "
-            f"each as a number) -- or this is two experiments")
+            f"a value for each) -- or this is two experiments")
     return out
 
 
@@ -1840,7 +1845,7 @@ def moves_line(g: dict) -> str:
     if kind != "metric":
         return {"": "", "deliverable": "delivers: ", "ruler": "builds the "
                 "ruler: ", "none": "moves no number: "}[kind] + text
-    c = next((c for c in g.get("reached") or []
+    c = next((c for c in goal_criteria(g)
               if isinstance(c, dict) and c.get("metric") == text), None)
     r = check_criteria({"criteria": [c]})[1][0] if c else {}
     now_ = r.get("actual")
@@ -1862,10 +1867,162 @@ def ruler_note() -> str:
     r = ruler_cfg()
     if not r:
         return ""
-    return (f"\n\nThe project's ruler: `{r['command']}` -- {ruler_line()}. "
-            f"An experiment that produces output scores it with this "
-            f"command and says in its outcomes how it compares with the "
-            f"simplest way; {ruler.SCORES} holds every row.")
+    return (f"\n\nThe project's ruler: `{r['command']}` -- {ruler_line()} "
+            f"({ruler.SCORES} holds every row). An experiment that "
+            f"produces output names that directory in its contract as "
+            f"`\"score\": \"results/<experiment>/out\"`: the driver runs the "
+            f"ruler on it and writes the numbers to `results/<experiment>/"
+            f"out.json`, which a criterion may read. Its outcomes say how "
+            f"that compares with the simplest way. A way SIMPLER than the "
+            f"design may be measured at any time; a `decided` row binds "
+            f"what is built, not what is measured. One that beats the "
+            f"design past the noise is a `redirect`, with both rows.")
+
+
+# preview.16 (journal/retro-20261217-twaiocrv2.md, problem 5): 66 % of one
+# project's code sat in packages named after experiments, half of it
+# summaries, aggregates and checks, and four of its last eight replans
+# were defects of that bookkeeping; none was about a model's output. An
+# experiment names the directory it fills; the driver scores it, writes
+# the numbers and books the row.
+
+def score_file(cfg: dict) -> str:
+    """Where the driver writes the numbers of an experiment's `score`
+    directory: beside it, as `<directory>.json`. "" without one."""
+    d = cfg.get("score")
+    return f"{d.strip().rstrip('/')}.json" \
+        if isinstance(d, str) and d.strip().rstrip("/") else ""
+
+
+def score_problems(cfg: dict) -> list:
+    """What is wrong with a contract's `score`, and with a criterion that
+    reads its numbers."""
+    if cfg.get("score") is None:
+        return []
+    f, r = score_file(cfg), ruler_cfg()
+    d = inside_project(f[:-5]) if f else None
+    if d is None or d == Path(os.path.abspath(ROOT)):
+        return ["score: the output directory the ruler scores, a path "
+                "inside the project only this experiment writes"]
+    if not r:
+        return ["score: this project has no ruler, so there is nothing to "
+                "score it with: leave it out"]
+    known = set((ruler.board(r, ROOT)["simplest"] or {}).get("scores") or {})
+    asked = {x for c in cfg.get("criteria") or []
+             if isinstance(c, dict) and c.get("source") == f
+             for x in (c["reports"] if isinstance(c.get("reports"), list)
+                       else [c.get("metric")])}
+    odd = sorted(str(x) for x in asked - known) if known else []
+    return [f"criteria read {', '.join(odd)} from {f}, and the ruler "
+            f"prints only {', '.join(sorted(known))}"] if odd else []
+
+
+def score_note(cfg: dict) -> str:
+    """What a Planner and a reviewer are told of `score`."""
+    f = score_file(cfg)
+    return (f"\n`score` in the contract is the driver's: it runs the "
+            f"project's ruler on `{f[:-5]}/` after each ticket that changes "
+            f"it and writes the numbers to `{f}`. NO ticket writes or owns "
+            f"`{f}`, and none needs a summary script for them; the ticket "
+            f"that fills the directory smoke-tests the ruler on one item "
+            f"first.\n") if f else ""
+
+
+def tree_stamp(d: Path) -> str:
+    """The files under `d`, by name, size and time; "" for none."""
+    h, n = hashlib.sha256(), 0
+    for p in sorted(x for x in d.rglob("*") if x.is_file()):
+        s, n = p.stat(), n + 1
+        h.update(f"{p.relative_to(d)}\0{s.st_size}\0{s.st_mtime_ns}\n"
+                 .encode())
+    return h.hexdigest()[:16] if n else ""
+
+
+def score_experiment(cfg: dict, st: dict) -> bool:
+    """Run the ruler on the contract's `score` directory when a ticket
+    has changed it, and write the numbers beside it; True when it ran.
+    The numbers are the driver's own: the file is written from the
+    driver's copy each time the criteria are read, whatever a session
+    left there."""
+    f, r = score_file(cfg), ruler_cfg()
+    d = inside_project(f[:-5]) if f else None
+    files = tree_stamp(d) if r and d and d.is_dir() else ""
+    if not files:
+        return False
+    k = ruler.key(r, ROOT)
+    had = st.get("score") or {}
+    fresh = had.get("stamp") != f"{k} {files}"
+    if fresh:
+        nums, why = ruler.run(r, f[:-5], ROOT)
+        had = st["score"] = {"stamp": f"{k} {files}", "ruler": k,
+                             "out": f[:-5], "nums": nums, "why": why}
+        event("scored", detail=f"{f[:-5]}: " + (why or ", ".join(
+            f"{a} {b:.4g}" for a, b in nums.items())))
+    save(ROOT / f, had["nums"] or {"error": had["why"]})
+    return fresh
+
+
+def book_score(st: dict, exp: dict, record: str) -> str:
+    """The experiment's one row on the scoreboard, at its close-out. An
+    experiment that ended on a defect leaves no number to compare with:
+    nothing showed its output was earned."""
+    s, r = st.get("score") or {}, ruler_cfg()
+    if not s or not r:
+        return ""
+    ended = exp.get("outcome") not in FINISHED
+    row = score_out(s["out"], exp["title"], record, nums=s["nums"],
+                    failed=s["why"] or (
+                        f"the experiment ended: {exp.get('reason', '')[:160]}"
+                        if ended else ""),
+                    ruler=s["ruler"], commit=sh(
+                        "git rev-parse --short HEAD").stdout.strip())
+    exp["score"] = ruler.line(row, r)
+    return exp["score"]
+
+
+# What a goal's `reached` may read (preview.16, problem 5 again): six
+# experiments of one project only gathered results into the one fixed
+# file `reached` named ($103, 7.5 h), and three more did so in part.
+
+FINISHED = ("done", "answered")
+PATTERN = re.compile(r"[*?\[]")
+
+
+def contract_sources(cfg: dict) -> list:
+    """The files an experiment's contract answers for."""
+    out = [str(c.get("source")) for c in cfg.get("criteria") or []
+           if isinstance(c, dict) and c.get("source")]
+    return list(dict.fromkeys(out + [score_file(cfg)] * bool(
+        score_file(cfg))))
+
+
+def goal_criteria(g: dict, gs: dict = None) -> list:
+    """Goal.md's `reached`. A `source` written as a pattern
+    (`results/*/score.json`) is read from the newest finished experiment
+    whose own contract names a matching file that holds the metric: what
+    its final audit covered, and never a file nobody answers for."""
+    gs = gs if gs is not None else load(GSTATE, {}) or {}
+    out = []
+    for c in g.get("reached") or []:
+        if isinstance(c, dict) and PATTERN.search(str(c.get("source", ""))):
+            c = {**c, **newest_source(c, gs)}
+        out.append(c)
+    return out
+
+
+def newest_source(c: dict, gs: dict) -> dict:
+    for e in reversed(gs.get("experiments") or []):
+        if e.get("outcome") not in FINISHED or not e.get("record"):
+            continue
+        cfg = read_contract(ROOT / "journal" / "raw"
+                            / Path(e["record"]).stem / "Experiment.md") or {}
+        for src in contract_sources(cfg):
+            if not fnmatch.fnmatchcase(src, str(c["source"])):
+                continue
+            r = check_criteria({"criteria": [{**c, "source": src}]})[1][0]
+            if r["ok"] or ("reports" not in c and r["actual"] is not None):
+                return {"source": src, "experiment": e["n"]}
+    return {}
 
 
 def keep_scores() -> None:
@@ -1881,12 +2038,14 @@ def keep_scores() -> None:
 
 
 def score_out(out: str, what: str, by: str, mark: str = "",
-              failed: str = "", **more) -> dict:
+              failed: str = "", nums: dict = None, **more) -> dict:
     """Run the ruler on `out` and book the row: the driver's, never a
-    session's. `failed`: what made the output is why there is none."""
+    session's. `failed`: what made the output is why there is none.
+    `nums`: the driver scored it already."""
     r = ruler_cfg()
     best = ruler.board(r, ROOT)["best"]
-    nums, why = ({}, failed) if failed else ruler.run(r, out, ROOT)
+    nums, why = ({}, failed) if failed else (nums, "") if nums \
+        else ruler.run(r, out, ROOT)
     value = nums.get(r["main"])
     row = ruler.add({
         "ts": now(), "by": by, "mark": mark, "what": " ".join(what.split()),
@@ -2215,11 +2374,12 @@ def check_criteria(cfg: dict):
             def held(k):
                 v = nested[k] if isinstance(nested, dict) and k in nested \
                     else (data.get(k) if isinstance(data, dict) else None)
-                return is_number(v)
+                return v not in (None, "") and not (
+                    isinstance(v, float) and not math.isfinite(v))
             missing = [k for k in c["reports"] if not held(k)]
             rec["actual"], rec["ok"] = len(missing), not missing
             if missing:
-                rec["why"] = ("not in the file as a number: "
+                rec["why"] = ("the file holds no value for: "
                               + ", ".join(missing[:8])
                               + (f" (+{len(missing) - 8})"
                                  if len(missing) > 8 else ""))
@@ -3048,6 +3208,20 @@ def plan_problems(cfg: dict, plan_text: str) -> list:
                 f"Boundary lets any code that runs in that session -- a "
                 f"test fixture, a stray default path -- write the "
                 f"evidence its own criterion is judged on.")
+    # preview.16: an experiment that may edit the scorer measures itself.
+    r = ruler_cfg()
+    for p in ruler.files(r, ROOT) if r and goal_moves(goal_cfg())[0] \
+            != "ruler" else []:
+        hit = [tid for tid, _t, body, done in tickets(plan_text)
+               if not done and any(covers(b, p.lower())
+                                   for b in boundary_paths(body))]
+        if hit:
+            problems.append(
+                f"{', '.join(hit)} may write `{p}`, which the project's "
+                f"ruler is made of. It stands still while a goal is "
+                f"measured with it: name the files the ticket changes, "
+                f"without this one. A better ruler is a goal of its own, "
+                f"or the user's, in [pair]")
     # 8.2.2: the output gate reads an **Output:** path literally, so a
     # `<placeholder>` in one can never exist: one RETRY plus one replan
     # (journal/from-taujudgeexp-retro-20261110.md, problem 7). Only a
@@ -3252,8 +3426,9 @@ def design_problems() -> list:
     n = design_size(text)
     if n > DESIGN_CAP:
         out.append(f"it is {n:,} words (a CJK character counts one), over "
-                   f"its cap of {DESIGN_CAP:,}: one page, a row per "
-                   f"component; the reasons live in Findings.md")
+                   f"its cap of {DESIGN_CAP:,}: first delete, with the "
+                   f"user, the rows that no longer hold (git keeps them), "
+                   f"then shorten; the reasons live in Findings.md")
     rows = design_rows(text)
     if not rows:
         out.append("no table whose header row is `| Component | Now | Why "
@@ -3494,8 +3669,8 @@ def evidence_gate(cfg: dict) -> None:
     resume, where the evidence on disk is the loop's own.
     """
     stale, seen = [], set()
-    for c in cfg.get("criteria", []):
-        src = str(c.get("source", ""))
+    for src in [str(c.get("source", "")) for c in cfg.get("criteria", [])] \
+            + [str(cfg.get("score") or ""), score_file(cfg)]:
         if src and src not in seen and (ROOT / src).exists():
             seen.add(src)
             stale.append(src)
@@ -3705,7 +3880,7 @@ def owner_step(step: dict) -> str:
 OWNER_KINDS = ("change", "run")
 UNIT_TYPE = {"change": "modify", "run": "experiment"}
 PLAN_KEYS = ("criteria", "preflight", "evaluation_cadence", "monitor",
-             "design")
+             "design", "score")
 UNIT_DONE = {
     "change": "It is the owner's decision, not a question: nothing is "
               "pre-registered and no review reads the plan. It is done "
@@ -3781,9 +3956,9 @@ def unit_problems(cfg: dict, text: str, fresh: bool,
     kind, out = unit_kind(cfg), []
     out += contract_problems(cfg) + criteria_shape_problems(cfg)
     if fresh:       # as evidence_gate(), which ran before there were any
-        taken = sorted({str(c.get("source")) for c in cfg.get("criteria") or []
-                        if isinstance(c, dict) and c.get("source")
-                        and (ROOT / str(c["source"])).exists()})
+        taken = sorted({src for src in contract_sources(cfg)
+                        + [score_file(cfg)[:-5]]
+                        if src and (ROOT / src).exists()})
         if taken:
             out.append("criteria sources already exist: " + ", ".join(taken)
                        + " -- name paths only this " + kind + " writes")
@@ -4668,7 +4843,9 @@ def owner_plan_prompt(kind: str, cfg: dict) -> str:
         '"criteria" (required: one bar that reads RED when nothing ran -- '
         'what ran `>= 1`, "probe": "by construction: ..." -- and every '
         'value the run reports under one {"reports": [...], "source": '
-        '...}; each source a NEW path only this run writes), "preflight", '
+        '...}; each source a NEW path only this run writes), "score" '
+        '(when what it writes is what the project\'s ruler scores: that '
+        'output directory), "preflight", '
         '"monitor", "evaluation_cadence". Plan the run as experiment '
         'tickets: a `**Trial:**` the driver launches, its Monitor Profile '
         'and Disk arithmetic, a one-item smoke before a long one. NO '
@@ -4714,7 +4891,7 @@ def phase_plan(cfg: dict, st: dict, replan_reason: str = "") -> None:
         + (f"\nThis is a REPLAN. Latest Evaluation.md:\n"
            f"{ev.read_text() if ev.exists() else '(none on disk)'}\n"
            f"Reason: {replan_reason}\n" if replan_reason
-           else ""))
+           else "") + score_note(cfg))
     claude(st, "planner", prompt)
     plan = ROOT / "Plan.md"
     n = sum(1 for _ in tickets(plan.read_text())) if plan.exists() else 0
@@ -4761,9 +4938,10 @@ CONTRACT_CHECKS = {
           "`forbid_*` path, data that may be read only once, evidence "
           "deleted or overwritten, a budget or disk the arithmetic "
           "exceeds",
-    "K4": "nothing settled is contradicted: a `decided` row of Design.md, "
-          "a constraint of Goal.md, a Ruled out entry re-run with nothing "
-          "different",
+    "K4": "nothing settled is contradicted: a `decided` row of Design.md "
+          "(by what is BUILT; measuring a simpler way beside it is not "
+          "building it), a constraint of Goal.md, a Ruled out entry re-run "
+          "with nothing different",
     "K5": "the experiment can answer what it names: each outcome it "
           "pre-registered maps to something the tickets measure",
 }
@@ -4785,10 +4963,10 @@ def is_counted(cfg: dict) -> bool:
     has the single Evaluator."""
     if cfg.get("counted") is True:
         return True
-    reads = {c.get("source") for c in goal_cfg().get("reached") or []
-             if isinstance(c, dict)}
-    return any(isinstance(c, dict) and c.get("source") in reads
-               for c in cfg.get("criteria") or [])
+    reads = [str(c.get("source")) for c in goal_cfg().get("reached") or []
+             if isinstance(c, dict)]
+    return any(fnmatch.fnmatchcase(src, pat) or src == pat
+               for src in contract_sources(cfg) for pat in reads)
 
 
 def contract_blockers(vd: dict, prior: list) -> tuple:
@@ -4911,7 +5089,8 @@ def phase_contract_review(cfg: dict, st: dict) -> None:
             # an unreadable round 1 left nothing to review the change
             # against: round 2 is then a full review
             evaluator_verdict(st, contract_review_prompt(
-                revision if blockers else 0, blockers or []), point=point)
+                revision if blockers else 0, blockers or [])
+                + score_note(cfg), point=point)
             # v8.1: fail-CLOSED on a missing or corrupt verdict.
             vd = load(VERDICT, {})
             v = vd.get("verdict")
@@ -5419,6 +5598,9 @@ def panel_combine(point: str, members: list) -> tuple:
             if str(x).strip() and str(x).strip() not in dec:
                 dec.append(str(x).strip())
     v["decisions"] = dec
+    v["disclosed"] = list(dict.fromkeys(
+        str(x).strip() for m in valid
+        for x in m["verdict"].get("disclosed") or [] if str(x).strip()))
     # preview.3 live: three blind answers never match word for word, so
     # comparing their text marked every conclusion "split". Each answer is
     # shown; split means only that the verdict words differ.
@@ -5943,6 +6125,7 @@ def phase_iterate(cfg: dict, st: dict) -> None:
                     continue
                 break
             trial_ok = run_trial(tid, body, st, cfg, attempt)
+            scored = score_experiment(cfg, st)              # preview.16
 
             # ---- deterministic criteria gate (free; every iteration) --
             _, crit = check_criteria(cfg)
@@ -6044,7 +6227,13 @@ def phase_iterate(cfg: dict, st: dict) -> None:
                 # ticket deferred since the last one. twaiOcrV2's first
                 # experiment: a 7-minute audit after each 2-minute
                 # ticket, setup and library code alike.
-                later = not milestone_ticket(cfg, plan_text, todo, tid, body)
+                # preview.16: so is the ticket that filled the directory
+                # the ruler scores -- a bar no Boundary owns, missed, met
+                # nobody who could replan before the final gate ended it.
+                later = not scored and not milestone_ticket(
+                    cfg, plan_text, todo, tid, body)
+                red = [criteria_line(r) for r, (d, _o) in zip(crit, due)
+                       if d and not r["ok"] and r["actual"] is not None]
                 # preview.13: a run's one audit is of provenance, at the
                 # end -- nothing is built on a ticket of it in between.
                 a_run = unit_kind(cfg) == "run"
@@ -6077,6 +6266,12 @@ def phase_iterate(cfg: dict, st: dict) -> None:
                            "read: run the tests and the Run Command and "
                            "paste their real output as evidence."
                            + unaudited_text(st)
+                           + (f" These criteria read RED after it: "
+                              f"{'; '.join(red)}. One still red after the "
+                              f"last ticket ends the experiment: say "
+                              f"whether a fix, a replan or an outcome the "
+                              f"contract pre-registered follows."
+                              if red else "")
                            + (f" These criteria went green for the FIRST "
                               f"time in this iteration: "
                               f"{', '.join(first_green)} -- prove each "
@@ -6281,6 +6476,7 @@ def phase_final(cfg: dict, st: dict) -> None:
     an Evaluator to have an opinion about, and no reason to pay for one.
     """
     end_check()                                             # preview.12
+    score_experiment(cfg, st)
     ok, crit = check_criteria(cfg)
     if not crit and unit_kind(cfg) == "change":             # preview.13
         ok = True       # no bar of its own: done is the audit below
@@ -7830,7 +8026,11 @@ def close_out(g: dict, gs: dict, outcome: str, reason: str,
             f"Evaluation.md, ledger.jsonl, events.jsonl), the record "
             f"{rec.relative_to(ROOT)} and Findings.md. Draft what this "
             f"experiment taught, and nothing it did not show. "
-            + closeout_ask(exp) + filed + design_prompt())
+            + closeout_ask(exp) + filed + design_prompt()
+            + (f"\nThe driver scored its output with the project's ruler: "
+               f"{json.dumps(st['score']['nums']) or st['score']['why']}; "
+               f"the scoreboard before it: {ruler_line()}. Say in the "
+               f"summary how it compares." if st.get("score") else ""))
     v = load(VERDICT, {}) or {}
     applied = [f"+{fid}" for fid in routed] \
         + apply_findings(v.get("findings"), record)
@@ -7852,6 +8052,7 @@ def close_out(g: dict, gs: dict, outcome: str, reason: str,
                 "gpu_hours": round(st.get("gpu_hours", 0.0), 3),
                 "roles": st.get("roles", {}),               # preview.7
                 "design_built": built})
+    scored = book_score(st, exp, record)                    # preview.16
     if exp.get("kind") == "run":                            # preview.13
         exp["inspect"] = inspect_list(v.get("inspect"))
     # preview.2: the copy made at the top missed the close-out's own
@@ -7863,6 +8064,7 @@ def close_out(g: dict, gs: dict, outcome: str, reason: str,
     sha = git_commit(
         f"exp(loop): experiment {exp['n']} {exp['title']} -- {outcome}\n\n"
         f"{summary}\nreason: {exp['reason']}\n"
+        + (f"score: {scored}\n" if scored else "") +
         f"{unit_label(exp)}; Findings: {', '.join(applied) or 'unchanged'}\n"
         + (f"Design rows built: {', '.join(built)}\n" if built else "") +
         f"record: {exp['record']}; spec and machine records in "
@@ -7875,7 +8077,8 @@ def close_out(g: dict, gs: dict, outcome: str, reason: str,
     b = g.get("budgets") or {}
     event("experiment_done",
           detail=f"experiment {exp['n']} ({exp['title']}): {outcome} -- "
-                 f"{summary or exp['reason'][:200]} | Findings "
+                 f"{summary or exp['reason'][:200]}"
+                 + (f" | {scored[:160]}" if scored else "") + " | Findings "
                  f"{', '.join(applied) or 'unchanged'} | goal spend "
                  f"${gs['spent_usd']:.2f} of {b.get('max_usd')} | "
                  f"{len(gs['experiments'])} of {b.get('max_experiments')} "
@@ -7912,10 +8115,33 @@ def findings_diff(before: str) -> tuple:
 
 
 PACKET_ENTRIES = 8
+# preview.16 (journal/retro-20261217-twaiocrv2.md, problem 6): five
+# sign-offs asked the owner 41 questions, 27 of them counting rules and
+# disclosures; the answers were "as you suggest". A question is one whose
+# answer changes what happens next.
+DECISIONS_MAX = 3
 DECISION_LABEL = {"reached": "reached",
                   "impossible": "impossible (confirmed by an Evaluator)",
                   "unreached": "not reached within the budget — not a "
                                "finding that it cannot be"}
+
+
+def refusals(since: str) -> str:
+    """What the hook refused since then, counted by the driver, so no
+    experiment has to (preview.16): two redirects and four replans of one
+    project were about how to count refused calls."""
+    by, forbidden = {}, 0
+    for ln in denial_records():
+        ts, role = (ln.split("\t") + [""])[:2]
+        if ts >= since:
+            by[role] = by.get(role, 0) + 1
+            forbidden += "\tnet=forbid " in ln
+    if not by:
+        return "the hook refused nothing while this goal ran"
+    return (f"the hook refused {sum(by.values())} call(s) while this goal "
+            f"ran ({', '.join(f'{r} {n}' for r, n in sorted(by.items()))}), "
+            f"{forbidden} of them on what you forbade; none went through "
+            f"(logs/denials.log)")
 
 
 def write_goal_packet(g: dict, gs: dict, v: dict) -> Path:
@@ -7936,7 +8162,9 @@ def write_goal_packet(g: dict, gs: dict, v: dict) -> Path:
            f'"<your words>"`', ""]
     if moves_line(g):                                       # preview.15
         out += ["## What it moved", f"- {moves_line(g)}",
-                f"- the ruler: {ruler_line()}", ""]
+                f"- the ruler: {ruler_line()}"]
+        out += [f"- experiment {e['n']}: {e['score']}"      # preview.16
+                for e in gs["experiments"] if e.get("score")] + [""]
     out += ["## Answer",
            f"- Decision: **{DECISION_LABEL.get(gs.get('decision'), gs.get('decision'))}** — "
            f"{' '.join(str(gs.get('decision_reason', '')).split())[:600]}",
@@ -7971,12 +8199,16 @@ def write_goal_packet(g: dict, gs: dict, v: dict) -> Path:
     samples = v.get("samples") if isinstance(v.get("samples"), list) else []
     out += [f"- `{x.get('path')}` — {x.get('why', '')}" for x in samples
             if isinstance(x, dict)] or ["- (the audit chose none)"]
-    dec = [" ".join(str(x).split()) for x in v.get("decisions") or []
-           if str(x).strip()]
+    dec, told = [[" ".join(str(x).split()) for x in v.get(k) or []
+                  if str(x).strip()] for k in ("decisions", "disclosed")]
     if dec:                    # preview.7 (twaiOcrV2 retro, problem 8)
         out += ["", "## Decisions only you can make (answer each by its "
                     "number in your sign-off)"]
-        out += [f"- S{i}: {x}" for i, x in enumerate(dec, 1)]
+        out += [f"- S{i}: {x}" for i, x in
+                enumerate(dec[:DECISIONS_MAX], 1)]
+    told = dec[DECISIONS_MAX:] + told                       # preview.16
+    out += ["", "## Disclosed (nothing to answer)"] + [
+        f"- {x}" for x in told] + [f"- {refusals(gs.get('started', ''))}"]
     out += ["", "## The chain of experiments", "",
             "| # | experiment | answers | outcome | what it showed | spend |",
             "|---|---|---|---|---|---|"]
@@ -8045,6 +8277,17 @@ def final_evaluation():
         _FINAL_RESERVE[0] = 0.0
 
 
+def one_system(g: dict, gs: dict) -> str:
+    """Asked when `reached` read its numbers from more than one
+    experiment: each is the newest of its kind, not of one system."""
+    used = {c["experiment"]: c["source"] for c in goal_criteria(g, gs)
+            if isinstance(c, dict) and c.get("experiment")}
+    return (f"The reached numbers come from experiments "
+            + ", ".join(f"{n} ({s})" for n, s in sorted(used.items()))
+            + ": say whether they describe ONE system. "
+            if len(used) > 1 else "")
+
+
 def finish_goal(g: dict, gs: dict, decision: str, reason: str) -> None:
     """Reached or impossible: the goal-level audit, the packet, the push.
     Then the driver stops; the human's sign-off closes the goal."""
@@ -8064,15 +8307,19 @@ def finish_goal(g: dict, gs: dict, decision: str, reason: str) -> None:
                 f"the experiment records:\n{experiment_list(gs)}\n"
                 f"Audit the CONCLUSION, not the tickets: does the evidence carry "
                 f"it, or does it say more than was shown (scope, effect size, "
-                f"caveats)? Then choose what the human should inspect, within "
+                f"caveats)? {one_system(g, gs)}"
+                f"Then choose what the human should inspect, within "
                 f"the human-effort budget, most informative first. "
-                f"List under `decisions` what only the user can decide at "
-                f"sign-off (a source to accept, a departure to weigh), one line "
-                f"each; an Open entry that bears on a reached criterion or a "
-                f"constraint is one. Write "
+                f"List under `decisions` at most {DECISIONS_MAX} questions "
+                f"only the user can settle and whose answer changes what "
+                f"happens NEXT, each with what you recommend. A caveat, a "
+                f"counting rule, a departure already weighed or an Open entry "
+                f"that waits is not one: it goes under `disclosed`, one line "
+                f"each, and asks for nothing. Write "
                 f'Evaluation.md and verdict.json {{"verdict": "REPORTED", '
                 f'"answer": "...", "conclusion_audit": "...", "samples": '
-                f'[{{"path": "...", "why": "..."}}], "decisions": ["..."]}}.',
+                f'[{{"path": "...", "why": "..."}}], "decisions": ["..."], '
+                f'"disclosed": ["..."]}}.',
             point="conclusion")
     v = load(VERDICT, {}) or {}
     packet = write_goal_packet(g, gs, v)
@@ -8287,7 +8534,7 @@ def run_goal(g: dict, gs: dict) -> None:
             machine_stop(gs, reason)
         close_out(g, gs, outcome, reason, st)
         if g.get("reached"):
-            ok, crit = check_criteria({"criteria": g["reached"]})
+            ok, crit = check_criteria({"criteria": goal_criteria(g, gs)})
             if ok and not human_step_problem(g, gs):        # preview.7
                 finish_goal(g, gs, "reached",
                             "the Goal's reached criteria read green: "
@@ -8314,7 +8561,9 @@ GOAL_REVIEW = "goal-review.json"
 # only the user's intent can settle comes back as at most five questions.
 GOAL_CHECKS = {
     "C1": "every `reached` criterion is decided from a file on disk "
-          "(metric@source), the same way by every session",
+          "(metric@source), the same way by every session; a source with "
+          "`*` is read by the driver from the newest finished experiment "
+          "whose contract names a matching file that holds the metric",
     "C2": "no weaker property satisfies `reached` (a loophole the chain "
           "could end on)",
     "C3": "every course of the chain ends: `impossible` can trigger, and "
@@ -8401,7 +8650,10 @@ def goal_review_prompt(rnd: int, items: list, diff: str) -> str:
          f"`advice`. `questions`: at most {GOAL_QUESTIONS_MAX}, most "
          "consequential first, for what only the user's intent can settle "
          "(which reading of a term they mean, what an outcome should "
-         'count as). verdict.json: {"verdict": "OK" | "REVISE", "checks": '
+         "count as). A sentence of Concept.md or a `decided` row of "
+         "Design.md this goal contradicts or leaves behind is one: is the "
+         "goal wrong, or the line out of date? "
+         'verdict.json: {"verdict": "OK" | "REVISE", "checks": '
          '{"C1": "OK" | "REVISE", ...}, "blockers": [...], "advice": '
          '[...], "questions": [...]}.')
     own = {k: project_cfg()[k] for k in FORBID_KEYS if project_cfg().get(k)}
@@ -8895,7 +9147,10 @@ def explore_left(ps: dict) -> str:
 def explore_rows(ps: dict) -> list:
     """This session's trials, as booked."""
     ns = {r.get("trial") for r in ps.get("runs") or []} - {None}
-    return [x for x in ruler.rows(ROOT) if x.get("n") in ns]
+    r = ruler_cfg()
+    live = {x["n"]: x for x in ruler.board(r, ROOT)["rows"]} if r else {}
+    return [live.get(x["n"], x) for x in ruler.rows(ROOT)
+            if x.get("n") in ns]
 
 
 def explore_prompt(ps: dict, trials: list) -> str:
@@ -8928,7 +9183,22 @@ def explore_prompt(ps: dict, trials: list) -> str:
         "nothing that makes its output reads a reference answer or the "
         "ruler's files. A number that does not come back, or a leak, is a "
         "`defect:`. The driver files the best beside the simplest way, and "
-        "what did not win, itself: no `fact:` repeats them.\n")
+        "what did not win, itself: no `fact:` repeats them. A number that "
+        "was not earned also goes in verdict.json \"void\": [{\"n\": <its "
+        "#>, \"why\": \"...\"}]: the driver takes it off the scoreboard.\n")
+
+
+def void_rows(items, trials: list, record: str) -> None:
+    """Take the rows an audit found unearned off the scoreboard: the
+    best of them is what the user would build on."""
+    mine = {t["n"] for t in trials}
+    for x in items if isinstance(items, list) else []:
+        n = x.get("n") if isinstance(x, dict) else None
+        if n in mine and str(x.get("why", "")).strip():
+            why = " ".join(str(x["why"]).split())[:200]
+            ruler.add({"void": n, "why": why, "ts": now(), "by": record},
+                      ROOT)
+            event("score_void", detail=f"#{n}: {why}")
 
 
 def explore_findings(f: dict, ps: dict, trials: list, record: str) -> list:
@@ -9472,6 +9742,8 @@ def pair_end(words: str, audit: bool = True) -> None:
         for name in ("Evaluation.md", "verdict.json"):
             (ROOT / name).unlink(missing_ok=True)
     if trials:                                             # preview.15
+        void_rows(v.get("void"), trials, record)           # preview.16
+        trials = explore_rows(ps)
         f = findings_read()
         mine = explore_findings(f, ps, trials, record)
         if mine:
